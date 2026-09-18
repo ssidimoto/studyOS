@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Arrête le serveur course-quiz lancé par launch-quizz (inverse de launch-quizz).
+# Cible uniquement les processus « python… …/course-quiz/scripts/serve.py », pas les shells
+# dont la ligne de commande contiendrait ce chemin.
+PATTERN='^([^ ]*/)?python[0-9.]* [^ ]*course-quiz/scripts/serve\.py( |$)'
+
+pids=$(pgrep -f "$PATTERN" | tr '\n' ' ')
+if [[ -z "${pids// }" ]]; then
+  echo "course-quiz ne tourne pas"
+  exit 0
+fi
+
+kill $pids 2>/dev/null
+for _ in $(seq 30); do
+  if ! pgrep -f "$PATTERN" >/dev/null; then
+    echo "course-quiz arrêté (pid ${pids% })"
+    exit 0
+  fi
+  sleep 0.1
+done
+
+kill -9 $(pgrep -f "$PATTERN") 2>/dev/null
+sleep 0.2
+if pgrep -f "$PATTERN" >/dev/null; then
+  echo "impossible d'arrêter course-quiz (pid $(pgrep -f "$PATTERN" | tr '\n' ' '))"
+  exit 1
+fi
+echo "course-quiz arrêté de force (pid ${pids% })"

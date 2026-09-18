@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>course-quiz</title>
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="/assets/dashboard.css">
+<link rel="stylesheet" href="/assets/chat.css">
+<script defer src="/vendor/katex/katex.min.js"></script>
+<script defer src="/assets/app.js"></script>
+<script defer src="/assets/dashboard.js"></script>
+<script defer src="/assets/chat.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <a href="/" class="brand">course-quiz</a>
+  <nav class="nav"><a href="/">Mes quiz</a> <a href="/dashboard">Tableau de bord</a></nav>
+  <span id="crumb" class="crumb"></span>
+  <span id="timer" class="timer" hidden></span>
+  <button id="chat-toggle" class="btn small ghost" type="button" hidden>💬 Claude</button>
+</header>
+<main id="app"><p class="muted">Chargement…</p></main>
+<div id="bar" class="bar" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<aside id="drawer" class="drawer" hidden></aside>
+</body>
+</html>

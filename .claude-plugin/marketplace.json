@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "studyOS",
+  "owner": {
+    "name": "ssidimoto"
+  },
+  "metadata": {
+    "description": "Plugin Claude Code pour réviser ses cours : notes Obsidian et quiz de révision."
+  },
+  "plugins": [
+    {
+      "name": "studyOS",
+      "source": "./",
+      "description": "Révision des cours EPFL : notes Obsidian à partir des PDF de cours, quiz de révision avec page web locale, lancement et arrêt du serveur de quiz."
+    }
+  ]
+}

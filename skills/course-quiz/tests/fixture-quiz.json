@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "id": "ma1-test-w01",
+  "revision": 1,
+  "errata": [],
+  "title": "Test course — Week 1: Optimization basics",
+  "language": "en",
+  "created_at": "2026-09-14T10:00:00+02:00",
+  "course": {"id": "test", "name": "Test course", "semester": "Ma1", "dir": "Ma1/Test", "moc": "0299 Test MOC"},
+  "scope": {"label": "W01", "weeks": [1]},
+  "source": {"vault": null, "note": "__NOTE__", "selector": {"weeks": [1], "lines": []}, "ranges": [[5, 29]], "sha256": "__SHA__"},
+  "coverage": {"skipped": [{"heading": "Additional notes", "reason": "not exam material"}]},
+  "keywords": ["gradient descent", "step size", "L-smooth", "MSE", "MAE", "outliers"],
+  "themes": [
+    {"id": "gradient-descent", "label": "Gradient descent", "concepts": ["gd-update", "step-size"], "keywords": ["learning rate", "first-order method"]},
+    {"id": "loss-functions", "label": "Loss functions", "concepts": ["loss-robustness"]}
+  ],
+  "concepts": [
+    {"id": "gd-update", "label": "Gradient descent update rule"},
+    {"id": "step-size", "label": "Choice of the step size"},
+    {"id": "loss-robustness", "label": "Robustness of MSE vs MAE to outliers"}
+  ],
+  "parts": [
+    {"key": "core", "title": "Part 1 — Concept: definitions & notions", "instructions": "Definitions and key results."},
+    {"key": "deep", "title": "Part 2 — Approfondir: intuition & mastery", "instructions": "Reason beyond the definitions."}
+  ],
+  "questions": [
+    {
+      "id": "A1", "theme": "gradient-descent", "part": "core", "type": "single", "points": 1, "concepts": ["gd-update"], "skill": "define",
+      "source_ref": {"heading": "Gradient descent › Update rule", "pages": "p2"},
+      "prompt": "Which expression is the gradient descent update with step size $\\gamma$?",
+      "options": [
+        {"id": "a", "text": "$w^{(t+1)} = w^{(t)} + \\gamma \\nabla \\mathcal{L}(w^{(t)})$"},
+        {"id": "b", "text": "$w^{(t+1)} = w^{(t)} - \\gamma \\nabla \\mathcal{L}(w^{(t)})$"},
+        {"id": "c", "text": "$w^{(t+1)} = \\gamma w^{(t)} - \\nabla \\mathcal{L}(w^{(t)})$"},
+        {"id": "d", "text": "$w^{(t+1)} = w^{(t)} - \\mathcal{L}(w^{(t)}) / \\gamma$"}
+      ],
+      "answer": {"correct": "b"},
+      "explanation": "The weights move **against** the gradient, scaled by $\\gamma$.",
+      "option_feedback": {"a": "Moving along the gradient increases the cost.", "c": "The step size scales the gradient, not the weights.", "d": "Uses the cost value instead of its gradient."}
+    },
+    {
+      "id": "A2", "theme": "gradient-descent", "part": "core", "type": "multi", "points": 2, "concepts": ["step-size"], "skill": "recognize",
+      "source_ref": {"heading": "Step size", "pages": "p3–4"},
+      "prompt": "Which statements about the step size are supported by the notes?",
+      "options": [
+        {"id": "a", "text": "A too large step size can make the iterates diverge."},
+        {"id": "b", "text": "A smaller step size is always better."},
+        {"id": "c", "text": "For an $L$-smooth convex cost, $\\gamma = 1/L$ guarantees a decrease."},
+        {"id": "d", "text": "The step size must be negative."}
+      ],
+      "answer": {"correct": ["a", "c"]},
+      "explanation": "See p3–4.",
+      "option_feedback": {"b": "Too small makes progress very slow.", "d": "$\\gamma > 0$ by definition."}
+    },
+    {
+      "id": "A3", "theme": "loss-functions", "part": "core", "type": "tf", "points": 1, "concepts": ["loss-robustness"], "skill": "recognize",
+      "source_ref": {"heading": "Loss functions", "pages": "p5"},
+      "prompt": "MAE is more robust to outliers than MSE.",
+      "answer": {"value": true, "verdict_points": 1},
+      "explanation": "Squaring gives large errors a disproportionate weight."
+    },
+    {
+      "id": "A4", "theme": "loss-functions", "part": "core", "type": "open", "points": 2, "concepts": ["loss-robustness"], "skill": "mechanism", "max_words": 60,
+      "source_ref": {"heading": "Loss functions", "pages": "p5"},
+      "prompt": "Why is MSE a poor choice when outliers are present?",
+      "answer": {
+        "model_answer": "Squaring the error gives large errors a disproportionate weight, so a few outliers dominate the cost.",
+        "rubric": [
+          {"id": "r1", "points": 1, "criterion": "Mentions that errors are squared"},
+          {"id": "r2", "points": 1, "criterion": "Concludes that outliers dominate the fit"}
+        ]
+      },
+      "explanation": "A \\$100 error counts $10^4$ times more than a \\$1 error."
+    },
+    {
+      "id": "B1", "theme": "gradient-descent", "part": "deep", "type": "tf", "points": 3, "concepts": ["step-size"], "skill": "spot-flaw",
+      "source_ref": {"heading": "Gradient descent › Step size", "pages": "p3–4"},
+      "prompt": "Statement: *if gradient descent diverges, the cost function must be non-convex.*",
+      "answer": {
+        "value": false, "verdict_points": 1,
+        "justify": {
+          "max_words": 50,
+          "model_answer": "False: even on a convex cost, a step size that is too large makes the iterates overshoot and diverge.",
+          "rubric": [
+            {"id": "r1", "points": 1, "criterion": "Identifies the step size as the cause"},
+            {"id": "r2", "points": 1, "criterion": "Notes that divergence can happen on a convex cost"}
+          ]
+        }
+      },
+      "explanation": "Divergence is about $\\gamma$ relative to the smoothness $L$, not about convexity."
+    },
+    {
+      "id": "B2", "theme": "gradient-descent", "part": "deep", "type": "numeric", "points": 2, "concepts": ["step-size"], "skill": "apply",
+      "source_ref": {"heading": "Step size", "pages": "p4"},
+      "prompt": "A convex cost is $L$-smooth with $L = 4$. Which step size does the notes' rule give?",
+      "answer": {"value": 0.25, "tolerance": 0.01},
+      "explanation": "$\\gamma = 1/L = 0.25$."
+    },
+    {
+      "id": "B3", "theme": "loss-functions", "part": "deep", "type": "open", "points": 4, "concepts": ["loss-robustness", "gd-update"], "skill": "synthesize", "max_words": 120,
+      "source_ref": {"heading": ["Loss functions", "Update rule"], "pages": "p2, p5"},
+      "context": "*Fictional case.* A shop fits prices with the following errors:\n\n| Item | Error |\n|---|---|\n| A | \\$1 |\n| B | \\$100 |",
+      "prompt": "Which loss would you train with, and how would item B affect each gradient step?",
+      "answer": {
+        "model_answer": "MAE: with MSE, item B's squared error dominates the cost and therefore the gradient, so each step mostly chases the outlier.",
+        "rubric": [
+          {"id": "r1", "points": 1, "criterion": "Chooses MAE (or a robust loss)"},
+          {"id": "r2", "points": 2, "criterion": "Explains that B dominates the MSE cost and hence the gradient"},
+          {"id": "r3", "points": 1, "criterion": "Links it to the update direction of gradient descent"}
+        ]
+      },
+      "explanation": "Combines the robustness of losses with the update rule."
+    }
+  ]
+}

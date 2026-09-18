@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Lance le serveur course-quiz en arrière-plan (ou réutilise celui qui tourne) et ouvre le navigateur.
+# Arguments passés à serve.py, ex. : launch-quizz --path /q/ma1-ecotrics-w01
+PLUGIN="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+SERVE="$PLUGIN/skills/course-quiz/scripts/serve.py"
+LOG="${XDG_CACHE_HOME:-$HOME/.cache}/course-quiz/serve.log"
+mkdir -p "$(dirname "$LOG")"
+
+# serve.py détecte lui-même une instance déjà lancée : il ouvre alors le navigateur et quitte.
+setsid nohup python3 "$SERVE" --open "$@" >"$LOG" 2>&1 </dev/null &
+
+for _ in $(seq 50); do
+  if line=$(grep -m1 'course-quiz' "$LOG"); then
+    echo "$line" | sed 's/ — Ctrl+C pour arrêter//'
+    echo "log : $LOG — arrêt : stop-quizz"
+    exit 0
+  fi
+  sleep 0.1
+done
+echo "le serveur n'a pas démarré, voir $LOG :"
+cat "$LOG"
+exit 1
