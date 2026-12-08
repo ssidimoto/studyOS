@@ -920,12 +920,11 @@ function questionInput(q, a, setAns, L, hints = 0) {
 
 /* view : {parts, head(), again (URL « Repasser », facultative), foot() (facultatif), note (facultative)}.
    Correction sous chaque question. Les réponses rédigées sont notées par Claude (autograde.py) question par
-   question : la page suit la correction (barre de progression) et remplace chaque carte dès que sa note arrive.
-   ✎ à côté des points : l'élève remplace la note d'une réponse rédigée s'il juge que Claude s'est trompé. */
+   question : la page suit la correction (barre de progression) et remplace chaque carte dès que sa note arrive. */
 
 const GRADE_POLL_MS = 1200;
 const gradingActive = (job) => ["queued", "running"].includes(job?.state);
-const gradeSig = (g) => JSON.stringify([g?.result, g?.claude?.criteria, g?.claude?.feedback, g?.manual?.score]);
+const gradeSig = (g) => JSON.stringify([g?.result, g?.claude?.criteria, g?.claude?.feedback]);
 
 function renderAttempt(app, data, view) {
   clearTimeout(renderAttempt._poll);
@@ -947,19 +946,14 @@ function renderAttempt(app, data, view) {
   };
   const url = `/api/attempts/${aid(data.attempt.attempt_id)}`;
   const cards = new Map();
-  const stale = new Set();            // cartes à rafraîchir dès que leur éditeur de points se ferme
   const partHeads = new Map();
   const scoreBox = el("div", { class: "score" });
   const status = el("div", { class: "autograde", "aria-live": "polite", hidden: true });
   const bar = el("div", { class: "gradebar", role: "status", "aria-live": "polite", hidden: true });
-  /* réponses rédigées pas encore notées (ni par Claude ni à la main) */
+  /* réponses rédigées pas encore notées par Claude */
   const waiting = () => questions.filter((q) => (st.data.attempt.grading[q.id]?.result?.pending || 0) > 0);
 
-  const makeCard = (q) => resultCard(q, st.data.attempt, L, {
-    hints: hints[q.id], themeLink: themeLink(q), job: st.job,
-    onPoints: (score) => savePoints(q, score),
-    onClose: () => { if (stale.delete(q.id)) refreshCard(q.id); },
-  });
+  const makeCard = (q) => resultCard(q, st.data.attempt, L, { hints: hints[q.id], themeLink: themeLink(q), job: st.job });
 
   const nodes = [...view.head(st.job), scoreBox, view.note || null, status,
     data.quiz_changed ? el("p", { class: "notice warn" }, `Le quiz a été modifié depuis cette tentative${
@@ -991,7 +985,6 @@ function renderAttempt(app, data, view) {
   function refreshCard(qid) {
     const old = cards.get(qid);
     if (!old || !old.isConnected) return;
-    if (old.querySelector(".pts-editor")) { stale.add(qid); return; }   // saisie en cours : on attend sa fin
     const q = byId.get(qid);
     const fresh = makeCard(q);
     old.replaceWith(fresh);
@@ -1126,31 +1119,6 @@ function renderAttempt(app, data, view) {
     const fresh = view.head(st.job).find((n) => n instanceof Element && n.matches("nav.pills"));
     if (pills && fresh) pills.replaceWith(fresh);
   }
-
-  async function savePoints(q, score) {
-    try {
-      const res = await api("PATCH", `${url}/points`, { grades: { [q.id]: { score } } });
-      stale.delete(q.id);
-      const before = st.data.attempt.grading || {};
-      st.data = { ...st.data, attempt: res.attempt };
-      for (const x of questions) {
-        if (x.id === q.id || gradeSig(before[x.id]) !== gradeSig(res.attempt.grading?.[x.id])) {
-          const card = cards.get(x.id);
-          card?.querySelector(".pts-editor")?.remove();         // l'éditeur de q se referme avec le nouveau rendu
-          refreshCard(x.id);
-        }
-      }
-      paintScore();
-      paintGrading();
-      toast(score === null ? `${q.id} : note de Claude rétablie.` : `${q.id} : ${fmt(score)} / ${fmt(q.points)} pt enregistrés.`);
-      await refreshNav();
-      refreshPills();
-      return true;
-    } catch (err) {
-      toast(`Échec de l'enregistrement : ${err.message}`, true);
-      return false;
-    }
-  }
 }
 
 /* Texte d'attente d'une réponse rédigée pas encore notée, selon l'état de la correction. */
@@ -1160,7 +1128,7 @@ function paintWait(w, qid, job) {
   w.className = `wait${now ? " now" : active ? "" : " idle"}`;
   w.textContent = now ? "Claude corrige cette question…"
     : active ? "En attente de Claude…"
-      : "Pas encore notée : lance la correction par Claude, ou indique tes points avec ✎.";
+      : "Pas encore notée : lance la correction par Claude.";
 }
 
 /* Les pourcentages du menu et des onglets viennent de /api/stats : on les relit après une nouvelle note. */
@@ -1168,54 +1136,26 @@ async function refreshNav() {
   try { await loadNav(true); renderSide(CUR); } catch (_) { /* on garde les anciens chiffres */ }
 }
 
-/* Points d'une question à barème : affichage, puis éditeur (✎) qui remplace la note par celle de l'élève. */
-function pointsBox(q, res, g, opts) {
-  const tk = opts.tk;
-  const manual = res.rubric_by === "manual";
-  const pend = res.pending > 0;
-  const wrap = el("span", { class: "pts" });
-  const show = () => {
-    // note de Claude seulement s'il a noté la question (sinon computed_score n'est que la portion automatique)
-    const before = Array.isArray(g.claude?.criteria) && typeof res.computed_score === "number" ? res.computed_score : null;
-    const markTitle = manual ? `Points modifiés par toi${before !== null ? ` · note de Claude : ${fmt(before)} / ${fmt(res.max)}` : ""}`
-      : pend ? `${ptsLabel(res.pending)} en attente de correction` : null;
-    wrap.replaceChildren(
-      el("span", { class: `mark ${tk}`, title: markTitle },
-        pend && !(res.score > 0) ? "à corriger" : `${fmt(res.score)} / ${fmt(res.max)}`,
-        manual ? el("i", { class: "mod" }, "modifié") : null),
-      opts.onPoints && res.rubric_by !== "empty" ? el("button", { class: "pts-btn", type: "button", title: "Modifier les points (si la note de Claude te semble fausse)",
-        "aria-label": `Modifier les points de ${q.id}`, onclick: edit }, "✎") : null);
-  };
-  const edit = () => {
-    const input = el("input", { type: "number", class: "pts-in", min: "0", max: String(res.max), step: "0.25",
-      value: String(res.score ?? 0), "aria-label": `Points de ${q.id} sur ${fmt(res.max)}` });
-    const ok = el("button", { class: "btn small solid", type: "button", onclick: save }, "OK");
-    const close = () => { show(); opts.onClose?.(); };
-    async function save() {
-      const v = Number(String(input.value).replace(",", "."));
-      if (!Number.isFinite(v) || v < 0 || v > res.max) { input.setCustomValidity(`Entre 0 et ${fmt(res.max)}`); input.reportValidity(); return; }
-      ok.disabled = true;
-      if (!(await opts.onPoints(Math.round(v * 100) / 100))) ok.disabled = false;
-    }
-    input.addEventListener("input", () => input.setCustomValidity(""));
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") { e.preventDefault(); save(); }
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
-    });
-    wrap.replaceChildren(el("span", { class: "pts-editor" }, input, el("span", { class: "pts-max" }, `/ ${fmt(res.max)}`), ok,
-      el("button", { class: "btn small ghost", type: "button", onclick: close }, "Annuler"),
-      manual ? el("button", { class: "pts-reset", type: "button", title: "Effacer tes points et revenir à la note de Claude",
-        onclick: async (e) => { e.currentTarget.disabled = true; if (!(await opts.onPoints(null))) e.currentTarget.disabled = false; } },
-      "Note de Claude") : null));
-    input.focus();
-    input.select();
-  };
-  show();
-  return wrap;
+/* Tiroir replié (réponse modèle, autres options) : petite flèche ⌄ qui devient ^. Ouvert par délégation, pour que
+   les cartes remplacées pendant la correction restent ouvrables. */
+const CHEV = '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 4.4 6 7.8l3.4-3.4"/></svg>';
+function drawer(label, ...content) {
+  return el("div", { class: "dw" },
+    el("button", { class: "dw-t", type: "button", "aria-expanded": "false" }, el("span", {}, label), el("span", { class: "chev-w", html: CHEV })),
+    el("div", { class: "dw-b" }, el("div", { class: "dw-in" }, ...content)));
+}
+function toggleDrawer(e) {
+  const t = e.target.closest?.(".dw-t");
+  if (!t) return;
+  const d = t.parentElement;
+  const open = !d.classList.contains("open");
+  d.classList.toggle("open", open);
+  t.setAttribute("aria-expanded", String(open));
 }
 
-/* Carte d'une question corrigée : ta réponse, puis UN bloc de correction (note et retour de Claude, barème,
-   bonne réponse, réponse modèle, explication). opts : {hints, themeLink, job, onPoints, onClose}. */
+/* Carte d'une question corrigée : ta réponse, puis la correction en deux segments. Barre violette : le texte écrit
+   par Claude (retour, ou attente pendant la correction). Barre sauge : la correction fixe (verdict attendu, barème
+   ✓/✗, bonne réponse, explication ; réponse modèle repliée). Les points sont en haut à droite. opts : {hints, themeLink, job}. */
 function resultCard(q, attempt, L, opts = {}) {
   const a = attempt.answers[q.id] || {};
   const g = attempt.grading[q.id] || {};
@@ -1227,8 +1167,8 @@ function resultCard(q, attempt, L, opts = {}) {
   const pend = res.pending > 0;
   const tk = pend ? "pend" : ratio >= 0.999 ? "ok" : ratio > 0 ? "mid" : "ko";
   const hints = opts.hints;
-  const mark = rubric.length ? pointsBox(q, res, g, { ...opts, tk })
-    : el("span", { class: `mark ${tk}` }, `${fmt(res.score)} / ${fmt(res.max)}`);
+  const mark = el("span", { class: `mark ${tk}`, title: pend ? `${ptsLabel(res.pending)} en attente de correction` : null },
+    pend && !(res.score > 0) ? "à corriger" : `${fmt(res.score)} / ${fmt(res.max)}`);
   const card = el("section", { class: `ann res-${tk}`, id: q.id },
     el("div", { class: "q-head" }, el("b", { class: "qid" }, q.id),
       el("small", { class: "qtype" }, `${TYPE_LABEL[q.type] || q.type} · ${ptsLabel(q.points)}`),
@@ -1257,68 +1197,70 @@ function resultCard(q, attempt, L, opts = {}) {
   else if (q.type === "open") yours.append(String(a.text || "").trim() ? el("div", { class: "user-text" }, a.text) : none("Sans réponse (0 pt)."));
   card.append(yours);
 
-  // un seul bloc de correction
-  const manual = res.rubric_by === "manual";
-  const label = { ok: "Juste", mid: "Partiel", ko: "Faux", pend: "À corriger" }[tk];
-  const by = manual ? "points modifiés par toi" : res.rubric_by === "claude" ? "corrigé par Claude"
-    : res.rubric_by === "self" ? "ton auto-correction" : null;
-  const box = el("div", { class: `side-note corr s-${tk}` },
-    el("div", { class: "h" }, label, rubric.length && by ? el("span", { class: "by" }, ` · ${by}`) : null));
+  const corr = el("div", { class: "corr" });
+  const text = String(a.text || "").trim();
 
-  if (rubric.length) {
-    const text = String(a.text || "").trim();
-    const crit = Array.isArray(claude.criteria) ? new Set(claude.criteria)
-      : res.rubric_by === "self" && Array.isArray(g.self?.criteria) ? new Set(g.self.criteria) : null;
-    if (res.rubric_by === "cap") box.append(el("p", { class: "small muted" }, "Verdict faux : la justification ne rapporte pas de points."));
-    else if (pend) {
-      const w = el("div", { class: "wait" });
-      paintWait(w, q.id, opts.job);
-      box.append(w);
-    }
-    if (claude.feedback) box.append(el("div", { class: "fb" }, mdEl(claude.feedback, "md")));
-    if (crit && text) {
-      box.append(el("div", { class: "crit" }, ...rubric.map((r) => {
-        const ok = crit.has(r.id);
-        return el("div", { class: `k${ok ? "" : " miss"}` }, el("span", { class: ok ? "ok" : "ko" }, ok ? "✓" : "✗"),
-          el("span", { class: "md", html: mdInline(r.criterion) }), el("span", { class: "crit-pts" }, `${ok ? "" : "0 / "}${fmt(r.points)} pt`));
-      })));
-    }
-  } else if (claude.feedback || claude.override_auto) {
-    box.append(el("div", { class: "fb" }, claude.feedback ? mdEl(claude.feedback, "md") : null,
-      claude.override_auto ? el("p", { class: "small" }, `Note automatique corrigée à ${fmt(claude.override_auto.score)} pt : ${claude.override_auto.reason}`) : null));
+  // barre violette : ce que Claude a écrit, ou l'attente de sa note
+  if (claude.feedback) {
+    corr.append(el("div", { class: "sg sg-claude" }, mdEl(claude.feedback, "md fb"), el("div", { class: "sig" }, "— Claude")));
+  } else if (rubric.length && pend) {
+    const w = el("div", { class: "wait" });
+    paintWait(w, q.id, opts.job);
+    corr.append(el("div", { class: "sg sg-claude" }, w));
   }
 
-  // bonne réponse
+  // barre sauge : la correction fixe
+  const fix = el("div", { class: "sg sg-fix" });
+  const line = (mark, content, pts = null) => el("div", { class: `k${mark === "ko" ? " miss" : ""}${mark === "na" ? " todo" : ""}` },
+    el("span", { class: `tick ${mark}` }, { ok: "✓", ko: "✗", na: "○" }[mark]), content, pts ? el("span", { class: "cp" }, pts) : null);
+  const lines = [];
+  if (q.type === "tf") {
+    const ok = typeof a.value === "boolean" && a.value === ans.value;
+    const vp = Number(ans.verdict_points ?? (rubric.length ? 0 : q.points)) || 0;
+    lines.push(line(ok ? "ok" : "ko", el("span", {}, "Verdict attendu : ", el("b", {}, ans.value ? L.t : L.f)),
+      vp ? `${ok ? "" : "0 / "}${ptsLabel(vp)}` : null));
+  }
+  if (rubric.length) {
+    const crit = Array.isArray(claude.criteria) ? new Set(claude.criteria)
+      : res.rubric_by === "self" && Array.isArray(g.self?.criteria) ? new Set(g.self.criteria) : null;
+    if (res.rubric_by === "cap") lines.push(el("p", { class: "cap-note" }, "Verdict faux : la justification ne rapporte pas de points."));
+    else if (text) {
+      for (const r of rubric) {
+        const m = crit ? (crit.has(r.id) ? "ok" : "ko") : "na";
+        lines.push(line(m, el("span", { class: "md", html: mdInline(r.criterion) }), `${m === "ko" ? "0 / " : ""}${ptsLabel(r.points)}`));
+      }
+    }
+  }
   if (q.type === "single" || q.type === "multi") {
     const correct = q.type === "single" ? [ans.correct] : ans.correct || [];
     const fb = q.option_feedback || {};
-    if (ratio < 0.999) box.append(...correct.map((id) => el("div", { class: "k" }, el("span", { class: "ok" }, "✓"), optLine(id))));
+    if (ratio < 0.999) lines.push(...correct.map((id) => line("ok", optLine(id))));
     for (const id of chosen) {
-      if (!correct.includes(id) && fb[id]) box.append(el("div", { class: "k" }, el("span", { class: "ko" }, "✗"),
-        el("span", {}, el("b", {}, `${id}) `), el("span", { class: "md", html: mdInline(fb[id]) }))));
+      if (!correct.includes(id) && fb[id]) lines.push(line("ko", el("span", {}, el("b", {}, `${id}) `), el("span", { class: "md", html: mdInline(fb[id]) }))));
     }
-  } else if (q.type === "tf") {
-    const ok = typeof a.value === "boolean" && a.value === ans.value;
-    box.append(el("div", { class: "k" }, el("span", { class: ok ? "ok" : "ko" }, ok ? "✓" : "✗"), `Attendu : ${ans.value ? L.t : L.f}`));
   } else if (q.type === "numeric") {
     const ok = g.auto?.correct;
     const tol = ans.tolerance ? ` ± ${fmt(ans.tolerance)}${ans.relative ? " × |valeur|" : ""}` : "";
-    box.append(el("div", { class: "k" }, el("span", { class: ok ? "ok" : "ko" }, ok ? "✓" : "✗"),
-      `Attendu : ${fmt(ans.value)}${tol}${ans.unit ? ` ${ans.unit}` : ""}`));
+    lines.push(line(ok ? "ok" : "ko", el("span", {}, "Attendu : ", el("b", {}, `${fmt(ans.value)}${tol}${ans.unit ? ` ${ans.unit}` : ""}`))));
   }
+  if (claude.override_auto) lines.push(el("p", { class: "cap-note" }, `Note automatique corrigée à ${ptsLabel(claude.override_auto.score)} : ${claude.override_auto.reason}`));
+  if (lines.length) fix.append(el("div", { class: "lines" }, ...lines));
 
-  // réponse modèle et explication, dans le même bloc
   const holder = (q.type === "tf" ? ans.justify : ans) || {};
-  if (rubric.length && holder.model_answer) box.append(el("div", { class: "model" }, el("div", { class: "sub" }, "Réponse modèle"), mdEl(holder.model_answer, "md")));
-  if (q.explanation) box.append(mdEl(q.explanation, "md expl"));
-  if (q.type === "single" || q.type === "multi") {
-    const others = Object.entries(q.option_feedback || {}).filter(([id]) => !chosen.includes(id));
-    if (others.length) {
-      box.append(el("details", { class: "distractors" }, el("summary", {}, "Pourquoi les autres options sont fausses"),
-        el("ul", {}, others.map(([id, v]) => el("li", {}, el("b", {}, `${id}) `), el("span", { html: mdInline(v) }))))));
+  if (rubric.length) {
+    // réponse modèle et explication : repliées
+    const inner = [holder.model_answer ? mdEl(holder.model_answer, "md model") : null, q.explanation ? mdEl(q.explanation, "md expl") : null].filter(Boolean);
+    if (inner.length) fix.append(drawer(holder.model_answer ? "Réponse modèle" : "Explication", ...inner));
+  } else {
+    if (q.explanation) fix.append(mdEl(q.explanation, "md expl"));
+    if (q.type === "single" || q.type === "multi") {
+      const others = Object.entries(q.option_feedback || {}).filter(([id]) => !chosen.includes(id));
+      if (others.length) fix.append(drawer("Pourquoi les autres options sont fausses",
+        el("ul", { class: "oth" }, others.map(([id, v]) => el("li", {}, el("b", {}, `${id}) `), el("span", { html: mdInline(v) }))))));
     }
   }
-  card.append(box);
+  if (fix.childNodes.length) corr.append(fix);
+  card.append(corr);
 
   const ref = q.source_ref || {};
   const heads = [].concat(ref.heading || []);
@@ -1440,6 +1382,7 @@ async function route() {
 if (typeof window !== "undefined" && typeof document !== "undefined") {
   window.addEventListener("DOMContentLoaded", route);
   window.addEventListener("hashchange", jumpToHash);   // ancres d'une même page (#A15…)
+  document.addEventListener("click", toggleDrawer);
   document.addEventListener("keydown", (e) => {        // Échap ferme le panneau d'une thématique (pas le chat ouvert)
     if (e.key !== "Escape" || !viewThemes.close) return;
     if (document.body.classList.contains("chat-open")) return;

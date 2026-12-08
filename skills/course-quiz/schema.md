@@ -2,7 +2,7 @@
 
 Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, la page web et le chat.
 
-**Implémentation de référence** : `scripts/quizlib.py` (`validate`, `compute`, `apply_self`, `apply_review`, `apply_claude_question`, `apply_manual`, `index`, `parse_parts`, `quiz_changed`).
+**Implémentation de référence** : `scripts/quizlib.py` (`validate`, `compute`, `apply_self`, `apply_review`, `apply_claude_question`, `index`, `parse_parts`, `quiz_changed`).
 
 ## Organisation : le système de fichiers comme base de données
 
@@ -119,8 +119,7 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
       "auto":   {"score": 1, "correct": true},
       "self":   {"criteria": ["r1", "r2"], "score": 3, "at": "…"},
       "claude": {"criteria": ["r1"], "score": 2, "feedback": "…", "override_auto": {"score": 1, "reason": "…"}, "at": "…"},
-      "manual": {"score": 2.5, "at": "…"},
-      "result": {"score": 2.5, "max": 4, "pending": 0, "rubric_by": "manual | claude | self | empty | cap | null", "computed_score": 2}
+      "result": {"score": 2, "max": 4, "pending": 0, "rubric_by": "claude | self | empty | cap | null"}
     }
   },
   "totals": {
@@ -138,7 +137,7 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 **Périmètre** : une tentative peut ne couvrir qu'une partie.
 
 - `parts` : liste canonique ordonnée (`["core"]`, `["deep"]` ou `["core", "deep"]`), toujours écrite par `new_attempt`. **Absente** (tentative ancienne) = les deux parties.
-- Les questions hors périmètre n'existent pas pour la tentative : réponses ignorées à la création, entrées `grading` supprimées, aucune couche `self`, `claude` ou `manual` acceptée.
+- Les questions hors périmètre n'existent pas pour la tentative : réponses ignorées à la création, entrées `grading` supprimées, aucune couche `self` ou `claude` acceptée.
 - `hints` : `{qid: nombre d'indices demandés}` (entiers 1–99, questions du périmètre), toujours écrit, éventuellement `{}`.
 
 **Totaux** (tous restreints au périmètre) :
@@ -153,7 +152,6 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 - `auto` : recalculée par `compute` à partir des réponses et de la clé actuelle.
 - `self` : auto-correction au barème (`PATCH /api/attempts/<id>/self`), jamais par Claude. La page ne la propose plus ; elle reste lue pour les tentatives anciennes.
 - `claude` : écrite par `quiz.py review-apply` (`apply_review` : remplace toutes les couches `claude` d'un coup, avec `claude_review`), ou question par question par la correction automatique du serveur (`scripts/autograde.py`, `apply_claude_question` : couche `claude` de cette question seulement, sans `claude_review`).
-- `manual` : points saisis par l'élève sur la page quand il juge la note de Claude fausse (`PATCH /api/attempts/<id>/points`) : total de la question, borné à [0, `points`] ; questions à barème seulement. Jamais écrite par Claude ; la correction automatique ne note pas une question qui en a une.
 - `result` et `totals` : caches recalculés à chaque écriture. Ne jamais les éditer.
 
 **Quiz modifié** : `quiz_changed(entry, attempt)` est vrai si le sha256 actuel de `quiz.json` ne vaut ni `attempt.quiz_sha256` ni `attempt.regraded.quiz_sha256`.
@@ -177,7 +175,6 @@ Dans la formule `multi` : C = options correctes, W = options fausses, TP = corre
 - **Portion automatique** : `claude.override_auto.score` s'il existe, sinon `auto`.
 - **Portion barème** : `claude.criteria`, sinon `self.criteria`. Sans l'un ni l'autre : 0 si la réponse est vide, **en attente** sinon.
 - **Score d'un barème** : recalculé depuis les critères.
-- **Points de l'élève** (`manual.score`) : remplacent le score de toute la question (portions automatique et barème), plus rien en attente, `rubric_by: "manual"` ; `result.computed_score` garde le score calculé sans eux.
 
 **Totaux** : les portions en attente comptent 0 dans `score`, et `pending_points` les signale.
 
@@ -233,7 +230,6 @@ La query string ne compte pas pour le routage de la coquille : `/q/<id>/concept?
 | `GET /api/quizzes/<id>` | vue élève : sans `answer`, `explanation`, `option_feedback`, `source_ref`, `concepts`, `skill`, `theme` (par question), `coverage`, `errata` ; avec `themes: [{id, label}]`, `keywords`, `part_summary`, `estimated_minutes`, `max_points` ; 422 si quiz invalide |
 | `POST /api/quizzes/<id>/attempts` | corps `{started_at, quiz_revision?, answers, parts? \| part?, hints?}` → `201 {attempt_id, status, totals, parts, autograde?}` ; `parts` absent = les deux ; partie inconnue → 400 ; `autograde` présent si la correction automatique a été lancée |
 | `GET /api/attempts/<attempt_id>` | `{attempt, quiz (complet, + estimated_minutes, part_summary), quiz_changed, note_status, autograde}` ; `attempt` recalculé par `compute` à la volée (fichier non réécrit) ; `autograde` : état de la correction automatique, `null` si aucune depuis le démarrage du serveur |
-| `PATCH /api/attempts/<attempt_id>/points` | corps `{grades: {qid: {score: nombre \| null}}}` → `{attempt}` : points de l'élève (couche `manual`, total de la question) ; `null` les efface (retour à la note de Claude) ; qid inconnu, hors périmètre ou sans barème, score hors de [0, points], booléen ou non numérique, `grades` vide → 400 ; écriture sous verrou après relecture |
 | `PATCH /api/attempts/<attempt_id>/self` | corps `{grades: {qid: {criteria: [...] \| null}}}` → `{attempt}` ; qid hors périmètre → 400 (ancienne auto-correction, plus utilisée par la page) |
 | `POST /api/attempts/<attempt_id>/review` | corps `{}` → `202 {autograde}` : (re)lance la correction automatique des réponses rédigées pas encore notées ; 404 tentative inconnue ; 409 correction déjà en file ou en cours, ou review complète déjà là (`claude_review`) ; 422 plus aucune réponse rédigée à noter |
 | `GET /api/stats` | `{schema_version: 1, generated_at, levels: {maitrise: 80, en_cours: 50}, kpis, semesters: [...], errors: [{path, error}]}` (`scripts/stats.py`, `build(root)`) ; `errors` liste les quiz ou tentatives illisibles, ignorés sans faire échouer le calcul |
@@ -249,7 +245,7 @@ La query string ne compte pas pour le routage de la coquille : `/q/<id>/concept?
 
 À la soumission (`POST /api/quizzes/<id>/attempts`), si `QUIZ_AUTOGRADE` ne vaut pas `0` et que la tentative a au moins une réponse à noter, le serveur fait corriger les réponses rédigées par la CLI `claude` locale.
 
-**Réponse à noter** : question à barème (`open`, ou `tf` avec justification) du périmètre, texte non vide, pas un `tf` au verdict faux (plafond), et **pas encore notée** (ni `claude.criteria`, ni `manual`) : une relance ne corrige que ce qui reste.
+**Réponse à noter** : question à barème (`open`, ou `tf` avec justification) du périmètre, texte non vide, pas un `tf` au verdict faux (plafond), et **pas encore notée** (pas de `claude.criteria`) : une relance ne corrige que ce qui reste.
 
 **État `autograde`** (en mémoire, perdu au redémarrage du serveur) :
 
@@ -276,7 +272,7 @@ Feedback en Markdown, formules $…$ telles quelles.
 @@@ FIN B2
 ```
 
-`CRITERES: aucun` = aucun critère. Texte hors blocs ignoré ; marqueurs tolérés avec `**` ou `` ` `` autour ; ids de critères sans tenir compte de la casse. Chaque bloc complet et valide (qid demandé, critères du barème, feedback non vide) est écrit **aussitôt** par `apply_claude_question`, sous le verrou, après relecture du fichier ; une question notée à la main entre-temps (`manual`) n'est pas touchée. CLI sans deltas : le texte de `result` est lu à la fin.
+`CRITERES: aucun` = aucun critère. Texte hors blocs ignoré ; marqueurs tolérés avec `**` ou `` ` `` autour ; ids de critères sans tenir compte de la casse. Chaque bloc complet et valide (qid demandé, critères du barème, feedback non vide) est écrit **aussitôt** par `apply_claude_question`, sous le verrou, après relecture du fichier. CLI sans deltas : le texte de `result` est lu à la fin.
 
 ### Chat avec Claude (local)
 

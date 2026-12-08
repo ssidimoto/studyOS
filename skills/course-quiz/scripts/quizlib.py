@@ -1285,10 +1285,9 @@ def rubric_score(q, criteria):
 
 
 def question_result(q, answer, layers):
-    """Score effectif d'une question à partir des couches auto / self / claude / manual.
+    """Score effectif d'une question à partir des couches auto / self / claude.
 
-    Priorité pour une question à barème : manual (points saisis par l'élève, total de la question) > claude
-    (critères) > self (critères, anciennes tentatives). Avec manual, `computed_score` garde la note d'avant."""
+    Priorité pour la portion barème : claude (critères) > self (critères, anciennes tentatives)."""
     layers = layers or {}
     claude, self_ = layers.get("claude") or {}, layers.get("self") or {}
     amax, rmax = auto_max(q), rubric_max(q)
@@ -1318,11 +1317,6 @@ def question_result(q, answer, layers):
             res["pending"] = rmax
     res["rubric_score"] = rub
     res["score"] = round(auto_score + (rub or 0.0), 2)
-    manual = layers.get("manual")
-    if rmax > 0 and isinstance(manual, dict) and _num(manual.get("score")):
-        res["computed_score"], res["computed_pending"] = res["score"], res["pending"]
-        res["score"] = round(max(0.0, min(res["max"], float(manual["score"]))), 2)
-        res["pending"], res["rubric_by"] = 0.0, "manual"
     return res
 
 
@@ -1347,7 +1341,7 @@ def compute(quiz, attempt):
         else:
             layers.pop("auto", None)
         r = question_result(q, a, layers)
-        layers["result"] = {k: r[k] for k in ("score", "max", "pending", "rubric_by", "computed_score") if k in r}
+        layers["result"] = {k: r[k] for k in ("score", "max", "pending", "rubric_by")}
         totals["score"] += r["score"]
         totals["max"] += r["max"]
         totals["pending_points"] += r["pending"]
@@ -1468,7 +1462,7 @@ def _rubric_question(quiz, attempt, qid):
 
 def apply_claude_question(quiz, attempt, qid, criteria, feedback):
     """Note d'UNE question par Claude (correction automatique progressive) : couche claude de qid seulement,
-    sans claude_review. Remplace une couche claude existante de cette question ; ne touche pas à manual."""
+    sans claude_review. Remplace une couche claude existante de cette question."""
     q = _rubric_question(quiz, attempt, qid)
     valid = {r["id"] for r in rubric_of(q)}
     if not isinstance(criteria, list) or any(c not in valid for c in criteria):
@@ -1478,31 +1472,6 @@ def apply_claude_question(quiz, attempt, qid, criteria, feedback):
     crit = [r["id"] for r in rubric_of(q) if r["id"] in criteria]
     attempt.setdefault("grading", {}).setdefault(qid, {})["claude"] = {
         "criteria": crit, "score": rubric_score(q, crit), "feedback": feedback.strip(), "at": now_iso()}
-    return compute(quiz, attempt)
-
-
-def apply_manual(quiz, attempt, grades):
-    """grades = {qid: {'score': nombre | None}} : points saisis par l'élève (total de la question, borné à
-    [0, max]) quand il juge la note de Claude fausse ; None efface la couche manual. Questions à barème seulement."""
-    if not isinstance(grades, dict) or not grades:
-        raise ValueError("grades doit être un objet non vide {qid: {score}}")
-    staged = {}
-    for qid, g in grades.items():
-        q = _rubric_question(quiz, attempt, qid)
-        if not isinstance(g, dict) or "score" not in g:
-            raise ValueError(f"{qid}: {{score: nombre | null}} attendu")
-        score = g["score"]
-        if score is not None and not _num(score):
-            raise ValueError(f"{qid}: score doit être un nombre")
-        if score is not None and not (0 <= score <= float(q.get("points", 0))):
-            raise ValueError(f"{qid}: score hors de [0, {float(q.get('points', 0)):g}]")
-        staged[qid] = None if score is None else round(float(score), 2)
-    for qid, score in staged.items():
-        layers = attempt.setdefault("grading", {}).setdefault(qid, {})
-        if score is None:
-            layers.pop("manual", None)
-        else:
-            layers["manual"] = {"score": score, "at": now_iso()}
     return compute(quiz, attempt)
 
 

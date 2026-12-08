@@ -21,8 +21,8 @@ Contrat :
   `BlockParser` repère `@@@ B2` (question en cours → `current`) et `@@@ FIN B2` (bloc complet). Chaque bloc valide
   (qid attendu, critères du barème, feedback non vide) est appliqué **tout de suite** : sous le verrou d'écriture
   du serveur, la tentative est relue sur le disque et `quizlib.apply_claude_question` écrit la couche `claude` de
-  cette question seulement (pas de `claude_review`, pas de bilan). Une question notée à la main entre-temps
-  (couche `manual`) ou une review complète arrivée entre-temps (« corrige mon quiz ») n'est pas écrasée.
+  cette question seulement (pas de `claude_review`, pas de bilan). Une question déjà notée par Claude ou une review
+  complète arrivée entre-temps (« corrige mon quiz ») n'est pas écrasée.
 - Questions manquantes ou blocs refusés à la fin du flux → un second appel pour celles-là seulement, avec l'erreur ;
   puis état `failed` (les questions déjà notées restent). Délai dépassé ou CLI introuvable → `failed` tout de suite.
 - Tâches en mémoire (`GRADER`) : {attempt_id: {state: queued | running | done | failed, started_at, finished_at,
@@ -116,7 +116,7 @@ class Superseded(RuntimeError):
 
 def already_graded(layers) -> bool:
     layers = layers if isinstance(layers, dict) else {}
-    return isinstance((layers.get("claude") or {}).get("criteria"), list) or isinstance(layers.get("manual"), dict)
+    return isinstance((layers.get("claude") or {}).get("criteria"), list)
 
 
 def graded_questions(quiz, attempt) -> list[dict]:

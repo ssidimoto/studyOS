@@ -5,7 +5,7 @@
   --ink: #1c1b18; --mut: #7c7568; --faint: #a8a193; --line: #e3ddcf; --line2: #efeadf;
   --paper: #f7f5ef; --card: #fffefb; --soft: #f1ede4;
   --accent: #0b6e44; --accent-soft: #e6f0e9; --red: #c8472b; --red-soft: #f8e7e2; --amber: #b7791f; --amber-soft: #f8efdc;
-  --core: #1f6f8b; --core-soft: #e3f0f4; --deep: #a65300; --deep-soft: #f8ecdd; --claude: #6b4fbb; --claude-soft: #efeafb;
+  --core: #1f6f8b; --core-soft: #e3f0f4; --deep: #a65300; --deep-soft: #f8ecdd; --claude: #6b4fbb; --claude-soft: #efeafb; --claude-ink: #55399f; --sage: #9dbfa3;
   --side: #1c1b18; --side-ink: #e9e4d8; --side-mut: #9b9384; --side-line: #34322c; --side-hi: #2b2924; --side-dim: #cfc8b8;
   --side-accent: #7fc8a2; --side-dot: #5a564d;
   --serif: "Iowan Old Style", "Palatino Linotype", "Noto Serif", "DejaVu Serif", Georgia, serif;
@@ -25,7 +25,7 @@
     --ink: #ece7dc; --mut: #a39b8c; --faint: #756e62; --line: #3a372f; --line2: #2b2924;
     --paper: #161511; --card: #1f1d18; --soft: #2a2822;
     --accent: #55bd8a; --accent-soft: #1b3326; --red: #ec7a5f; --red-soft: #3b221a; --amber: #e2aa4c; --amber-soft: #372b16;
-    --core: #62b6d2; --core-soft: #172f38; --deep: #e6984f; --deep-soft: #392713; --claude: #a990f2; --claude-soft: #272040;
+    --core: #62b6d2; --core-soft: #172f38; --deep: #e6984f; --deep-soft: #392713; --claude: #a990f2; --claude-soft: #272040; --claude-ink: #c3b1fa; --sage: #5d8a66;
     --side: #0e0d0a; --side-hi: #23211c; --side-line: #26241f; --side-mut: #8f8778;
     --on-ink: #161511; --on-ink-mut: #6b6458; --on-ink-accent: #0b6e44; --ink-hover: #fff; --shadow: rgba(0, 0, 0, .6);
     --mark: #5c5317; --expl: #cfc8b8; --opt-hover: #5a554a; --flash: #3a3318; --skel-hi: #36332b;
@@ -252,49 +252,53 @@ textarea:focus, input.num:focus { outline: none; border-color: var(--ink); }
 .ann .a { font-size: 14px; line-height: 1.6; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; }
 .ann .a .l { font-size: 10.5px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); margin-bottom: 2px; }
 .user-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.side-note { border-left: 3px solid var(--line); background: var(--card); border-radius: 0 6px 6px 0; padding: 10px 14px; font-size: 14px; margin-top: 10px; }
-.side-note.s-ok { border-left-color: var(--accent); } .side-note.s-mid { border-left-color: var(--amber); }
-.side-note.s-ko { border-left-color: var(--red); } .side-note.s-pend { border-left-color: var(--claude); }
-.side-note.claude { background: var(--claude-soft); border-left-color: var(--claude); }
-.side-note .h { font-size: 10.5px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--mut); margin-bottom: 6px; }
-.side-note.s-ok .h { color: var(--accent); } .side-note.s-mid .h { color: var(--amber); } .side-note.s-ko .h { color: var(--red); }
-.side-note.claude .h, .side-note.s-pend .h { color: var(--claude); }
-.side-note .k { display: flex; gap: 7px; margin: 5px 0; }
-.side-note .k > span:first-child { flex: 0 0 auto; font-weight: 700; }
 .expl { margin-top: 8px; color: var(--expl); }
-.crit-pts { margin-left: auto; padding-left: 12px; white-space: nowrap; color: var(--mut); font-size: 13px; }
-details.distractors { margin-top: 8px; font-size: 13.5px; }
 details summary { cursor: pointer; font-weight: 700; color: var(--mut); }
 details[open] > summary { margin-bottom: 6px; }
-details.distractors ul { margin: 4px 0 0; padding-left: 20px; }
 
-/* un seul bloc de correction : retour de Claude, barème, bonne réponse, réponse modèle, explication */
-.corr .h .by { font-weight: 600; letter-spacing: .04em; text-transform: none; color: var(--faint); }
-.corr .fb { border-left: 2px solid var(--claude); padding: 1px 0 1px 11px; margin: 2px 0 10px; }
-.corr .crit { margin: 0 0 8px; }
-.corr .crit .k { align-items: baseline; }
-.corr .crit .k.miss .md { color: var(--mut); }
-.corr .model { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
-.corr .model .sub { font-size: 10.5px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--mut); margin-bottom: 4px; }
-.corr .model + .expl, .corr .k + .expl { margin-top: 10px; }
+/* correction en deux segments : barre violette = texte écrit par Claude ; barre sauge = correction fixe
+   (verdict attendu, barème, bonne réponse, explication, réponse modèle repliée) */
+.corr { margin-top: 14px; font-size: 14px; display: grid; gap: 12px; }
+.sg { position: relative; min-width: 0; padding: 1px 0 1px 18px; }
+.sg::before { content: ""; position: absolute; left: 0; top: 3px; bottom: 3px; width: 3px; border-radius: 3px; }
+.sg-claude::before { background: var(--claude); }
+.sg-fix::before { background: var(--sage); }
+.fb { font: 16.5px/1.6 var(--serif); color: var(--claude-ink); }
+.fb strong, .fb .katex { color: var(--claude-ink); }
+.sig { font: italic 14px var(--serif); color: var(--claude); margin-top: 2px; }
+.sg-claude .wait { margin: 0; }
+.sg-claude:has(.wait.now)::before { background: linear-gradient(var(--claude) 0 30%, var(--claude-soft) 50%, var(--claude) 70%) 0 0 / 100% 240%;
+  animation: flow 1.6s linear infinite; }
+@keyframes flow { from { background-position: 0 100%; } to { background-position: 0 -140%; } }
+.lines .k { display: flex; gap: 8px; align-items: baseline; margin: 4px 0; }
+.lines .k:first-child { margin-top: 0; }
+.tick { flex: 0 0 auto; font-weight: 800; }
+.lines .k.miss .md, .lines .k.todo .md { color: var(--mut); }
+.cp { margin-left: auto; padding-left: 14px; white-space: nowrap; font-size: 12.5px; color: var(--faint); }
+.cap-note { margin: 4px 0; color: var(--mut); font-size: 13.5px; }
+.sg-fix > .expl { margin-top: 8px; }
+.sg-fix > .expl:first-child { margin-top: 0; }
+.oth { margin: 6px 0 0; padding-left: 20px; }
+/* tiroir replié : petite flèche ⌄ qui devient ^ */
+.dw { margin-top: 6px; }
+.dw-t { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 4px 0; color: var(--mut);
+  font: 700 11px var(--sans); letter-spacing: .12em; text-transform: uppercase; }
+.dw-t:hover, .dw-t:focus-visible { color: var(--ink); }
+.chev-w { display: inline-flex; }
+.chev { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .25s ease; }
+.dw.open .chev { transform: rotate(180deg); }
+.dw-b { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease; }
+.dw.open .dw-b { grid-template-rows: 1fr; }
+.dw-in { overflow: hidden; min-height: 0; }
+.dw-in > :first-child { margin-top: 4px; }
+.dw-in > :last-child { margin-bottom: 6px; }
+.dw-in .expl { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
 .wait { font-size: 13.5px; color: var(--mut); margin: 0 0 8px; }
 .wait.idle { color: var(--faint); }
 .wait.now { font-weight: 700; color: var(--claude);
   background: linear-gradient(90deg, var(--claude) 0 35%, var(--accent) 50%, var(--claude) 65% 100%) 0 0 / 300% 100%;
   -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; animation: shim 1.8s linear infinite; }
 @keyframes shim { from { background-position: 100% 0; } to { background-position: 0 0; } }
-.ann:has(.wait.now) .corr { border-left-color: var(--claude); background: color-mix(in srgb, var(--claude-soft) 55%, var(--card)); }
-
-/* points d'une réponse rédigée : ✎ pour remplacer la note de Claude */
-.pts { display: inline-flex; align-items: center; gap: 4px; }
-.pts-btn { border: 0; background: transparent; color: var(--faint); font-size: 14px; line-height: 1; padding: 3px 5px; border-radius: 6px; }
-.pts-btn:hover, .pts-btn:focus-visible { color: var(--ink); background: var(--soft); }
-.mark .mod { font: 700 10px var(--sans); font-style: normal; letter-spacing: .08em; text-transform: uppercase; color: var(--claude); margin-left: 6px; vertical-align: 1px; }
-.pts-editor { display: inline-flex; align-items: center; gap: 6px; }
-.pts-in { width: 74px; font: 700 14px var(--serif); padding: 3px 8px; border: 1.5px solid var(--ink); border-radius: 6px; background: var(--card); color: var(--ink); }
-.pts-in:focus { outline: none; box-shadow: 0 0 0 3px var(--claude-soft); }
-.pts-max { font: 700 14px var(--serif); color: var(--mut); }
-.pts-reset { border: 0; background: transparent; color: var(--claude); font-size: 12px; font-weight: 700; padding: 0 2px; text-decoration: underline; text-underline-offset: 2px; }
 
 /* progression de la correction par Claude : barre flottante en bas de page */
 .gradebar { position: sticky; bottom: 16px; z-index: 6; display: flex; align-items: center; gap: 12px; max-width: 520px; margin: 22px auto 0;
@@ -358,9 +362,10 @@ code.tex { white-space: pre-wrap; }
   h1.t { font-size: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tk, .panel, .pulse, .anchor-hit, .tk-num, .crs-row .tw, .gradebar, .gb-fill, .gb-fill::after, .wait.now { animation: none; transition: none; }
+  .tk, .panel, .pulse, .anchor-hit, .tk-num, .crs-row .tw, .gradebar, .gb-fill, .gb-fill::after, .wait.now, .sg-claude::before, .chev, .dw-b { animation: none; transition: none; }
 }
 @media print {
-  .side, .submitbar, .gradebar, .pts-btn, .back, .pills, .toast { display: none !important; }
+  .side, .submitbar, .gradebar, .back, .pills, .toast, .chev-w { display: none !important; }
+  .dw-b { grid-template-rows: 1fr !important; }
   .layout { display: block; }
 }

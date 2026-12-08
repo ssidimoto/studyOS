@@ -139,11 +139,10 @@ class TestSelection(unittest.TestCase):
         self.assertFalse(ag.needs_grading({}, {}))
 
     def test_already_graded_skipped(self):
-        """Une question déjà notée par Claude ou à la main n'est pas renvoyée à Claude (relance partielle)."""
+        """Une question déjà notée par Claude n'est pas renvoyée à Claude (relance partielle)."""
         attempt = attempt_of(self.quiz, ANSWERS)
         ql.apply_claude_question(self.quiz, attempt, "A4", ["r1"], "ok")
-        ql.apply_manual(self.quiz, attempt, {"B3": {"score": 2}})
-        self.assertEqual([q["id"] for q in ag.graded_questions(self.quiz, attempt)], ["B1"])
+        self.assertEqual([q["id"] for q in ag.graded_questions(self.quiz, attempt)], ["B1", "B3"])
         self.assertIn("### B1", ag.build_prompt(self.quiz, attempt))
         self.assertNotIn("### A4", ag.build_prompt(self.quiz, attempt))
 
@@ -379,23 +378,6 @@ class TestJob(Base):
         self.assertIsNone(ql.load_json(path)["grading"]["B3"].get("claude"))
         self.assertEqual(self.grader.wait(attempt_id, 20)["graded"], ["A4", "B1", "B3"])
 
-    def test_manual_points_during_grading_kept(self):
-        os.environ.update({"FAKE_CLAUDE_GRADE": "slow", "FAKE_CLAUDE_SLEEP": "1"})
-        attempt_id, path = self.new_attempt()
-        self.grader.start(self.root, attempt_id, self.lock)
-        self.assertTrue(self.wait_for(self.mark.exists), "le faux claude n'a pas démarré")
-        with self.lock:                                   # l'élève note B3 à la main pendant la correction
-            stored = ql.load_json(path)
-            ql.apply_manual(self.quiz, stored, {"B3": {"score": 2.5}})
-            ql.write_json_atomic(path, stored)
-        job = self.grader.wait(attempt_id, 20)
-        self.assertEqual(job["state"], "done")
-        got = ql.load_json(path)
-        self.assertNotIn("claude", got["grading"]["B3"])
-        self.assertEqual(got["grading"]["B3"]["manual"]["score"], 2.5)
-        self.assertEqual(got["grading"]["B3"]["result"]["score"], 2.5)
-        self.assertEqual(got["grading"]["B1"]["claude"]["criteria"], ["r1"])
-
     def test_manual_review_landed_meanwhile(self):
         os.environ.update({"FAKE_CLAUDE_GRADE": "slow", "FAKE_CLAUDE_SLEEP": "1"})
         attempt_id, path = self.new_attempt()
@@ -530,35 +512,6 @@ class TestServer(Base):
         self.assertEqual(self.grader.wait(attempt_id, 20)["state"], "done")
         self.assertEqual(self.req("POST", url, {})[0], 422)                  # tout est noté
 
-    def test_points_endpoint(self):
-        os.environ["QUIZ_AUTOGRADE"] = "0"
-        res = self.submit()
-        attempt_id = res["attempt_id"]
-        url = f"/api/attempts/{attempt_id}/points"
-        st, got = self.req("PATCH", url, {"grades": {"B3": {"score": 2.5}}})
-        self.assertEqual(st, 200, got)
-        g = got["attempt"]["grading"]["B3"]
-        self.assertEqual((g["manual"]["score"], g["result"]["score"], g["result"]["rubric_by"]), (2.5, 2.5, "manual"))
-        self.assertEqual(g["result"]["pending"], 0)
-        st, got = self.req("GET", f"/api/attempts/{attempt_id}")
-        self.assertEqual(got["attempt"]["grading"]["B3"]["result"]["score"], 2.5)      # écrit sur le disque
-        self.assertEqual(got["attempt"]["grading"]["B3"]["result"]["computed_score"], 0)
-        st, got = self.req("PATCH", url, {"grades": {"B3": {"score": None}}})          # rétablir
-        self.assertEqual(st, 200)
-        self.assertNotIn("manual", got["attempt"]["grading"]["B3"])
-        self.assertGreater(got["attempt"]["grading"]["B3"]["result"]["pending"], 0)
-        for bad in ({"grades": {"B3": {"score": 99}}}, {"grades": {"B3": {"score": -1}}},
-                    {"grades": {"B3": {"score": True}}}, {"grades": {"B3": {"score": "2"}}},
-                    {"grades": {"A1": {"score": 1}}},                     # QCM : pas de barème
-                    {"grades": {"ZZ": {"score": 1}}}, {"grades": {}}, {"grades": {"B3": {}}}, {}):
-            self.assertEqual(self.req("PATCH", url, bad)[0], 400, bad)
-        self.assertEqual(self.req("PATCH", url, {"grades": {"B3": {"score": 1}}}, {"Origin": "http://evil.example"})[0], 403)
-        self.assertEqual(self.req("PATCH", "/api/attempts/ma1-test-w01@20000101-000000/points",
-                                  {"grades": {"B3": {"score": 1}}})[0], 404)
-        core = self.req("POST", "/api/quizzes/ma1-test-w01/attempts", {"answers": ANSWERS, "parts": ["core"]})[1]
-        st, err = self.req("PATCH", f"/api/attempts/{core['attempt_id']}/points", {"grades": {"B3": {"score": 1}}})
-        self.assertEqual(st, 400)
-        self.assertIn("hors du périmètre", err["error"])
 
 
 if __name__ == "__main__":
