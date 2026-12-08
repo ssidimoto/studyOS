@@ -56,9 +56,9 @@ MAX_TRIES = 2                  # appel initial + un second essai pour les questi
 NOTE_MAX_CHARS = 60_000        # section de la note jointe au prompt, au-delà : tronquée
 STDERR_MAX = 2_000
 ACTIVE = ("queued", "running")
-UNAVAILABLE = ("la CLI « claude » est introuvable sur cette machine : installe Claude Code (ou indique le "
-               "binaire dans $QUIZ_CLAUDE_BIN), ou demande « corrige mon quiz » dans Claude Code")
-ALREADY_REVIEWED = "une correction complète de Claude est arrivée entre-temps : elle est conservée"
+UNAVAILABLE = ("the claude CLI isn't installed on this machine: install Claude Code (or point $QUIZ_CLAUDE_BIN "
+               "to the binary), or ask Claude Code to \"grade my quiz\"")
+ALREADY_REVIEWED = "a full review by Claude arrived in the meantime: it is kept"
 TYPE_LABEL = {"single": "QCM (une réponse)", "multi": "QCM (plusieurs réponses)", "tf": "vrai/faux justifié",
               "numeric": "numérique", "open": "question ouverte"}
 NONE_WORDS = {"aucun", "aucune", "none", "-", "—", "∅", "rien", "vide"}
@@ -82,18 +82,6 @@ def work_dir() -> Path:
     d = Path(tempfile.gettempdir()) / "course-quiz-autograde"
     d.mkdir(parents=True, exist_ok=True)
     return d
-
-
-class Busy(RuntimeError):
-    """Une correction est déjà en file ou en cours pour cette tentative (→ 409)."""
-
-
-class Retryable(RuntimeError):
-    """Échec qui justifie un second essai (sortie illisible ou refusée, erreur de la CLI)."""
-
-
-class Fatal(RuntimeError):
-    """Échec définitif (délai dépassé, CLI introuvable, tentative illisible)."""
 
 
 class Busy(RuntimeError):
@@ -353,7 +341,7 @@ class BlockParser:
             self._line(self.buf)
             self.buf = ""
         if self.qid is not None:
-            self.problems.append(f"{self.qid} : bloc non terminé (ligne « @@@ FIN {self.qid} » absente)")
+            self.problems.append(f"{self.qid}: unfinished block (line \"@@@ FIN {self.qid}\" missing)")
             self.qid, self.lines = None, []
 
     def _line(self, line):
@@ -366,7 +354,7 @@ class BlockParser:
         start = START_RE.match(marker)
         if start and start.group(1).upper() != "FIN":
             if self.qid is not None:
-                self.problems.append(f"{self.qid} : bloc non terminé avant « @@@ {start.group(1)} »")
+                self.problems.append(f"{self.qid}: unfinished block before \"@@@ {start.group(1)}\"")
             self.qid, self.lines = start.group(1), []
             self.on_start(self.qid)
             return
@@ -387,7 +375,7 @@ class BlockParser:
                 continue
             body.append(line)
         if crit is None:
-            self.problems.append(f"{qid} : ligne « CRITERES: … » absente")
+            self.problems.append(f"{qid}: line \"CRITERES: …\" missing")
             return
         self.on_block(qid, crit, "\n".join(body).strip())
 
@@ -400,7 +388,7 @@ def parse_criteria(raw, q) -> list[str]:
         return []
     unknown = [w for w in words if w.casefold() not in by_key and w.casefold() not in NONE_WORDS]
     if unknown:
-        raise ValueError(f"critères inconnus {', '.join(unknown)} (barème : {', '.join(r['id'] for r in ql.rubric_of(q))})")
+        raise ValueError(f"unknown criteria {', '.join(unknown)} (rubric: {', '.join(r['id'] for r in ql.rubric_of(q))})")
     return [by_key[w.casefold()] for w in words if w.casefold() in by_key]
 
 
@@ -418,8 +406,8 @@ def check_result(res, rc, stderr) -> None:
     if not isinstance(res, dict):
         tail = cl._one_line(stderr or "", 300)
         if rc:
-            raise Retryable(f"la CLI claude s'est arrêtée (code {rc})" + (f" : {tail}" if tail else ""))
-        raise Retryable("réponse de claude illisible (aucun résultat)" + (f" : {tail}" if tail else ""))
+            raise Retryable(f"the claude CLI stopped (code {rc})" + (f": {tail}" if tail else ""))
+        raise Retryable("unreadable reply from claude (no result)" + (f": {tail}" if tail else ""))
     if res.get("subtype") != "success" or res.get("is_error"):
         raise Retryable(cl._fail_message(res, rc, stderr or ""))
 
@@ -457,7 +445,7 @@ class Grader:
         with self._lock:
             job = self._jobs.get(attempt_id)
             if job and job["state"] in ACTIVE:
-                raise Busy("une correction par Claude est déjà en cours pour cette tentative")
+                raise Busy("Claude is already grading this attempt")
             job = {"state": "queued", "started_at": ql.now_iso(), "finished_at": None, "error": None,
                    "note": None, "model": model(), "cost_usd": None, "tries": 0, "total": None, "graded": [],
                    "current": None}
@@ -492,7 +480,7 @@ class Grader:
         except Fatal as exc:
             self._finish(job, done, "failed", str(exc))
         except Exception as exc:  # noqa: BLE001 — une tâche ne doit jamais rester « running »
-            self._finish(job, done, "failed", f"erreur interne : {type(exc).__name__}: {exc}")
+            self._finish(job, done, "failed", f"internal error: {type(exc).__name__}: {exc}")
 
     def _grade(self, job, root, attempt_id, lock):
         """Corrige les questions restantes, bloc par bloc ; renvoie None ou une remarque."""
@@ -501,16 +489,16 @@ class Grader:
             raise Fatal(UNAVAILABLE)
         found = ql.find_attempt(root, attempt_id)
         if not found:
-            raise Fatal("tentative introuvable")
+            raise Fatal("attempt not found")
         entry, path = found
         quiz = entry["quiz"]
         try:
             attempt = ql.load_json(path)
         except (OSError, ValueError) as exc:
-            raise Fatal(f"tentative illisible : {exc}") from None
+            raise Fatal(f"unreadable attempt: {exc}") from None
         remaining = graded_questions(quiz, attempt)
         if not remaining:
-            raise Fatal("aucune réponse rédigée à corriger dans cette tentative")
+            raise Fatal("no written answer left to grade in this attempt")
         self._set(job, total=len(remaining))
         error = None
         for n in range(1, MAX_TRIES + 1):
@@ -529,9 +517,9 @@ class Grader:
                 try:
                     criteria = parse_criteria(raw, q)
                     if not feedback:
-                        raise ValueError("feedback vide")
+                        raise ValueError("empty feedback")
                 except ValueError as exc:
-                    problems.append(f"{qid} : {exc}")
+                    problems.append(f"{qid}: {exc}")
                     return
                 self._apply(quiz, path, qid, criteria, feedback, lock)
                 by_id.pop(qid, None)
@@ -554,9 +542,9 @@ class Grader:
             missing = [q["id"] for q in remaining]
             problems += parser.problems
             if not problems:
-                problems.append("aucun bloc lisible pour " + ", ".join(missing))
+                problems.append("no readable block for " + ", ".join(missing))
             error = "\n".join(f"- {x}" for x in problems)
-        raise Fatal(f"Claude n'a pas pu noter {', '.join(q['id'] for q in remaining)} après {MAX_TRIES} essais : "
+        raise Fatal(f"Claude couldn't grade {', '.join(q['id'] for q in remaining)} after {MAX_TRIES} tries: "
                     + cl._one_line(error or "", 400))
 
     def _apply(self, quiz, path, qid, criteria, feedback, lock):
@@ -565,7 +553,7 @@ class Grader:
             try:
                 current = ql.load_json(path)
             except (OSError, ValueError) as exc:
-                raise Fatal(f"tentative illisible : {exc}") from None
+                raise Fatal(f"unreadable attempt: {exc}") from None
             if current.get("claude_review"):
                 raise Superseded()
             if already_graded((current.get("grading") or {}).get(qid)):
@@ -573,7 +561,7 @@ class Grader:
             try:
                 ql.apply_claude_question(quiz, current, qid, criteria, feedback)
             except ValueError as exc:
-                raise Fatal(f"note refusée : {exc}") from None
+                raise Fatal(f"grade rejected: {exc}") from None
             ql.write_json_atomic(path, current)
 
     def _call(self, job, bin_path, prompt, parser) -> None:
@@ -585,7 +573,7 @@ class Grader:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                 text=True, encoding="utf-8", errors="replace")
         except OSError as exc:
-            raise Fatal(f"lancement de claude impossible : {exc}") from None
+            raise Fatal(f"couldn't start claude: {exc}") from None
         with self._lock:
             self._procs.add(proc)
         err_tail = []
@@ -649,7 +637,7 @@ class Grader:
         if isinstance(cost, (int, float)) and not isinstance(cost, bool):
             self._set(job, cost_usd=round((job.get("cost_usd") or 0) + cost, 4))
         if expired.is_set():
-            raise Fatal(f"Claude n'a pas terminé la correction en moins de {int(limit)} s")
+            raise Fatal(f"Claude didn't finish grading within {int(limit)} s")
         check_result(result, proc.returncode, "".join(err_tail)[-STDERR_MAX:])
         if not parser.got_text and isinstance(result.get("result"), str):
             parser.feed(result["result"] + "\n")   # CLI sans deltas partiels : tout le texte arrive à la fin

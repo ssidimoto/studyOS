@@ -127,6 +127,21 @@ class TestPaths(Base):
         cs.ensure_workspace(self.root)
         self.assertEqual((cwd / "CLAUDE.md").read_text(encoding="utf-8"), "mes consignes à moi")
 
+    def test_ensure_workspace_updates_untouched_old_template(self):
+        """Une copie intacte de l'ancien modèle (réponses en français) est remplacée par le modèle actuel."""
+        import subprocess
+        try:
+            old_tpl = subprocess.run(["git", "show", "2019bb6:skills/course-quiz/assets/chat-workspace/CLAUDE.md"],
+                                     cwd=cs.TEMPLATE.parent, capture_output=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("historique git indisponible")
+        self.assertIn(cs.hashlib.sha256(old_tpl).hexdigest(), cs.OLD_TEMPLATE_SHA256)
+        cwd = cs.chat_cwd(self.root); cwd.mkdir(parents=True, exist_ok=True)
+        (cwd / "CLAUDE.md").write_bytes(old_tpl)
+        cs.ensure_workspace(self.root)
+        self.assertEqual((cwd / "CLAUDE.md").read_bytes(), cs.TEMPLATE.read_bytes())
+        self.assertEqual([x.name for x in cwd.iterdir() if x.name.endswith(".tmp")], [])
+
     def test_corrupt_index(self):
         chat = self.new({"kind": "general"})
         cs.index_path(self.root).write_text("{ceci n'est pas du JSON", encoding="utf-8")
@@ -209,10 +224,10 @@ class TestCreate(Base):
         quiz["questions"][3]["theme"] = "inconnue"   # thématique non déclarée dans quiz.themes
         ql.write_json_atomic(self.data["qdir"] / "quiz.json", quiz)
         chat = self.new({"kind": "theme", "course_key": "Ma1/Test", "theme_id": "_autres"})
-        self.assertEqual(chat["context"]["theme_label"], "Autres")
-        self.assertIn("· Autres ·", chat["title"])
+        self.assertEqual(chat["context"]["theme_label"], "Other")
+        self.assertIn("· Other ·", chat["title"])
         system = cs.build_system_prompt(self.root, chat)
-        self.assertIn("« Autres » regroupe les questions", system)
+        self.assertIn("« Other » regroupe les questions", system)
         self.assertIn("questions A3, A4", system)
 
     def test_question(self):
@@ -253,14 +268,14 @@ class TestCreate(Base):
                 ("hint",): self.new({"kind": "hint", "quiz_id": "ma1-test-w01", "part": "concept"})["title"],
             }
         self.assertEqual(titles, {
-            ("general",): "course-quiz · Général · 2026-09-15",
-            ("course",): "course-quiz · Test course · Tableau de bord · 2026-09-15",
+            ("general",): "course-quiz · General · 2026-09-15",
+            ("course",): "course-quiz · Test course · Dashboard · 2026-09-15",
             ("quiz", "core"): "course-quiz · Test course · W01 · Concept · 2026-09-15",
-            ("quiz", None): "course-quiz · Test course · W01 · Complet · 2026-09-15",
-            ("attempt",): "course-quiz · Test course · W01 · Concept · Correction · 2026-09-15",
-            ("question",): "course-quiz · Test course · W01 · Approfondir · Question B1 · 2026-09-15",
+            ("quiz", None): "course-quiz · Test course · W01 · Full quiz · 2026-09-15",
+            ("attempt",): "course-quiz · Test course · W01 · Concept · Results · 2026-09-15",
+            ("question",): "course-quiz · Test course · W01 · Deep dive · Question B1 · 2026-09-15",
             ("theme",): "course-quiz · Test course · Loss functions · 2026-09-15",
-            ("hint",): "course-quiz · Test course · Indice Concept · W01 · 2026-09-15",
+            ("hint",): "course-quiz · Test course · Hint Concept · W01 · 2026-09-15",
         })
 
     def test_custom_title(self):
@@ -269,7 +284,7 @@ class TestCreate(Base):
         long = self.new({"kind": "general"}, "x" * 300)["title"]
         self.assertEqual(len(long), cs.MAX_TITLE)
         self.assertTrue(long.endswith("…"))
-        self.assertTrue(self.new({"kind": "general"}, "   ")["title"].startswith("course-quiz · Général"))
+        self.assertTrue(self.new({"kind": "general"}, "   ")["title"].startswith("course-quiz · General"))
         with self.assertRaises(cs.Invalid):
             self.new({"kind": "general"}, 42)
 
@@ -665,6 +680,22 @@ class TestHTTP(Base):
                                   {"Origin": "http://evil.example"})[0], 403)
         self.assertEqual(self.req("POST", "/api/chats", {"context": {"kind": "general"}},
                                   {"Origin": f"http://127.0.0.1:{self.port}"})[0], 201)
+
+
+class TestReplyLanguage(unittest.TestCase):
+    """L'interface est en anglais : le tuteur et le mode indice répondent en anglais et disent « Deep dive »."""
+
+    def test_briefs(self):
+        for brief in (cs.TUTOR_BRIEF, cs.HINT_BRIEF):
+            self.assertIn("Réponds en anglais", brief)
+            self.assertIn("« Deep dive »", brief)
+            self.assertNotIn("tutoie", brief)
+
+    def test_workspace_template(self):
+        text = cs.TEMPLATE.read_text(encoding="utf-8")
+        self.assertIn("Réponds en **anglais**", text)
+        self.assertIn("Deep dive", text)
+        self.assertNotIn("tutoie", text)
 
 
 if __name__ == "__main__":

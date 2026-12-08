@@ -280,7 +280,7 @@ class TestStatsBuild(unittest.TestCase):
         self.assertEqual(len(lg["themes"]), 1)
         th = lg["themes"][0]
         self.assertEqual({k: th[k] for k in ("id", "label", "keywords", "quizzes")},
-                         {"id": "_autres", "label": "Autres", "keywords": [], "quizzes": [L01]})
+                         {"id": "_autres", "label": "Other", "keywords": [], "quizzes": [L01]})
         self.assertEqual([c["id"] for c in th["concepts"]], ["gd-update", "step-size", "loss-robustness"])
         self.assertEqual(th["mastery"], MP(M(1, 6, 0, 16.7, "a_revoir"), M(1, 6, 0, 16.7, "a_revoir"), NONE))
         self.assertEqual(self.quiz(lg, L01)["themes"], ["_autres"])
@@ -364,7 +364,7 @@ class TestStatsBuild(unittest.TestCase):
                                         "Concept 50 %, Approfondir 60 % ; 4/6 parties faites"), glob)
         self.assertIn("Legacy course › Choice of the step size (0 %)", glob)
         self.assertIn("Test course › Descente de gradient 63,6 %", glob)
-        self.assertNotIn("Autres", glob)
+        self.assertNotIn("Other", glob)
         self.assertIn("Legacy course › L01 Approfondir ; Test course › W02 Approfondir.", glob)
         self.assertLessEqual(len(glob), 900)
         self.assertEqual(stats.student_profile(self.tmp, "Ma1/Inconnu"), "")

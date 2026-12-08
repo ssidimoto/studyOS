@@ -25,9 +25,9 @@ SKILLS = {"define", "recognize", "distinguish", "apply", "mechanism", "transfer"
           "counterfactual", "spot-flaw", "boundary", "predict", "synthesize"}
 PARTS = ("core", "deep")
 PART_PREFIX = {"core": "A", "deep": "B"}
-PART_ALIASES = {"core": "core", "concept": "core", "deep": "deep", "approfondir": "deep"}
+PART_ALIASES = {"core": "core", "concept": "core", "deep": "deep", "deep-dive": "deep", "approfondir": "deep"}
 PART_LABELS = {"core": "Concept", "deep": "Approfondir"}
-PART_SLUGS = {"core": "concept", "deep": "approfondir"}
+PART_SLUGS = {"core": "concept", "deep": "deep"}
 ALL_PART_WORDS = {"complet", "tout", "all"}
 MAX_KEYWORD = 60
 SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")

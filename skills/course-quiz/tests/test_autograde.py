@@ -215,8 +215,8 @@ class TestSelection(unittest.TestCase):
         self.assertEqual(started, ["A4", "B1", "B3"])
         self.assertEqual(len(problems), 3)
         self.assertIn("CRITERES", problems[0])
-        self.assertIn("B1 : bloc non terminé", problems[1])
-        self.assertIn("B3 : bloc non terminé", problems[2])
+        self.assertIn("B1: unfinished block", problems[1])
+        self.assertIn("B3: unfinished block", problems[2])
 
     def test_parse_criteria(self):
         q = next(x for x in self.quiz["questions"] if x["id"] == "B3")
@@ -253,7 +253,7 @@ class TestJob(Base):
         for qid in ("A4", "B1", "B3"):
             claude = got["grading"][qid]["claude"]
             self.assertEqual(claude["criteria"], ["r1"], qid)
-            self.assertEqual(claude["feedback"], f"{qid} : {fake_claude.FEEDBACK}", qid)   # LaTeX intact
+            self.assertEqual(claude["feedback"], f"{qid}: {fake_claude.FEEDBACK}", qid)   # LaTeX intact
         self.assertIn("\\frac{\\partial L}{\\partial \\theta} = \\nabla_\\theta L", got["grading"]["A4"]["claude"]["feedback"])
         self.assertEqual(got["grading"]["B3"]["result"]["rubric_by"], "claude")
         self.assertEqual(got["totals"]["pending_points"], 0)
@@ -304,7 +304,7 @@ class TestJob(Base):
         self.assertNotIn("### A4", second["stdin"])                          # seulement la question manquante
         self.assertIn("### B3", second["stdin"])
         self.assertIn("Essai précédent incomplet", second["stdin"])
-        self.assertIn("aucun bloc lisible pour B3", second["stdin"])
+        self.assertIn("no readable block for B3", second["stdin"])
 
     def test_partial_always_keeps_graded(self):
         os.environ["FAKE_CLAUDE_GRADE"] = "partial_always"
@@ -326,11 +326,11 @@ class TestJob(Base):
         attempt_id, path = self.new_attempt()
         job = self.run_job(attempt_id)
         self.assertEqual((job["state"], job["tries"]), ("done", 2))
-        self.assertIn("critères inconnus zz", self.calls()[1]["stdin"])
+        self.assertIn("unknown criteria zz", self.calls()[1]["stdin"])
         self.assertEqual(job["graded"], ["B1", "B3", "A4"])
 
     def test_garbage_and_cli_failure(self):
-        for mode, needle in (("garbage", "aucun bloc lisible"), ("fail", "code 1")):
+        for mode, needle in (("garbage", "no readable block"), ("fail", "code 1")):
             os.environ["FAKE_CLAUDE_GRADE"] = mode
             attempt_id, path = self.new_attempt()
             job = self.run_job(attempt_id)
@@ -343,7 +343,7 @@ class TestJob(Base):
         attempt_id, _ = self.new_attempt()
         job = self.run_job(attempt_id)
         self.assertEqual(job["state"], "failed")
-        self.assertIn("introuvable", job["error"])
+        self.assertIn("isn't installed", job["error"])
         self.assertEqual(self.calls(), [])
 
     def test_timeout_kills_process(self):
@@ -353,7 +353,7 @@ class TestJob(Base):
         job = self.run_job(attempt_id)
         self.assertLess(time.monotonic() - t0, 15)
         self.assertEqual((job["state"], job["tries"]), ("failed", 1))         # pas de second essai sur un délai
-        self.assertIn("moins de 1 s", job["error"])
+        self.assertIn("within 1 s", job["error"])
         self.assertEqual(job["graded"], ["A4"])                              # le bloc reçu avant le délai reste
         (call,) = self.calls()
 
@@ -464,7 +464,7 @@ class TestServer(Base):
         self.assertTrue(got["attempt"]["grading"]["A4"]["claude"]["feedback"])
         st, err = self.req("POST", f"/api/attempts/{res['attempt_id']}/review", {})
         self.assertEqual(st, 422)                                            # plus rien à noter
-        self.assertIn("aucune réponse rédigée", err["error"])
+        self.assertIn("no written answer", err["error"])
 
     def test_nothing_to_grade(self):
         res = self.submit(MCQ_ONLY)
@@ -473,7 +473,7 @@ class TestServer(Base):
         self.assertIsNone(got["autograde"])
         st, err = self.req("POST", f"/api/attempts/{res['attempt_id']}/review", {})
         self.assertEqual(st, 422)
-        self.assertIn("aucune réponse rédigée", err["error"])
+        self.assertIn("no written answer", err["error"])
         self.assertEqual(self.calls(), [])
 
     def test_disabled_by_env(self):
@@ -508,7 +508,7 @@ class TestServer(Base):
         self.assertIn(started["autograde"]["state"], ag.ACTIVE)
         st, err = self.req("POST", url, {})
         self.assertEqual(st, 409)                                             # déjà en cours
-        self.assertIn("déjà en cours", err["error"])
+        self.assertIn("already grading", err["error"])
         self.assertEqual(self.grader.wait(attempt_id, 20)["state"], "done")
         self.assertEqual(self.req("POST", url, {})[0], 422)                  # tout est noté
 

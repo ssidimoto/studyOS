@@ -52,13 +52,13 @@ def load(root) -> dict:
 
 def parse_archived(value) -> list:
     if not isinstance(value, list):
-        raise ValueError("archived doit être une liste de slugs de cours")
+        raise ValueError("archived must be a list of course slugs")
     if len(value) > MAX_ARCHIVED:
-        raise ValueError(f"archived : au plus {MAX_ARCHIVED} cours")
+        raise ValueError(f"archived: at most {MAX_ARCHIVED} courses")
     out = []
     for v in value:
         if not isinstance(v, str) or not SEGMENT.fullmatch(v):
-            raise ValueError(f"slug de cours invalide : {v!r}")
+            raise ValueError(f"invalid course slug: {v!r}")
         if v not in out:
             out.append(v)
     return out

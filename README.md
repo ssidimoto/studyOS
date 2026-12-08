@@ -193,8 +193,8 @@ Autres formulations possibles : « quiz sur Micro semaines 1 à 3 », « un quiz
 Le serveur démarre et ton navigateur s'ouvre sur http://127.0.0.1:8765 :
 
 - **Accueil** : tes quiz en cours, pas encore commencés et complétés, tous cours confondus.
-- **Parties** : chaque quiz a deux parties, Concept et Approfondir. Ton brouillon est sauvegardé dans le navigateur.
-- **💡 Indice** : sur chaque question. Claude n'a pas accès à la correction dans ce mode, et les indices demandés sont comptés dans la tentative.
+- **Parties** : chaque quiz a deux parties, Concept et Approfondir (« Deep dive » sur la page, qui est en anglais). Ton brouillon est sauvegardé dans le navigateur.
+- **💡 Hint** : sur chaque question. Claude n'a pas accès à la correction dans ce mode, et les indices demandés sont comptés dans la tentative.
 - **Fin d'une partie** : tu vois la correction sous chaque question. Claude note tes réponses rédigées une par une, avec une barre de progression, et chaque correction s'affiche dès qu'elle est prête. La tentative est enregistrée dans `attempts/`.
 
 Le serveur n'écoute que sur ta machine (`127.0.0.1`). Un seul serveur sert tous les quiz, et les nouveaux quiz apparaissent sans le redémarrer.
@@ -212,7 +212,7 @@ La page corrige déjà tes réponses rédigées toute seule. Demande-le à Claud
 
 ### 5. Suivre ta progression
 
-- **Accueil (`/`)** : quiz en cours, pas encore commencés et complétés. La barre latérale liste tes cours par semestre avec leurs quiz ; un cours terminé s'archive (⤓) et se restaure depuis « Archivés ».
+- **Accueil (`/`)** : quiz en cours, pas encore commencés et complétés. La barre latérale liste tes cours par semestre avec leurs quiz ; un cours terminé s'archive (⤓) et se restaure depuis « Archived ».
 - **Page du cours (`/c/<cours>`)** : ses quiz, et l'onglet **Thématiques** avec la maîtrise par thématique ; un clic sur une thématique liste ses questions, avec un lien vers chacune.
 - **💡 / 💬** : sur chaque question, ouvrent un chat avec ton Claude Code local, en lecture seule, qui connaît tes quiz, tes tentatives et tes notes : un indice pendant le quiz (sans la réponse), une discussion après la correction. Les conversations se reprennent avec `claude --resume` depuis `<QUIZ_ROOT>/.course-quiz/`.
 

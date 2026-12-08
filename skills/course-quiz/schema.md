@@ -210,14 +210,14 @@ Dans la formule `multi` : C = options correctes, W = options fausses, TP = corre
 | Route | Réponse |
 |---|---|
 | `/`, `/q/<id>`, `/a/<attempt_id>` | coquille `app.html` |
-| `/q/<id>/<partie>` | coquille ; `<partie>` ∈ `concept`, `approfondir`, `core`, `deep`, `complet`, `tout`, `all` (sinon 404) |
-| `/c/<slug>`, `/c/<slug>/thematiques`, `/c/<slug>/thematiques/<theme_id>` | coquille (page de cours : quiz, thématiques, panneau d'une thématique) ; chaque segment `^[A-Za-z0-9_.:-]{1,120}$`, sinon 404 |
+| `/q/<id>/<partie>` | coquille ; `<partie>` ∈ `concept`, `deep`, `deep-dive`, `approfondir`, `core`, `complet`, `tout`, `all` (sinon 404) |
+| `/c/<slug>`, `/c/<slug>/themes`, `/c/<slug>/themes/<theme_id>` (ancien `thematiques` accepté) | coquille (page de cours : quiz, thématiques, panneau d'une thématique) ; chaque segment `^[A-Za-z0-9_.:-]{1,120}$`, sinon 404 |
 | `/dashboard`, `/dashboard/<cours>[/<s2>[/<s3>]]` | ancien tableau de bord, retiré : `302 Location: /` (sans segment) ou `/c/<cours>` ; segments invalides ou plus de 3 → 404 |
 | `/assets/app.js`, `chat.js` | `text/javascript` ; 404 si le fichier n'existe pas (`dashboard.js` n'est plus servi) |
 | `/assets/style.css`, `chat.css` | `text/css` ; 404 si le fichier n'existe pas (`dashboard.css` n'est plus servi) |
 | `/vendor/katex/…` | KaTeX local, sinon redirection vers le CDN |
 
-La query string ne compte pas pour le routage de la coquille : `/q/<id>/concept?nouveau`, `/q/<id>/approfondir?retour=/c/<slug>/thematiques/<theme_id>` servent `app.html`.
+La query string ne compte pas pour le routage de la coquille : `/q/<id>/concept?retake`, `/q/<id>/deep?from=/c/<slug>/themes/<theme_id>` servent `app.html`.
 
 ### Quiz et tentatives
 
@@ -257,7 +257,7 @@ La query string ne compte pas pour le routage de la coquille : `/q/<id>/concept?
 
 - `queued` : en attente d'un créneau (au plus `QUIZ_GRADE_MAX_PROCS` corrections simultanées, défaut 2) ;
 - `running` : `total` = questions à noter au départ, `graded` = questions déjà notées et écrites (ordre d'arrivée), `current` = question que Claude est en train d'écrire (`null` entre deux) ;
-- `done` : toutes notées ; `note` non nul si une review complète (« corrige mon quiz ») est arrivée entre-temps ;
+- `done` : toutes notées ; `note` non nul si une review complète (« corrige mon quiz » / « grade my quiz ») est arrivée entre-temps ;
 - `failed` : CLI introuvable, délai `QUIZ_GRADE_TIMEOUT` dépassé (défaut 300 s), ou questions toujours manquantes après deux appels ; les questions déjà notées le restent ;
 - `tries` : appels de la CLI (un second, pour les seules questions manquantes, avec la raison jointe au prompt) ; `cost_usd` : coût cumulé.
 
@@ -359,12 +359,14 @@ Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (
 **Routes intégrées** (une page complète par URL, `CQ.page.name` entre parenthèses) :
 
 - `/` (`index`) : accueil — quiz en cours, pas encore commencés, complétés (cours archivés exclus) ;
-- `/c/<slug>` (`course`) : page du cours, quiz en billets 2 × 2 ; `/c/<slug>/thematiques[/<theme_id>]` (`themes`, ctx `{slug, theme_id}`) : maîtrise par thématique, le panneau de la thématique choisie liste ses questions. Ouvrir ou fermer un panneau change l'URL par `history.replaceState`, sans recharger ni émettre `page` (seul `CQ.page.ctx.theme_id` suit) ;
-- `/q/<id>/concept`, `/q/<id>/approfondir` : une partie du quiz. Partie déjà faite → sa correction (`results`, ctx `{attempt_id}` de la tentative retenue) ; sinon le formulaire (`take`, ctx `{quiz_id, part}`). `?nouveau` force le formulaire (nouvelle tentative) ; `?retour=/c/<slug>/thematiques/<theme_id>` fait revenir sur ce panneau (toute autre valeur est ignorée). `/q/<id>`, `/q/<id>/complet` et un slug inconnu redirigent vers la prochaine partie à faire ;
+- `/c/<slug>` (`course`) : page du cours, quiz en billets 2 × 2 ; `/c/<slug>/themes[/<theme_id>]` (`themes`, ctx `{slug, theme_id}` ; ancien `/thematiques` accepté) : maîtrise par thématique, le panneau de la thématique choisie liste ses questions. Ouvrir ou fermer un panneau change l'URL par `history.replaceState`, sans recharger ni émettre `page` (seul `CQ.page.ctx.theme_id` suit) ;
+- `/q/<id>/concept`, `/q/<id>/deep` (ancien `/approfondir` accepté) : une partie du quiz. Partie déjà faite → sa correction (`results`, ctx `{attempt_id}` de la tentative retenue) ; sinon le formulaire (`take`, ctx `{quiz_id, part}`). `?retake` (ancien `?nouveau`) force le formulaire (nouvelle tentative) ; `?from=/c/<slug>/themes/<theme_id>` (ancien `?retour=`) fait revenir sur ce panneau (toute autre valeur est ignorée). `/q/<id>`, `/q/<id>/complet` et un slug inconnu redirigent vers la prochaine partie à faire ;
 - `/a/<id>` (`results`, ctx `{attempt_id}`) : une tentative quelconque, toutes parties ;
-- autre chemin (`unknown`) : « Page introuvable ». `/dashboard` est redirigé par le serveur.
+- autre chemin (`unknown`) : « Page not found ». `/dashboard` est redirigé par le serveur.
 
-La barre latérale (`nav#side`) liste les cours actifs par semestre et leurs quiz ; un cours s'archive (⤓) et se restaure depuis « Archivés » (`PUT /api/prefs`).
+La barre latérale (`nav#side`) liste les cours actifs par semestre et leurs quiz ; un cours s'archive (⤓) et se restaure depuis « Archived » (`PUT /api/prefs`).
+
+Toute l'interface est en anglais (libellés, nombres `66.7%`, dates `en-GB`) ; la partie `deep` s'y affiche « Deep dive ». `ql.PART_LABELS` (fichiers `.md`, profil) garde « Approfondir ».
 
 | Événement | Payload | Émis par |
 |---|---|---|
@@ -373,11 +375,11 @@ La barre latérale (`nav#side`) liste les cours actifs par semestre et leurs qui
 | `results:summary` | `{container, attempt, quiz}` | résultats ; `container` vide sous la bannière |
 | `results:card` | `{card, q, attempt, quiz}` | résultats, pour chaque correction |
 | `hint:used` | `{quiz_id, part, qid}` | `chat.js` |
-| `chat:open` | `{context, prompt?}` | n'importe quelle extension (aucun émetteur intégré) ; écouté par `chat.js`. Sur la page de résultats, le bouton 💬 Discuter de chaque carte est posé directement par `chat.js` via le hook `results:card` |
+| `chat:open` | `{context, prompt?}` | n'importe quelle extension (aucun émetteur intégré) ; écouté par `chat.js`. Sur la page de résultats, le bouton 💬 Discuss de chaque carte est posé directement par `chat.js` via le hook `results:card` |
 
-**Valeur de `part`** (ctx de `take`, `take:card`, `hint:used`, `context.part` d'un chat) : partie de la **route**, pas celle de la question : `"core"` (`/q/<id>/concept`) ou `"deep"` (`/q/<id>/approfondir`). Le formulaire ne porte plus sur le quiz complet : `null` n'apparaît que dans les tentatives anciennes. `partKey` peut renvoyer `"all"`, mais `"all"` n'apparaît jamais dans `ctx` ni dans les payloads. `hint:used.part` reprend `CQ.page.ctx.part` ; la partie d'une question reste `q.part`.
+**Valeur de `part`** (ctx de `take`, `take:card`, `hint:used`, `context.part` d'un chat) : partie de la **route**, pas celle de la question : `"core"` (`/q/<id>/concept`) ou `"deep"` (`/q/<id>/deep`). Le formulaire ne porte plus sur le quiz complet : `null` n'apparaît que dans les tentatives anciennes. `partKey` peut renvoyer `"all"`, mais `"all"` n'apparaît jamais dans `ctx` ni dans les payloads. `hint:used.part` reprend `CQ.page.ctx.part` ; la partie d'une question reste `q.part`.
 
-**Gabarit** (`app.html`) : `.layout` = `nav#side` (barre latérale) + `main#app` (contenu), `#toast`, bouton `#chat-toggle` (toujours caché : pas d'accès général au chat dans le menu) et panneau `aside#drawer` (caché), gérés par `chat.js`, qui s'ouvre depuis les boutons 💡 Indice (formulaire) et 💬 Discuter (correction) de chaque question. Mode clair ou sombre selon `prefers-color-scheme`.
+**Gabarit** (`app.html`) : `.layout` = `nav#side` (barre latérale) + `main#app` (contenu), `#toast`, bouton `#chat-toggle` (toujours caché : pas d'accès général au chat dans le menu) et panneau `aside#drawer` (caché), gérés par `chat.js`, qui s'ouvre depuis les boutons 💡 Hint (formulaire) et 💬 Discuss (correction) de chaque question. Mode clair ou sombre selon `prefers-color-scheme`.
 
 ## Évolution
 

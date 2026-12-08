@@ -60,7 +60,8 @@ PART_WORDS = set(ql.PART_ALIASES) | ql.ALL_PART_WORDS
 
 
 def is_shell(parts):
-    """Chemins servis par la coquille SPA (app.html) ; la query string (?nouveau, ?retour=…) est ignorée."""
+    """Chemins servis par la coquille SPA (app.html) ; la query string (?retake, ?from=…) est ignorée.
+    /c/<slug>/themes et l'ancien /c/<slug>/thematiques sont tous deux servis."""
     if not parts:
         return True
     if parts[0] in ("q", "a") and len(parts) == 2:
@@ -68,7 +69,7 @@ def is_shell(parts):
     if parts[0] == "q" and len(parts) == 3 and parts[2] in PART_WORDS:
         return True
     if parts[0] == "c" and 2 <= len(parts) <= 4 and all(SEGMENT.fullmatch(p) for p in parts[1:]):
-        return len(parts) == 2 or parts[2] == "thematiques"
+        return len(parts) == 2 or parts[2] in ("themes", "thematiques")
     return False
 
 
@@ -185,9 +186,9 @@ class Handler(BaseHTTPRequestHandler):
             fn(*args)
             if self.headers_sent:
                 return
-            message = "erreur interne : aucune réponse du module"
+            message = "internal error: the module sent no response"
         except Exception as exc:  # noqa: BLE001 — un module défaillant ne doit pas tuer la requête
-            message = f"erreur interne : {type(exc).__name__}: {exc}"
+            message = f"internal error: {type(exc).__name__}: {exc}"
             if self.streaming:
                 self.log_message("%s", message)
                 self.stream_line({"type": "error", "code": "internal", "message": message})
@@ -204,22 +205,22 @@ class Handler(BaseHTTPRequestHandler):
     def read_json(self):
         ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
         if ctype != "application/json":
-            self.error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type application/json requis")
+            self.error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type application/json required")
             return None
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             length = -1
         if length < 0 or length > MAX_BODY:
-            self.error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "corps trop volumineux")
+            self.error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request body too large")
             return None
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8") or "null")
         except (UnicodeDecodeError, json.JSONDecodeError):
-            self.error(HTTPStatus.BAD_REQUEST, "JSON invalide")
+            self.error(HTTPStatus.BAD_REQUEST, "invalid JSON")
             return None
         if not isinstance(data, dict):
-            self.error(HTTPStatus.BAD_REQUEST, "objet JSON attendu")
+            self.error(HTTPStatus.BAD_REQUEST, "JSON object expected")
             return None
         return data
 
@@ -232,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.host_ok():
-            return self.error(HTTPStatus.FORBIDDEN, "Host non autorisé")
+            return self.error(HTTPStatus.FORBIDDEN, "Host not allowed")
         parts = self.path_parts()
         try:
             if is_shell(parts):
@@ -242,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(HTTPStatus.FOUND, b"", "text/plain; charset=utf-8", {"Location": location})
             if parts[0] == "assets" and len(parts) == 2 and parts[1] in STATIC:
                 if not (ASSETS / parts[1]).is_file():
-                    return self.error(HTTPStatus.NOT_FOUND, "introuvable")
+                    return self.error(HTTPStatus.NOT_FOUND, "not found")
                 return self.send(HTTPStatus.OK, (ASSETS / parts[1]).read_bytes(), STATIC[parts[1]])
             if parts[0] == "vendor" and len(parts) >= 3 and parts[1] == "katex":
                 return self.katex("/".join(parts[2:]))
@@ -250,17 +251,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_get(parts[1:])
         except OSError as exc:
             return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
-        return self.error(HTTPStatus.NOT_FOUND, "introuvable")
+        return self.error(HTTPStatus.NOT_FOUND, "not found")
 
     def katex(self, rel):
         if not re.fullmatch(r"[A-Za-z0-9_./-]+", rel) or ".." in rel.split("/"):
-            return self.error(HTTPStatus.NOT_FOUND, "introuvable")
+            return self.error(HTTPStatus.NOT_FOUND, "not found")
         base = katex_dir()
         if base is None:
             return self.send(HTTPStatus.FOUND, b"", "text/plain", {"Location": KATEX_CDN + rel})
         target = (base / rel).resolve()
         if not target.is_relative_to(base) or not target.is_file() or target.suffix not in MIME:
-            return self.error(HTTPStatus.NOT_FOUND, "introuvable")
+            return self.error(HTTPStatus.NOT_FOUND, "not found")
         return self.send(HTTPStatus.OK, target.read_bytes(), MIME[target.suffix])
 
     def api_get(self, parts):
@@ -280,15 +281,15 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 2 and parts[0] == "quizzes":
             entry = ql.find_quiz(self.root, parts[1])
             if not entry:
-                return self.error(HTTPStatus.NOT_FOUND, "quiz introuvable")
+                return self.error(HTTPStatus.NOT_FOUND, "quiz not found")
             errors, _, _ = ql.validate(entry["quiz"], None, check_note=False)
             if errors:
-                return self.error(HTTPStatus.UNPROCESSABLE_ENTITY, "quiz invalide : " + "; ".join(errors[:5]))
+                return self.error(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid quiz: " + "; ".join(errors[:5]))
             return self.send(HTTPStatus.OK, ql.student_view(entry["quiz"]))
         if len(parts) == 2 and parts[0] == "attempts":
             found = ql.find_attempt(self.root, parts[1])
             if not found:
-                return self.error(HTTPStatus.NOT_FOUND, "tentative introuvable")
+                return self.error(HTTPStatus.NOT_FOUND, "attempt not found")
             entry, path = found
             attempt = ql.load_json(path)
             quiz = entry["quiz"]
@@ -305,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
                 "note_status": ql.note_status(quiz),
                 "autograde": autograde.GRADER.get(parts[1]),
             })
-        return self.error(HTTPStatus.NOT_FOUND, "introuvable")
+        return self.error(HTTPStatus.NOT_FOUND, "not found")
 
     def chats(self, method, rest):
         """/api/chats… : messages et stop → claude_local ; le reste → chat_store.
@@ -314,18 +315,18 @@ class Handler(BaseHTTPRequestHandler):
         POST/PATCH en application/json (sinon 415, même pour /stop : envoyer {}).
         """
         if not all(s.isprintable() for s in rest):
-            return self.error(HTTPStatus.NOT_FOUND, "introuvable")
+            return self.error(HTTPStatus.NOT_FOUND, "not found")
         if method != "GET" and self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
-            return self.error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type application/json requis")
+            return self.error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type application/json required")
         if len(rest) == 2 and rest[1] in ("messages", "stop"):
             return self.delegate(claude_local.handle, self, method, rest)
         return self.delegate(chat_store.handle, self, method, rest)
 
     def do_POST(self):
         if not self.host_ok():
-            return self.error(HTTPStatus.FORBIDDEN, "Host non autorisé")
+            return self.error(HTTPStatus.FORBIDDEN, "Host not allowed")
         if not self.origin_ok():
-            return self.error(HTTPStatus.FORBIDDEN, "Origin non autorisée")
+            return self.error(HTTPStatus.FORBIDDEN, "Origin not allowed")
         parts = self.path_parts()
         if len(parts) >= 2 and parts[0] == "api" and parts[1] == "chats":
             return self.chats("POST", parts[2:])
@@ -339,11 +340,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(HTTPStatus.BAD_REQUEST, str(exc))
             entry = ql.find_quiz(self.root, parts[2])
             if not entry:
-                return self.error(HTTPStatus.NOT_FOUND, "quiz introuvable")
+                return self.error(HTTPStatus.NOT_FOUND, "quiz not found")
             quiz = entry["quiz"]
             errors, _, _ = ql.validate(quiz, None, check_note=False)
             if errors:
-                return self.error(HTTPStatus.UNPROCESSABLE_ENTITY, "quiz invalide")
+                return self.error(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid quiz")
             started = data.get("started_at") if isinstance(data.get("started_at"), str) else None
             attempt = ql.new_attempt(quiz, entry["path"], data.get("answers"), started, parts=keys, hints=data.get("hints"))
             with WRITE_LOCK:
@@ -358,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(HTTPStatus.CREATED, body)
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "attempts" and parts[3] == "review":
             return self.start_review(parts[2])
-        return self.error(HTTPStatus.NOT_FOUND, "introuvable")
+        return self.error(HTTPStatus.NOT_FOUND, "not found")
 
     def start_review(self, attempt_id):
         """POST /api/attempts/<id>/review {} : (re)lance la correction des réponses rédigées par Claude → 202."""
@@ -366,20 +367,20 @@ class Handler(BaseHTTPRequestHandler):
             return None
         found = ql.find_attempt(self.root, attempt_id)
         if not found:
-            return self.error(HTTPStatus.NOT_FOUND, "tentative introuvable")
+            return self.error(HTTPStatus.NOT_FOUND, "attempt not found")
         entry, path = found
         try:
             attempt = ql.load_json(path)
         except (OSError, ValueError) as exc:
-            return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, f"tentative illisible : {exc}")
+            return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, f"unreadable attempt: {exc}")
         if autograde.GRADER.active(attempt_id):
-            return self.error(HTTPStatus.CONFLICT, "une correction par Claude est déjà en cours pour cette tentative")
+            return self.error(HTTPStatus.CONFLICT, "Claude is already grading this attempt")
         if attempt.get("claude_review"):
             # apply_review remplacerait toute la couche claude (y compris les override_auto d'une correction manuelle)
-            return self.error(HTTPStatus.CONFLICT, "tentative déjà corrigée par Claude ; pour une nouvelle correction, "
-                                                   f"demande « corrige mon quiz {attempt_id} » dans Claude Code")
+            return self.error(HTTPStatus.CONFLICT, "Claude has already reviewed this attempt; for a new review, "
+                                                   f"ask Claude Code: \"grade my quiz {attempt_id}\"")
         if not autograde.needs_grading(entry["quiz"], attempt):
-            return self.error(HTTPStatus.UNPROCESSABLE_ENTITY, "aucune réponse rédigée à corriger dans cette tentative")
+            return self.error(HTTPStatus.UNPROCESSABLE_ENTITY, "no written answer left to grade in this attempt")
         try:
             job = autograde.GRADER.start(self.root, attempt_id, WRITE_LOCK)
         except autograde.Busy as exc:
@@ -388,9 +389,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         if not self.host_ok():
-            return self.error(HTTPStatus.FORBIDDEN, "Host non autorisé")
+            return self.error(HTTPStatus.FORBIDDEN, "Host not allowed")
         if not self.origin_ok():
-            return self.error(HTTPStatus.FORBIDDEN, "Origin non autorisée")
+            return self.error(HTTPStatus.FORBIDDEN, "Origin not allowed")
         parts = self.path_parts()
         if len(parts) >= 2 and parts[0] == "api" and parts[1] == "chats":
             return self.chats("PATCH", parts[2:])
@@ -400,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             found = ql.find_attempt(self.root, parts[2])
             if not found:
-                return self.error(HTTPStatus.NOT_FOUND, "tentative introuvable")
+                return self.error(HTTPStatus.NOT_FOUND, "attempt not found")
             entry, path = found
             with WRITE_LOCK:
                 attempt = ql.load_json(path)
@@ -410,13 +411,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(HTTPStatus.BAD_REQUEST, str(exc))
                 ql.write_json_atomic(path, attempt)
             return self.send(HTTPStatus.OK, {"attempt": attempt})
-        return self.error(HTTPStatus.NOT_FOUND, "introuvable")
+        return self.error(HTTPStatus.NOT_FOUND, "not found")
 
     def do_PUT(self):
         if not self.host_ok():
-            return self.error(HTTPStatus.FORBIDDEN, "Host non autorisé")
+            return self.error(HTTPStatus.FORBIDDEN, "Host not allowed")
         if not self.origin_ok():
-            return self.error(HTTPStatus.FORBIDDEN, "Origin non autorisée")
+            return self.error(HTTPStatus.FORBIDDEN, "Origin not allowed")
         if self.path_parts() == ["api", "prefs"]:
             data = self.read_json()
             if data is None:
@@ -429,12 +430,12 @@ class Handler(BaseHTTPRequestHandler):
                 with WRITE_LOCK:
                     archived = prefs.save_archived(self.root, archived)
             except OSError as exc:
-                return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, f"préférences non enregistrées : {exc}")
+                return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, f"preferences not saved: {exc}")
             return self.send(HTTPStatus.OK, {"archived": archived})
-        return self.error(HTTPStatus.METHOD_NOT_ALLOWED, "méthode non supportée")
+        return self.error(HTTPStatus.METHOD_NOT_ALLOWED, "method not supported")
 
     def do_DELETE(self):
-        self.error(HTTPStatus.METHOD_NOT_ALLOWED, "méthode non supportée")
+        self.error(HTTPStatus.METHOD_NOT_ALLOWED, "method not supported")
 
 
 def make_server(root, port):

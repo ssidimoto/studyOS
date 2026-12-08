@@ -72,11 +72,11 @@ DETAIL_MAX = 300
 TOOL_DETAIL_KEYS = chat_store.TOOL_DETAIL_KEYS
 KEEP_CLAUDE_VARS = ("CLAUDE_CONFIG_DIR",)           # les autres CLAUDE* feraient croire à une session parente
 DROP_VARS = ("CLAUDECODE", "AI_AGENT")
-UNAVAILABLE = ("la CLI « claude » est introuvable sur cette machine "
-               "(installe Claude Code, ou indique le binaire dans $QUIZ_CLAUDE_BIN)")
-BUSY_MSG = "un tour est déjà en cours dans cette conversation"
-CAPACITY_MSG = "trop de réponses en cours : réessaie dans un instant"
-STOPPED_MSG = "réponse arrêtée à ta demande"
+UNAVAILABLE = ("the \"claude\" CLI was not found on this machine "
+               "(install Claude Code, or point $QUIZ_CLAUDE_BIN to the binary)")
+BUSY_MSG = "a turn is already in progress in this conversation"
+CAPACITY_MSG = "too many replies in progress: try again in a moment"
+STOPPED_MSG = "reply stopped at your request"
 
 
 class Busy(RuntimeError):
@@ -252,7 +252,7 @@ def parse_event(obj, seen) -> list[dict]:
                 if bid in seen:
                     continue
                 seen.add(bid)
-            out.append({"type": "tool", "name": _one_line(block.get("name") or "outil", 60) or "outil",
+            out.append({"type": "tool", "name": _one_line(block.get("name") or "tool", 60) or "tool",
                         "detail": _detail(block.get("input"))})
     return out
 
@@ -262,11 +262,11 @@ def _number(value):
 
 
 def _fail_message(result, rc, stderr_text) -> str:
-    """Message français lisible pour l'erreur claude_failed."""
+    """Message lisible (en anglais, comme l'interface) pour l'erreur claude_failed."""
     if isinstance(result, dict):
         subtype = result.get("subtype")
         if subtype == "error_max_turns":
-            return f"Claude s'est arrêté après trop d'étapes (limite de {MAX_TURNS} tours)"
+            return f"Claude stopped after too many steps (limit of {MAX_TURNS} turns)"
         detail = result.get("result") or result.get("error")
         errors = result.get("errors")
         if not detail and isinstance(errors, list) and errors:
@@ -275,11 +275,11 @@ def _fail_message(result, rc, stderr_text) -> str:
             detail = errors
         if detail:
             return _one_line(detail, 300)
-        return f"Claude a signalé une erreur ({_one_line(subtype or 'inconnue', 60)})"
+        return f"Claude reported an error ({_one_line(subtype or 'unknown', 60)})"
     tail = _one_line(stderr_text, 300)
     if rc:
-        return f"la CLI claude s'est arrêtée (code {rc})" + (f" : {tail}" if tail else "")
-    return "réponse de claude illisible (aucun résultat)" + (f" : {tail}" if tail else "")
+        return f"the claude CLI exited (code {rc})" + (f": {tail}" if tail else "")
+    return "unreadable reply from claude (no result)" + (f": {tail}" if tail else "")
 
 
 # --------------------------------------------------------------------------- processus
@@ -460,7 +460,7 @@ class Runner:
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     start_new_session=True, text=True, encoding="utf-8", errors="replace", bufsize=1)
             except OSError as exc:
-                yield _err("claude_failed", f"lancement de claude impossible : {exc}")
+                yield _err("claude_failed", f"could not start claude: {exc}")
                 return
             with self._lock:
                 slot["proc"] = proc
@@ -497,7 +497,7 @@ class Runner:
             persisted = _persisted(turn)
             success = isinstance(result, dict) and result.get("subtype") == "success" and not result.get("is_error")
             if timed_out:
-                yield _err("timeout", f"Claude n'a pas répondu en moins de {int(TIMEOUT)} s")
+                yield _err("timeout", f"Claude did not reply within {int(TIMEOUT)} s")
             elif stopped:
                 yield _err("stopped", STOPPED_MSG)
             elif success:
@@ -638,9 +638,9 @@ def _messages(h, chat_id):
         return None
     text = data.get("text")
     if not isinstance(text, str) or not text.strip():
-        return h.error(400, "message vide")
+        return h.error(400, "empty message")
     if len(text) > MAX_TEXT:
-        return h.error(413, f"message trop long (au plus {MAX_TEXT} caractères)")
+        return h.error(413, f"message too long (at most {MAX_TEXT} characters)")
     bin_path = find_claude()
     if not bin_path:
         return h.error(503, UNAVAILABLE)
@@ -668,15 +668,15 @@ def handle(h, method, rest) -> None:
     """Routes messages / stop / status. h = Handler de serve.py ; rest = ["<id>", "messages"|"stop"] ou ["status"]."""
     if rest == ["status"]:
         if method != "GET":
-            return h.error(405, "méthode non supportée")
+            return h.error(405, "method not allowed")
         return h.send(200, status())
     if len(rest) != 2 or not isinstance(rest[0], str) or not chat_store.CHAT_ID_RE.fullmatch(rest[0]):
-        return h.error(404, "chat introuvable")
+        return h.error(404, "chat not found")
     chat_id, action = rest
     if action not in ("messages", "stop"):
-        return h.error(404, "introuvable")
+        return h.error(404, "not found")
     if method != "POST":
-        return h.error(405, "méthode non supportée")
+        return h.error(405, "method not allowed")
     if action == "stop":
         if h.read_json() is None:
             return None

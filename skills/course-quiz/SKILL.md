@@ -1,6 +1,6 @@
 ---
 name: course-quiz
-description: Génère un quiz de révision en deux parties (Concept : définitions et notions, puis Approfondir : intuition et maîtrise) à partir des notes Obsidian d'un cours EPFL pour une ou plusieurs semaines, avec correction complète, page web locale pour le passer et résultats stockés en JSON dans le dossier du cours ; corrige aussi une tentative et donne un feedback. À utiliser pour toute demande de quiz, QCM, test, « teste-moi sur… », « fais-moi un quiz sur <cours> semaine N », ou « corrige mon quiz ».
+description: Génère un quiz de révision en deux parties (Concept : définitions et notions, puis Approfondir : intuition et maîtrise) à partir des notes Obsidian d'un cours EPFL pour une ou plusieurs semaines, avec correction complète, page web locale pour le passer et résultats stockés en JSON dans le dossier du cours ; corrige aussi une tentative et donne un feedback. À utiliser pour toute demande de quiz, QCM, test, « teste-moi sur… », « fais-moi un quiz sur <cours> semaine N », ou « corrige mon quiz » / « grade my quiz ».
 ---
 
 # Quiz de révision à partir des notes de cours
@@ -175,11 +175,11 @@ Relire le fichier écrit avec Read, et contrôler :
 - couverture (sections couvertes, sections écartées avec motif) ;
 - ce que le test à l'aveugle et la relecture ont corrigé.
 
-**Lancement.** Proposer de lancer la page (voir « Serveur »), en donnant les URL `http://127.0.0.1:8765/q/<id>/concept` et `http://127.0.0.1:8765/q/<id>/approfondir` (quiz complet : `/q/<id>`).
+**Lancement.** Proposer de lancer la page (voir « Serveur »), en donnant les URL `http://127.0.0.1:8765/q/<id>/concept` et `http://127.0.0.1:8765/q/<id>/deep` (quiz complet : `/q/<id>`).
 
 ## Mode CORRIGER
 
-Déclencheurs : « corrige mon quiz `<attempt_id>` » (phrase proposée par la page de résultats si la correction automatique échoue), « corrige mon dernier quiz de corpstrat », « feedback sur mon quiz semaine 2 ».
+Déclencheurs : « grade my quiz `<attempt_id>` » (phrase proposée par la page de résultats si la correction automatique échoue), « corrige mon quiz `<attempt_id>` », « corrige mon dernier quiz de corpstrat », « feedback sur mon quiz semaine 2 ».
 
 ### Correction automatique (à la soumission, sans Claude Code)
 
@@ -188,7 +188,7 @@ Dès qu'une tentative contenant des réponses rédigées est soumise (questions 
 - **Appel** : `claude -p` sans aucun outil (`--tools ""`, `--strict-mcp-config`, sans session gardée), dossier de travail neutre, prompt sur stdin construit par le serveur : énoncés, barèmes, réponses modèles, explications, réponses de **cette** tentative et section de la note (≤ 60 000 caractères). Pas de bilan.
 - **Règles** : celles de « 3. Noter » ci-dessous. Sortie lue au fil de l'eau : un bloc texte par question (`@@@ B2` / `CRITERES: r1, r3` / feedback / `@@@ FIN B2`, format dans `schema.md`).
 - **Écriture** : question par question, dès que son bloc est complet (couche `claude` de cette question, statut `reviewed`, pas de `claude_review`), sous le verrou du serveur, après relecture du fichier : une question déjà notée entre-temps n'est pas réécrite. Questions manquantes → un second appel pour celles-là seulement, puis échec (le reste reste noté).
-- **Page** : barre de progression « Claude corrige B3… 2 / 5 », chaque carte se remplit dès que sa note arrive (texte de Claude avec une barre violette ; barème ✓/✗, bonne réponse et réponse modèle repliée avec une barre sauge). Plus d'auto-correction au barème. En cas d'échec : « Relancer » pour les questions restantes ; tentative ancienne ou serveur relancé : « Faire corriger par Claude » (`POST /api/attempts/<id>/review`).
+- **Page** : barre de progression « Claude is grading B3… 2 / 5 », chaque carte se remplit dès que sa note arrive (texte de Claude avec une barre violette ; barème ✓/✗, bonne réponse et réponse modèle repliée avec une barre sauge). Plus d'auto-correction au barème. En cas d'échec : « Retry » pour les questions restantes ; tentative ancienne ou serveur relancé : « Have Claude grade it » (`POST /api/attempts/<id>/review`).
 - **Une relance ne renote jamais** une question déjà notée par Claude ; une review complète (`claude_review`) bloque toute relance (409) : elle effacerait les `override_auto` d'une correction manuelle.
 - **Variables** : `QUIZ_AUTOGRADE=0` (pas de correction à la soumission, le bouton reste), `QUIZ_GRADE_MODEL` (défaut `sonnet`), `QUIZ_GRADE_TIMEOUT` (défaut 300 s), `QUIZ_GRADE_MAX_PROCS` (corrections simultanées, défaut 2).
 
@@ -278,10 +278,10 @@ python3 $SKILL/scripts/serve.py                  # Bash avec run_in_background
 
 - **Accès** : écoute sur `127.0.0.1` seulement ; si le port est pris, le serveur essaie les ports suivants.
 - **Quiz visibles** : tous les quiz de `~/Documents/EPFL/*/quizzes` et `~/Documents/EPFL/*/*/quizzes`. Chaque chargement de l'index relance le scan : pas besoin de redémarrer.
-- **Pages** :
+- **Pages** (interface en anglais ; la partie Approfondir s'y appelle « Deep dive ») :
   - `/` : accueil — quiz en cours, pas encore commencés, complétés ; barre latérale avec les cours par semestre (archivables) et leurs quiz ;
-  - `/c/<cours>` : page du cours, quiz en billets 2 × 2 ; `/c/<cours>/thematiques[/<thématique>]` : maîtrise par thématique, un clic ouvre la liste de ses questions avec un lien vers chacune ;
-  - `/q/<id>/concept` et `/q/<id>/approfondir` : les deux parties d'un même quiz. Partie faite → sa correction, sous chaque question ; partie à faire → le formulaire (brouillon sauvegardé dans le navigateur). `?nouveau` : repasser la partie. `/q/<id>` mène à la prochaine partie à faire ;
+  - `/c/<cours>` : page du cours, quiz en billets 2 × 2 ; `/c/<cours>/themes[/<thématique>]` (ancien `/thematiques` accepté) : maîtrise par thématique, un clic ouvre la liste de ses questions avec un lien vers chacune ;
+  - `/q/<id>/concept` et `/q/<id>/deep` (ancien `/approfondir` accepté) : les deux parties d'un même quiz. Partie faite → sa correction, sous chaque question ; partie à faire → le formulaire (brouillon sauvegardé dans le navigateur). `?retake` (ancien `?nouveau`) : repasser la partie. `/q/<id>` mène à la prochaine partie à faire ;
   - `/a/<attempt_id>` : une tentative précise, toutes parties : correction sous chaque question, notes de Claude au fil de la correction ;
   - `/dashboard…` : ancien tableau de bord, redirigé vers `/` ou `/c/<cours>`.
 - **API et contrat** : voir `schema.md`.
@@ -290,13 +290,13 @@ python3 $SKILL/scripts/serve.py                  # Bash avec run_in_background
 
 ## Chat avec Claude depuis la page
 
-Les boutons 💡 Indice (pendant une partie) et 💬 Discuter (dans la correction) de chaque question ouvrent un tiroir de discussion. Le serveur appelle le **Claude Code installé sur la machine** (`claude -p`, modèle `sonnet`) : `scripts/claude_local.py` lance le processus, `scripts/chat_store.py` range les conversations.
+Les boutons 💡 Hint (pendant une partie) et 💬 Discuss (dans la correction) de chaque question ouvrent un tiroir de discussion. Le serveur appelle le **Claude Code installé sur la machine** (`claude -p`, modèle `sonnet`) : `scripts/claude_local.py` lance le processus, `scripts/chat_store.py` range les conversations.
 
 - **Mémoire** : le premier message crée la session (`--session-id`), les suivants la reprennent (`--resume`) : Claude se souvient de toute la conversation.
 - **Conversations** : rangées dans le projet Claude Code `~/Documents/EPFL/.course-quiz/` (index `chats.json` + `CLAUDE.md` du tuteur), transcripts dans `~/.claude/projects/-home-anas-Documents-EPFL--course-quiz/`. Elles se retrouvent avec `claude --resume` lancé depuis ce dossier ; leur titre est `course-quiz · <Cours> · <W01> · <partie> · <date>`.
 - **Lecture seule** : outils limités à `Read`, `Glob`, `Grep`, `--strict-mcp-config` (aucun outil MCP), `--permission-mode=dontAsk` sans `--allowedTools`, donc lecture limitée aux dossiers ouverts.
 - **Mode indice** (pendant un quiz, bouton 💡 sur chaque question) : conversation séparée, accès au vault seulement et refus techniques sur `quiz.json`, `correction.md` et `attempts/` — Claude ne peut pas lire la clé, même si on le lui demande. Les indices demandés sont comptés dans la tentative (`hints`).
-- **Après correction** : bouton 💬 Discuter sur chaque question.
+- **Après correction** : bouton 💬 Discuss sur chaque question.
 
 ## Garde-fous
 

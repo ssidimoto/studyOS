@@ -353,7 +353,8 @@ class TestAppJsNode(unittest.TestCase):
 
     def test_labels_and_slugs_match_quizlib(self):
         out = self.run_partkey([])
-        self.assertEqual(out["labels"], ql.PART_LABELS)
+        # la page est en anglais : « Deep dive » ; PART_LABELS (fichiers .md, profil) garde « Approfondir »
+        self.assertEqual(out["labels"], {"core": "Concept", "deep": "Deep dive"})
         self.assertEqual(out["slugs"], ql.PART_SLUGS)
         for key, slug in ql.PART_SLUGS.items():
             self.assertEqual(ql.PART_ALIASES[slug], key)

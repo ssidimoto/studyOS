@@ -64,7 +64,7 @@ class TestParts(unittest.TestCase):
 
     def test_labels(self):
         self.assertEqual(ql.PART_LABELS, {"core": "Concept", "deep": "Approfondir"})
-        self.assertEqual(ql.PART_SLUGS, {"core": "concept", "deep": "approfondir"})
+        self.assertEqual(ql.PART_SLUGS, {"core": "concept", "deep": "deep"})
         self.assertEqual(ql.PART_DEFAULTS["fr"]["core"][0], "Partie 1 — Concept : définitions & notions")
         self.assertEqual(ql.PART_DEFAULTS["fr"]["deep"][0], "Partie 2 — Approfondir : intuition & maîtrise")
         self.assertEqual(ql.PART_DEFAULTS["en"]["core"][0], "Part 1 — Concept: definitions & notions")
@@ -657,7 +657,7 @@ class TestServerV2(unittest.TestCase):
         with mock.patch.object(serve.chat_store, "handle", lambda h, m, r: None):
             st, err = self.req("GET", "/api/chats")
             self.assertEqual(st, 500)
-            self.assertIn("aucune réponse", err["error"])
+            self.assertIn("sent no response", err["error"])
 
     def test_running_instance_non_http(self):
         srv = socket.socket()

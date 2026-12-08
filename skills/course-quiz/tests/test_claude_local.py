@@ -235,7 +235,7 @@ class TestParse(unittest.TestCase):
                                                               "input": {"pattern": "porter", "path": "/v"}}]}}
         self.assertEqual(cl.parse_event(grep, seen), [{"type": "tool", "name": "Grep", "detail": "porter"}])
         bare = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t3", "input": {}}]}}
-        self.assertEqual(cl.parse_event(bare, seen), [{"type": "tool", "name": "outil", "detail": ""}])
+        self.assertEqual(cl.parse_event(bare, seen), [{"type": "tool", "name": "tool", "detail": ""}])
 
     def test_detail_matches_chat_store(self):
         """Direct et rechargement depuis le transcript doivent produire exactement la même ligne d'outil."""
@@ -245,12 +245,12 @@ class TestParse(unittest.TestCase):
             self.assertEqual(cl._detail(inp), cs._tool_detail(inp), inp)
 
     def test_fail_message(self):
-        self.assertIn("trop d'étapes", cl._fail_message({"subtype": "error_max_turns", "errors": ["x"]}, 1, ""))
+        self.assertIn("too many steps", cl._fail_message({"subtype": "error_max_turns", "errors": ["x"]}, 1, ""))
         self.assertIn("API Error", cl._fail_message({"subtype": "error_during_execution", "is_error": True,
                                                      "result": "API Error: 500"}, 1, ""))
         self.assertIn("code 1", cl._fail_message(None, 1, "boum"))
         self.assertIn("boum", cl._fail_message(None, 1, "boum"))
-        self.assertIn("aucun résultat", cl._fail_message(None, 0, ""))
+        self.assertIn("no result", cl._fail_message(None, 0, ""))
 
 
 # --------------------------------------------------------------------------- exécution d'un tour
@@ -304,7 +304,7 @@ class TestRun(Base):
 
     def test_failure_modes(self):
         for mode, needle in (("fail", "code 1"), ("error_result", "API Error"),
-                             ("no_result", "aucun résultat"), ("max_turns", "trop d'étapes")):
+                             ("no_result", "no result"), ("max_turns", "too many steps")):
             with self.subTest(mode=mode), mock.patch.dict(os.environ, {"FAKE_CLAUDE_MODE": mode}):
                 events = self.run_turn()
                 self.assertEqual(events[0]["type"], "start")
@@ -347,7 +347,7 @@ class TestRun(Base):
             events = self.run_turn()
         self.assertEqual(events[-1]["type"], "error")
         self.assertEqual(events[-1]["code"], "timeout")
-        self.assertIn("Claude n'a pas répondu", events[-1]["message"])
+        self.assertIn("Claude did not reply", events[-1]["message"])
         self.assertFalse(cl.RUNNER.busy(UID))
 
     def test_generator_closed_kills_process(self):
@@ -593,13 +593,13 @@ class TestHTTP(Base):
         self.assertEqual(cl.RUNNER.active(), 0)
 
     def test_chat_unknown_and_invalid(self):
-        with mock.patch.object(cs, "prepare_turn", mock.Mock(side_effect=cs.NotFound("chat introuvable"))):
+        with mock.patch.object(cs, "prepare_turn", mock.Mock(side_effect=cs.NotFound("chat not found"))):
             status, body = self.req("POST", f"/api/chats/{UID}/messages", {"text": "x"})
-        self.assertEqual((status, body["error"]), (404, "chat introuvable"))
+        self.assertEqual((status, body["error"]), (404, "chat not found"))
         self.assertEqual(cl.RUNNER.active(), 0)                      # créneau libéré
-        with mock.patch.object(cs, "prepare_turn", mock.Mock(side_effect=cs.Invalid("message vide"))):
+        with mock.patch.object(cs, "prepare_turn", mock.Mock(side_effect=cs.Invalid("empty message"))):
             status, body = self.req("POST", f"/api/chats/{UID}/messages", {"text": "x"})
-        self.assertEqual((status, body["error"]), (400, "message vide"))
+        self.assertEqual((status, body["error"]), (400, "empty message"))
         self.assertEqual(cl.RUNNER.active(), 0)
 
     def test_unavailable(self):

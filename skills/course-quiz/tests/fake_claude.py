@@ -105,9 +105,9 @@ def delta(session, payload):
 
 
 GRADE_COST = 0.0456
-FEEDBACK = (r"Tu cites la bonne idée, mais il manque le lien avec le gradient : "
-            r"$\frac{\partial L}{\partial \theta} = \nabla_\theta L$ et $\beta \to \tau$." "\n"
-            r"Relis « Loss functions » (p5).")
+FEEDBACK = (r"You have the right idea, but the link to the gradient is missing: "
+            r"$\frac{\partial L}{\partial \theta} = \nabla_\theta L$ and $\beta \to \tau$." "\n"
+            r'Reread "Loss functions" (p5).')
 
 
 def prompt_questions(prompt):
@@ -130,7 +130,7 @@ def prompt_questions(prompt):
 
 def block(qid, rids, crit=None):
     crit = rids[:1] if crit is None else crit
-    return f"@@@ {qid}\nCRITERES: {', '.join(crit) or 'aucun'}\n{qid} : {FEEDBACK}\n@@@ FIN {qid}\n"
+    return f"@@@ {qid}\nCRITERES: {', '.join(crit) or 'aucun'}\n{qid}: {FEEDBACK}\n@@@ FIN {qid}\n"
 
 
 def stream(text, pieces=3):

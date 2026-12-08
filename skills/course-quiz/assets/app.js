@@ -9,8 +9,8 @@
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const aid = (id) => encodeURIComponent(id).replace(/%40/g, "@");
-// interface en français : virgule décimale (stats.py écrit déjà « 57,1 % » dans le profil lu par Claude)
-const fmt = (x) => (x === null || x === undefined ? "—" : String(Math.round(x * 100) / 100).replace(".", ","));
+// interface en anglais : point décimal
+const fmt = (x) => (x === null || x === undefined ? "—" : String(Math.round(x * 100) / 100));
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -67,7 +67,7 @@ function words(text) {
 function dateFr(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
-  return isNaN(d) ? iso : d.toLocaleString("fr-CH", { dateStyle: "medium", timeStyle: "short" });
+  return isNaN(d) ? iso : d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 }
 
 function duration(s) {
@@ -76,8 +76,9 @@ function duration(s) {
   return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}` : `${m} min ${String(sec).padStart(2, "0")}`;
 }
 
-const nQuestions = (n) => `${n} question${n > 1 ? "s" : ""}`;
-const ptsLabel = (x) => `${fmt(x)} ${Math.abs(Number(x)) >= 2 ? "pts" : "pt"}`;
+const nQuestions = (n) => `${n} question${n === 1 ? "" : "s"}`;
+const nQuiz = (n) => `${n} ${n === 1 ? "quiz" : "quizzes"}`;
+const ptsLabel = (x) => `${fmt(x)} ${Number(x) === 1 ? "pt" : "pts"}`;
 
 // ------------------------------------------------------------------ mini-Markdown (sous-ensemble autorisé par question-design.md)
 
@@ -169,7 +170,7 @@ const ql = (quiz) => QL[quiz.language] || QL.en;
    partie) · "results" {attempt_id} (partie déjà faite sur /q/<id>/<partie>, ou tentative précise sur /a/<id>).
    Réservés (émis par d'autres modules) : "hint:used" {quiz_id, part, qid} (chat.js) · "chat:open" {context, prompt?}. */
 
-const PART_KEYS = { core: "core", concept: "core", deep: "deep", approfondir: "deep", complet: "all", tout: "all", all: "all" };
+const PART_KEYS = { core: "core", concept: "core", deep: "deep", "deep-dive": "deep", approfondir: "deep", complet: "all", tout: "all", all: "all" };
 
 const CQ = {
   routes: [],                                  // {name, match(parts) -> ctx | null, view: async (app, ctx) => void}
@@ -178,11 +179,11 @@ const CQ = {
   on(evt, fn) { (CQ.handlers[evt] ||= []).push(fn); return CQ; },
   emit(evt, payload) {                         // synchrone ; un handler en erreur n'arrête pas les autres
     for (const fn of (CQ.handlers[evt] || []).slice()) {
-      try { fn(payload); } catch (err) { console.error(`course-quiz : handler « ${evt} » en erreur`, err); }
+      try { fn(payload); } catch (err) { console.error(`course-quiz: handler "${evt}" failed`, err); }
     }
   },
-  PART_LABEL: { core: "Concept", deep: "Approfondir" },
-  PART_SLUG: { core: "concept", deep: "approfondir" },
+  PART_LABEL: { core: "Concept", deep: "Deep dive" },
+  PART_SLUG: { core: "concept", deep: "deep" },
   partKey: (s) => (typeof s === "string" && Object.hasOwn(PART_KEYS, s) ? PART_KEYS[s] : null),  // "core" | "deep" | "all" | null
   page: null,                                  // dernier {name, ctx} émis
   h: { el, api, md, mdEl, mdInline, esc, toast, store, fmt, dateFr, duration, aid, words },
@@ -193,7 +194,7 @@ if (typeof window !== "undefined") window.CQ = CQ;
 
 const PARTS = ["core", "deep"];
 const partName = (k) => CQ.PART_LABEL[k] || k;
-const TYPE_LABEL = { single: "choix unique", multi: "choix multiple", tf: "vrai / faux", numeric: "valeur numérique", open: "question ouverte" };
+const TYPE_LABEL = { single: "single choice", multi: "multiple choice", tf: "true / false", numeric: "numeric answer", open: "open question" };
 
 /** "?a&b=c" à partir d'un objet (valeurs null/false ignorées, true = drapeau sans valeur). */
 function query(params) {
@@ -207,12 +208,14 @@ function query(params) {
 const quizUrl = (id) => `/q/${encodeURIComponent(id)}`;
 const partUrl = (id, k, params = null) => `${quizUrl(id)}/${CQ.PART_SLUG[k] || "concept"}${query(params)}`;
 const courseUrl = (slug) => `/c/${encodeURIComponent(slug)}`;
-const themesUrl = (slug, tid = null) => `${courseUrl(slug)}/thematiques${tid ? `/${encodeURIComponent(tid)}` : ""}`;
+const themesUrl = (slug, tid = null) => `${courseUrl(slug)}/themes${tid ? `/${encodeURIComponent(tid)}` : ""}`;
 const attemptParts = (a) => (Array.isArray(a?.parts) && a.parts.length ? a.parts : PARTS);  // absent = les deux parties
 
-/* ?retour= : seul un retour vers une page de thématique est accepté (il finit dans un href). */
-const RETOUR_RE = /^\/c\/[A-Za-z0-9_.:%-]{1,200}\/thematiques\/[A-Za-z0-9_.:%-]{1,200}$/;
+/* ?from= (ancien ?retour=) : seul un retour vers une page de thématique est accepté (il finit dans un href).
+   Ancien chemin /thematiques/ encore accepté. */
+const RETOUR_RE = /^\/c\/[A-Za-z0-9_.:%-]{1,200}\/(?:themes|thematiques)\/[A-Za-z0-9_.:%-]{1,200}$/;
 const safeRetour = (s) => (typeof s === "string" && RETOUR_RE.test(s) ? s : null);
+const backParam = (params) => safeRetour(params.get("from") ?? params.get("retour"));
 
 // ------------------------------------------------------------------ brouillons
 
@@ -260,9 +263,9 @@ function mastery(b) {
 let LEVELS = { maitrise: 80, en_cours: 50 };     // remplacés par stats.levels au chargement
 const tone = (p) => (typeof p !== "number" ? "n" : p >= LEVELS.maitrise ? "g" : p >= LEVELS.en_cours ? "a" : "r");
 const TONE_CLS = { g: "ok", a: "mid", r: "ko", n: "na" };
-const pctText = (p) => (typeof p === "number" ? `${fmt(p)} %` : "—");   // espace insécable avant %
+const pctText = (p) => (typeof p === "number" ? `${fmt(p)}%` : "—");
 const minutes = (s) => (typeof s === "number" ? (s >= 3600 ? duration(s) : `${Math.max(1, Math.round(s / 60))} min`) : "—");
-const dayFr = (iso) => { const d = new Date(iso || ""); return isNaN(d) ? "—" : d.toLocaleDateString("fr-CH", { day: "numeric", month: "long" }); };
+const dayFr = (iso) => { const d = new Date(iso || ""); return isNaN(d) ? "—" : d.toLocaleDateString("en-GB", { day: "numeric", month: "long" }); };
 
 /* État d'une partie dans GET /api/stats : "non_commence" | "soumis" | "auto_corrige" | "corrige_claude". */
 const partDone = (q, k) => !!q?.parts?.[k] && q.parts[k].status !== "non_commence";
@@ -309,7 +312,7 @@ const themesOf = (c) => (c?.themes || []).filter((t) => t.id !== "_autres" || (t
 
 /** Thématique désignée par un ?retour= déjà validé : {course, theme} ou null. */
 function themeOfRetour(retour) {
-  const m = /^\/c\/([^/]+)\/thematiques\/([^/]+)$/.exec(retour || "");
+  const m = /^\/c\/([^/]+)\/(?:themes|thematiques)\/([^/]+)$/.exec(retour || "");
   if (!m) return null;
   const dec = (s) => { try { return decodeURIComponent(s); } catch (_) { return s; } };
   const c = findCourse(dec(m[1]));
@@ -340,39 +343,39 @@ function renderSide(cur = CUR) {
   const toggle = (slug) => { store.set(OPEN_KEY, { ...choice, [slug]: !isOpen(slug) }); renderSide(cur); };
   const nodes = [
     el("a", { class: "brand", href: "/" }, "course", el("em", {}, "·"), "quiz"),
-    el("a", { class: `nav-home${cur.home ? " on" : ""}`, href: "/", "aria-current": cur.home ? "page" : null }, "⌂ Accueil"),
+    el("a", { class: `nav-home${cur.home ? " on" : ""}`, href: "/", "aria-current": cur.home ? "page" : null }, "⌂ Home"),
   ];
   let sem = null;
   const active = activeCourses();
   for (const c of active) {
-    if (c.semesterLabel !== sem) { sem = c.semesterLabel; nodes.push(el("div", { class: "sem" }, sem || "Cours")); }
+    if (c.semesterLabel !== sem) { sem = c.semesterLabel; nodes.push(el("div", { class: "sem" }, sem || "Courses")); }
     const open = isOpen(c.slug);
     const p = c.mastery?.percent;
     nodes.push(el("div", { class: `crs${open ? " open" : ""}${cur.slug === c.slug ? " on" : ""}` },
       el("div", { class: "crs-row" },
         el("button", { class: "tw", type: "button", "aria-expanded": String(open),
-          "aria-label": `${open ? "Replier" : "Déplier"} ${c.name}`, onclick: () => toggle(c.slug) }, "▸"),
+          "aria-label": `${open ? "Collapse" : "Expand"} ${c.name}`, onclick: () => toggle(c.slug) }, "▸"),
         el("a", { class: "nm", href: courseUrl(c.slug), title: c.name }, c.name),
-        typeof p === "number" ? el("span", { class: "pc", title: "maîtrise du cours" }, `${Math.round(p)} %`) : null,
-        el("button", { class: "arch", type: "button", title: "Archiver ce cours", "aria-label": `Archiver ${c.name}`,
+        typeof p === "number" ? el("span", { class: "pc", title: "course mastery" }, `${Math.round(p)}%`) : null,
+        el("button", { class: "arch", type: "button", title: "Archive this course", "aria-label": `Archive ${c.name}`,
           onclick: () => setArchived(c.slug, true) }, "⤓")),
       el("div", { class: "qlist" }, (c.quizzes || []).map((q) => {
         const n = partsDone(q);
         return el("a", { class: `qitem${cur.quiz_id === q.id ? " cur" : ""}`, href: partUrl(q.id, nextPart(q)), title: q.title || q.label,
           "aria-current": cur.quiz_id === q.id ? "page" : null },
           el("b", {}, q.label), el("span", {}, shortTitle(q.title) || q.label),
-          el("i", { class: n === 2 ? "full" : n === 1 ? "half" : "", title: ["aucune partie faite", "une partie faite", "deux parties faites"][n] }));
+          el("i", { class: n === 2 ? "full" : n === 1 ? "half" : "", title: ["no part done", "one part done", "both parts done"][n] }));
       }))));
   }
-  if (!active.length) nodes.push(el("p", { class: "side-empty" }, NAV.courses.length ? "Tous les cours sont archivés." : "Aucun cours pour l'instant."));
+  if (!active.length) nodes.push(el("p", { class: "side-empty" }, NAV.courses.length ? "All courses are archived." : "No courses yet."));
   const arch = NAV.courses.filter((c) => NAV.archived.has(c.slug));
   nodes.push(el("div", { class: "side-foot" },
     el("button", { class: "side-btn", type: "button", "aria-expanded": String(showArchived),
-      onclick: () => { showArchived = !showArchived; renderSide(cur); } }, "🗄 Archivés", el("small", {}, String(arch.length))),
+      onclick: () => { showArchived = !showArchived; renderSide(cur); } }, "🗄 Archived", el("small", {}, String(arch.length))),
     showArchived ? el("div", { class: "arch-list" }, arch.length
       ? arch.map((c) => el("div", { class: "arow" }, el("a", { href: courseUrl(c.slug), title: c.name }, c.name),
-        el("button", { type: "button", onclick: () => setArchived(c.slug, false) }, "Restaurer")))
-      : el("div", { class: "arow" }, el("span", {}, "Aucun cours archivé."))) : null));
+        el("button", { type: "button", onclick: () => setArchived(c.slug, false) }, "Restore")))
+      : el("div", { class: "arow" }, el("span", {}, "No archived courses."))) : null));
   side.replaceChildren(...nodes);
 }
 
@@ -384,13 +387,13 @@ async function setArchived(slug, on) {
     const res = await api("PUT", "/api/prefs", { archived: [...next] });
     NAV.archived = new Set(Array.isArray(res?.archived) ? res.archived : [...next]);
   } catch (err) {
-    toast(`Impossible d'enregistrer l'archivage : ${err.message}`, true);
+    toast(`Couldn't save: ${err.message}`, true);
     return;
   }
   const name = findCourse(slug)?.name || slug;
-  if (on) toast(`« ${name} » est archivé : il n'apparaît plus dans le menu ni sur l'accueil.`, false,
-    { label: "Annuler", run: () => setArchived(slug, false) });
-  else toast(`« ${name} » est de retour dans le menu.`);
+  if (on) toast(`"${name}" is archived: it no longer shows in the menu or on the home page.`, false,
+    { label: "Undo", run: () => setArchived(slug, false) });
+  else toast(`"${name}" is back in the menu.`);
   takeState?.flush?.();
   await route();
 }
@@ -405,25 +408,25 @@ function ticket(c, q, withCourse) {
     if (partDone(q, k)) {
       const pending = typeof p.last_percent !== "number";
       return el("div", { class: "pl" }, el("span", { class: `nm ${k}` }, partName(k)),
-        pending ? el("span", { class: "st" }, "à corriger") : el("span", { class: `pc ${TONE_CLS[tone(p.last_percent)]}` }, pctText(p.last_percent)),
-        el("a", { class: "go", href: partUrl(q.id, k) }, "Correction →"));
+        pending ? el("span", { class: "st" }, "pending") : el("span", { class: `pc ${TONE_CLS[tone(p.last_percent)]}` }, pctText(p.last_percent)),
+        el("a", { class: "go", href: partUrl(q.id, k) }, "Results →"));
     }
     const draft = hasDraft(q.id, k);
     return el("div", { class: "pl" }, el("span", { class: `nm ${k}` }, partName(k)),
-      el("span", { class: "st" }, draft ? "brouillon en cours" : `à faire · ${p.minutes ?? "?"} min`),
-      el("a", { class: "go", href: partUrl(q.id, k) }, draft ? "Reprendre →" : "Commencer →"));
+      el("span", { class: "st" }, draft ? "draft in progress" : `to do · ${p.minutes ?? "?"} min`),
+      el("a", { class: "go", href: partUrl(q.id, k) }, draft ? "Resume →" : "Start →"));
   };
   const wk = weekNum(q.label);
   const isWeek = /^W\d/i.test(String(q.label || ""));
   const card = el("article", {
-    class: "tk", tabindex: "0", role: "link", "aria-label": `${shortTitle(q.title) || q.label} : ouvrir ${partName(nx)}`,
+    class: "tk", tabindex: "0", role: "link", "aria-label": `${shortTitle(q.title) || q.label}: open ${partName(nx)}`,
     onclick: (e) => { if (!e.target.closest("a, button")) location.href = href; },
     onkeydown: (e) => { if (e.key === "Enter" && e.target === card) location.href = href; },
   },
   el("div", { class: "tk-num" },
-    el("span", {}, isWeek ? (wk.includes("–") ? "semaines" : "semaine") : "quiz"),
+    el("span", {}, isWeek ? (wk.includes("–") ? "weeks" : "week") : "quiz"),
     el("b", { class: wk.length > 5 ? "xs" : wk.length > 2 ? "sm" : "" }, wk),
-    el("em", { class: "nx" }, partsDone(q) === 2 ? "Revoir →" : `${partName(nx)} →`)),
+    el("em", { class: "nx" }, partsDone(q) === 2 ? "Review →" : `${partName(nx)} →`)),
   el("div", { class: "tk-body" },
     withCourse ? el("a", { class: "crs-tag", href: courseUrl(c.slug) }, c.name) : null,
     el("h3", {}, shortTitle(q.title) || q.label),
@@ -442,8 +445,8 @@ function ticketGrid(items, empty, { limit = 4, withCourse = true } = {}) {
   const more = el("button", { class: "more", type: "button", onclick: () => {
     all = !all;
     grid.replaceChildren(...draw(all));
-    more.textContent = all ? "Afficher moins" : `Afficher les ${items.length - limit} autres`;
-  } }, `Afficher les ${items.length - limit} autres`);
+    more.textContent = all ? "Show less" : `Show ${items.length - limit} more`;
+  } }, `Show ${items.length - limit} more`);
   return el("div", {}, grid, more);
 }
 
@@ -462,20 +465,20 @@ async function viewHome(app) {
   const finished = all.filter(([, q]) => partsDone(q) === 2).sort((a, b) => lastAt(b[1]).localeCompare(lastAt(a[1])));
   const h = new Date().getHours();
   const nodes = [
-    el("div", { class: "over" }, new Date().toLocaleDateString("fr-CH", { weekday: "long", day: "numeric", month: "long" })),
-    el("h1", { class: "t" }, `${h < 5 || h >= 18 ? "Bonsoir" : "Bonjour"}${name ? ` ${name}` : ""}.`),
-    el("div", { class: "lede" }, stat(going.length, "quiz en cours"), stat(todo.length, "pas encore commencés"),
-      stat(finished.length, "complétés"), stat(activeCourses().length, "cours actifs")),
+    el("div", { class: "over" }, new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })),
+    el("h1", { class: "t" }, `${h < 5 || h >= 18 ? "Good evening" : h < 12 ? "Good morning" : "Good afternoon"}${name ? `, ${name}` : ""}.`),
+    el("div", { class: "lede" }, stat(going.length, "in progress"), stat(todo.length, "not started"),
+      stat(finished.length, "completed"), stat(activeCourses().length, activeCourses().length === 1 ? "active course" : "active courses")),
   ];
   if (!NAV.courses.length) {
-    nodes.push(el("div", { class: "empty" }, "Aucun quiz pour l'instant. Demande à Claude Code : « fais-moi un quiz sur <cours> semaine N »."));
+    nodes.push(el("div", { class: "empty" }, 'No quizzes yet. Ask Claude Code: "make me a quiz on <course> week N".'));
   } else {
     nodes.push(
-      ...section("En cours", `${going.length} quiz · une partie faite, l'autre t'attend`, ticketGrid(going, "Aucun quiz en cours.")),
-      ...section("Pas encore commencés", `${todo.length} quiz · dans l'ordre du semestre, tous cours confondus`,
-        ticketGrid(todo, "Tous les quiz sont commencés.")),
-      ...section("Complétés", `${finished.length} quiz · Concept et Approfondir faits, les plus récents d'abord`,
-        ticketGrid(finished, "Aucun quiz complété pour l'instant : un quiz arrive ici quand ses deux parties sont faites.")));
+      ...section("In progress", `${nQuiz(going.length)} · one part done, the other is waiting`, ticketGrid(going, "No quiz in progress.")),
+      ...section("Not started", `${nQuiz(todo.length)} · in semester order, all courses`,
+        ticketGrid(todo, "Every quiz has been started.")),
+      ...section("Completed", `${nQuiz(finished.length)} · Concept and Deep dive done, most recent first`,
+        ticketGrid(finished, "No completed quiz yet: a quiz shows up here once both parts are done.")));
   }
   app.replaceChildren(el("div", { class: "page home" }, ...nodes));
 }
@@ -487,28 +490,28 @@ function courseHead(c, tab) {
   const archived = NAV.archived.has(c.slug);
   const m = c.mastery || {};
   return [
-    back("/", "Accueil"),
-    archived ? el("div", { class: "blank" }, "🗄 Ce cours est archivé : il n'apparaît plus dans le menu ni sur l'accueil.",
-      el("span", { class: "grow" }), el("button", { class: "btn small", type: "button", onclick: () => setArchived(c.slug, false) }, "Restaurer")) : null,
-    el("div", { class: "over" }, [c.semester, "cours"].filter(Boolean).join(" · ")),
+    back("/", "Home"),
+    archived ? el("div", { class: "blank" }, "🗄 This course is archived: it no longer shows in the menu or on the home page.",
+      el("span", { class: "grow" }), el("button", { class: "btn small", type: "button", onclick: () => setArchived(c.slug, false) }, "Restore")) : null,
+    el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · ")),
     el("h1", { class: "t" }, c.name),
     el("div", { class: "lede" },
-      stat((c.quizzes || []).length, "quiz"),
-      stat(`${done} / ${2 * (c.quizzes || []).length}`, "parties faites"),
-      el("div", { title: "score sur les points notés, tentatives retenues de tous les quiz" },
-        el("b", { class: TONE_CLS[tone(m.percent)] }, typeof m.percent === "number" ? pctText(m.percent) : m.pending > 0 ? "à corriger" : "—"), "maîtrise"),
-      stat(themesOf(c).length, "thématiques"),
+      stat((c.quizzes || []).length, (c.quizzes || []).length === 1 ? "quiz" : "quizzes"),
+      stat(`${done} / ${2 * (c.quizzes || []).length}`, "parts done"),
+      el("div", { title: "score on graded points, latest attempt of every quiz" },
+        el("b", { class: TONE_CLS[tone(m.percent)] }, typeof m.percent === "number" ? pctText(m.percent) : m.pending > 0 ? "pending" : "—"), "mastery"),
+      stat(themesOf(c).length, themesOf(c).length === 1 ? "theme" : "themes"),
       el("span", { class: "grow" }),
-      archived ? null : el("button", { class: "btn ghost", type: "button", onclick: () => setArchived(c.slug, true) }, "⤓ Archiver le cours")),
-    el("nav", { class: "pills", "aria-label": "Sections du cours" },
-      el("a", { class: tab === "quiz" ? "on" : "", href: courseUrl(c.slug), "aria-current": tab === "quiz" ? "page" : null }, "Quiz"),
-      el("a", { class: tab === "themes" ? "on" : "", href: themesUrl(c.slug), "aria-current": tab === "themes" ? "page" : null }, "Thématiques")),
+      archived ? null : el("button", { class: "btn ghost", type: "button", onclick: () => setArchived(c.slug, true) }, "⤓ Archive course")),
+    el("nav", { class: "pills", "aria-label": "Course sections" },
+      el("a", { class: tab === "quiz" ? "on" : "", href: courseUrl(c.slug), "aria-current": tab === "quiz" ? "page" : null }, "Quizzes"),
+      el("a", { class: tab === "themes" ? "on" : "", href: themesUrl(c.slug), "aria-current": tab === "themes" ? "page" : null }, "Themes")),
   ];
 }
 
 function courseMissing(app, slug) {
-  document.title = "Cours introuvable — course-quiz";
-  app.replaceChildren(pageEl(back("/", "Accueil"), el("div", { class: "empty" }, `Cours introuvable : « ${slug} ».`)));
+  document.title = "Course not found — course-quiz";
+  app.replaceChildren(pageEl(back("/", "Home"), el("div", { class: "empty" }, `Course not found: "${slug}".`)));
 }
 
 function viewCourse(app, slug) {
@@ -516,7 +519,7 @@ function viewCourse(app, slug) {
   if (!c) return courseMissing(app, slug);
   document.title = `${c.name} — course-quiz`;
   app.replaceChildren(pageEl(...courseHead(c, "quiz"),
-    ticketGrid((c.quizzes || []).map((q) => [c, q]), "Aucun quiz dans ce cours.", { limit: Infinity, withCourse: false })));
+    ticketGrid((c.quizzes || []).map((q) => [c, q]), "No quizzes in this course.", { limit: Infinity, withCourse: false })));
 }
 
 const SORT_KEY = "course-quiz:theme-sort";
@@ -524,8 +527,8 @@ let panelSort = 0;                               // 0 ordre du cours · 1 ratée
 
 function themeCell(m) {
   if (m && typeof m.percent === "number") return el("div", { class: `cell c-${tone(m.percent)}` }, pctText(m.percent));
-  if (m && m.pending > 0) return el("div", { class: "cell c-p" }, "à corriger");
-  return el("div", { class: "cell c-n" }, "à faire");
+  if (m && m.pending > 0) return el("div", { class: "cell c-p" }, "pending");
+  return el("div", { class: "cell c-n" }, "to do");
 }
 
 function viewThemes(app, slug, tid) {
@@ -533,7 +536,7 @@ function viewThemes(app, slug, tid) {
   if (!c) return courseMissing(app, slug);
   const themes = themesOf(c);
   let cur = themes.some((t) => t.id === tid) ? tid : null;
-  document.title = `Thématiques — ${c.name}`;
+  document.title = `Themes — ${c.name}`;
   let first = true;
   const select = (id) => {
     cur = id;
@@ -556,11 +559,11 @@ function viewThemes(app, slug, tid) {
     app.replaceChildren(el("div", { class: `page${sel ? " wide" : ""}` }, ...courseHead(c, "themes"),
       el("div", { class: `split${sel ? " with" : ""}` },
         el("div", {},
-          el("div", { class: "tools" }, `${themes.length} thématique${themes.length > 1 ? "s" : ""} · score global, tous quiz confondus`,
+          el("div", { class: "tools" }, `${themes.length} theme${themes.length === 1 ? "" : "s"} · overall score, all quizzes`,
             el("span", { class: "grow" }),
-            el("div", { class: "seg", role: "group", "aria-label": "Tri des thématiques" }, segBtn("course", "Ordre du cours"), segBtn("weak", "Plus faibles d'abord"))),
+            el("div", { class: "seg", role: "group", "aria-label": "Sort themes" }, segBtn("course", "Course order"), segBtn("weak", "Weakest first"))),
           themes.length ? el("div", { class: "themes" }, rows)
-            : el("div", { class: "empty" }, "Aucune thématique : les quiz de ce cours n'en déclarent pas.")),
+            : el("div", { class: "empty" }, "No themes: this course's quizzes don't declare any.")),
         sel ? themePanel(c, sel, () => select(null), draw) : null)));
     if (first && sel) {
       const row = app.querySelector(".th.sel");
@@ -575,9 +578,9 @@ function viewThemes(app, slug, tid) {
 }
 
 const DIA = [
-  { icon: "◇", tip: "Tri : ordre du cours. Cliquer : ratées d'abord" },
-  { icon: "◆", tip: "Tri : ratées d'abord. Cliquer : réussies d'abord" },
-  { icon: "◆", tip: "Tri : réussies d'abord. Cliquer : ordre du cours" },
+  { icon: "◇", tip: "Sort: course order. Click: missed first" },
+  { icon: "◆", tip: "Sort: missed first. Click: correct first" },
+  { icon: "◆", tip: "Sort: correct first. Click: course order" },
 ];
 
 /* Panneau d'une thématique : toutes ses questions (répondues ou non), liées à la tentative retenue de leur partie. */
@@ -595,22 +598,22 @@ function themePanel(c, t, close, redraw) {
   const retour = themesUrl(c.slug, t.id);
   const row = (q) => {
     const r = ratio(q);
-    const s = q.pending > 0 ? el("span", { class: "s pend", title: "réponse rédigée pas encore notée" }, "à corr.")
-      : r === null ? el("span", { class: "s na", title: "pas encore répondue" }, "—")
+    const s = q.pending > 0 ? el("span", { class: "s pend", title: "written answer not graded yet" }, "pending")
+      : r === null ? el("span", { class: "s na", title: "not answered yet" }, "—")
       : el("span", { class: `s ${r >= 0.999 ? "ok" : r > 0 ? "mid" : "ko"}` }, `${fmt(q.score)}/${fmt(q.max_points)}`);
     return el("a", {
       class: `pq${multi ? " wide" : ""}${r === null && !(q.pending > 0) ? " todo" : ""}`,
-      href: `${partUrl(q.quiz_id, q.part, { retour })}#${encodeURIComponent(q.question_id)}`,
-      title: `${label[q.quiz_id] || q.quiz_id} · ${partName(q.part)} · ${q.question_id}${q.attempt_id ? " · voir ta correction" : " · ouvrir la question"}`,
+      href: `${partUrl(q.quiz_id, q.part, { from: retour })}#${encodeURIComponent(q.question_id)}`,
+      title: `${label[q.quiz_id] || q.quiz_id} · ${partName(q.part)} · ${q.question_id}${q.attempt_id ? " · see your results" : " · open the question"}`,
     }, el("span", { class: "id" }, multi ? `${label[q.quiz_id] || ""} ${q.question_id}` : q.question_id),
     el("span", { class: "ex md", html: mdInline(q.prompt || "") }), s);
   };
-  return el("aside", { class: "panel", "aria-label": `Questions de la thématique ${t.label}` },
-    el("div", { class: "p-cols" }, el("span", {}, `Question · ${qs.length}`), el("span", { class: "grow" }),
+  return el("aside", { class: "panel", "aria-label": `Questions in the theme ${t.label}` },
+    el("div", { class: "p-cols" }, el("span", {}, `Questions · ${qs.length}`), el("span", { class: "grow" }),
       el("button", { class: `dia s${panelSort}`, type: "button", title: DIA[panelSort].tip, "aria-label": DIA[panelSort].tip,
         onclick: () => { panelSort = (panelSort + 1) % 3; redraw(); } }, "Pts ", el("i", { "aria-hidden": "true" }, DIA[panelSort].icon)),
-      el("button", { class: "x", type: "button", title: "Fermer (Échap)", "aria-label": "Fermer le panneau", onclick: close }, "✕")),
-    el("div", { class: "p-body" }, qs.length ? ordered.map(row) : el("p", { class: "empty" }, "Aucune question.")));
+      el("button", { class: "x", type: "button", title: "Close (Esc)", "aria-label": "Close the panel", onclick: close }, "✕")),
+    el("div", { class: "p-body" }, qs.length ? ordered.map(row) : el("p", { class: "empty" }, "No questions.")));
 }
 
 function jumpToHash() {
@@ -694,7 +697,7 @@ function rubricOf(q) {
 }
 
 async function copy(text) {
-  try { await navigator.clipboard.writeText(text); toast("Copié."); } catch (_) { prompt("Copier :", text); }
+  try { await navigator.clipboard.writeText(text); toast("Copied."); } catch (_) { prompt("Copy:", text); }
 }
 
 // ------------------------------------------------------------------ page d'un quiz (/q/<id>/<partie>)
@@ -705,26 +708,26 @@ async function copy(text) {
 function quizHead(quiz, k, keep, retour, grading = null) {
   const [c, sq] = NAV?.byQuiz.get(quiz.id) || [];
   const th = retour ? themeOfRetour(retour) : null;
-  const backNode = th ? back(retour, `Thématique : ${th.theme.label}`)
-    : c ? back(courseUrl(c.slug), c.name) : back("/", "Accueil");
+  const backNode = th ? back(retour, `Theme: ${th.theme.label}`)
+    : c ? back(courseUrl(c.slug), c.name) : back("/", "Home");
   const pill = (kk) => {
     const p = sq?.parts?.[kk];
     const done = partDone(sq, kk);
     return el("a", { class: kk === k ? "on" : "", href: partUrl(quiz.id, kk, keep), "aria-current": kk === k ? "page" : null },
       partName(kk),
-      done ? el("small", {}, kk === grading ? "en correction…" : `✓ ${typeof p.last_percent === "number" ? pctText(p.last_percent) : "à corriger"}`)
-        : hasDraft(quiz.id, kk) ? el("small", {}, "brouillon") : null);
+      done ? el("small", {}, kk === grading ? "grading…" : `✓ ${typeof p.last_percent === "number" ? pctText(p.last_percent) : "pending"}`)
+        : hasDraft(quiz.id, kk) ? el("small", {}, "draft") : null);
   };
   return [backNode,
     el("div", { class: "over" }, c ? el("a", { href: courseUrl(c.slug) }, c.name) : quiz.course?.name || "",
       quiz.scope?.label ? ` · ${quiz.scope.label}` : ""),
     el("h1", { class: "t", title: quiz.title }, shortTitle(quiz.title)),
-    el("nav", { class: "pills", "aria-label": "Parties du quiz" }, pill("core"), pill("deep"))];
+    el("nav", { class: "pills", "aria-label": "Quiz parts" }, pill("core"), pill("deep"))];
 }
 
 async function viewQuiz(app, id, k, { fresh = false, retour = null } = {}) {
   const sq = NAV.byQuiz.get(id)?.[1];
-  const keep = retour ? { retour } : null;
+  const keep = retour ? { from: retour } : null;
   const retained = sq?.parts?.[k]?.last_attempt_id;
   if (retained && !fresh) {
     const data = await api("GET", `/api/attempts/${aid(retained)}`);
@@ -732,10 +735,10 @@ async function viewQuiz(app, id, k, { fresh = false, retour = null } = {}) {
     renderAttempt(app, data, {
       parts: [k],
       head: (job) => quizHead(data.quiz, k, keep, retour, gradingActive(job) ? k : null),
-      again: partUrl(id, k, { nouveau: true, retour }),
+      again: partUrl(id, k, { retake: true, from: retour }),
       foot: () => el("div", { class: "next" }, k === "core"
-        ? el("a", { class: "btn", href: partUrl(id, other, keep) }, partDone(NAV.byQuiz.get(id)?.[1], other) ? "Voir Approfondir →" : "Partie suivante : Approfondir →")
-        : el("a", { class: "btn ghost", href: partUrl(id, other, keep) }, "← Revoir Concept")),
+        ? el("a", { class: "btn", href: partUrl(id, other, keep) }, partDone(NAV.byQuiz.get(id)?.[1], other) ? `See ${partName(other)} →` : `Next part: ${partName(other)} →`)
+        : el("a", { class: "btn ghost", href: partUrl(id, other, keep) }, `← Review ${partName(other)}`)),
     });
     return { name: "results", ctx: { attempt_id: retained } };
   }
@@ -777,20 +780,20 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
   });
   const p = (quiz.parts || []).find((x) => x.key === k) || {};
   const progress = el("span", { class: "progress" });
-  const timer = el("span", { class: "timer", title: "temps écoulé depuis ta première réponse / durée estimée" });
-  const submit = el("button", { class: "btn solid", type: "button", onclick: doSubmit, disabled: !questions.length }, `Soumettre ${partName(k)}`);
+  const timer = el("span", { class: "timer", title: "time since your first answer / estimated time" });
+  const submit = el("button", { class: "btn solid", type: "button", onclick: doSubmit, disabled: !questions.length }, `Submit ${partName(k)}`);
   const restart = el("button", { class: "btn ghost small", type: "button", onclick: () => {
     // stopSaving() d'abord : sinon l'enregistrement différé (ou onpagehide) réécrit le brouillon après store.del
-    if (confirm(`Effacer toutes tes réponses de la partie ${partName(k)} et remettre le chrono à zéro ?`)) { stopSaving(); store.del(key); location.reload(); }
-  } }, "Recommencer à zéro");
+    if (confirm(`Clear all your answers in ${partName(k)} and reset the timer?`)) { stopSaving(); store.del(key); location.reload(); }
+  } }, "Start over");
 
   app.replaceChildren(el("div", { class: `page take part-${k}` }, ...quizHead(quiz, k, keep, retour),
-    fresh ? el("div", { class: "blank" }, el("span", {}, "↻ ", el("b", {}, "Nouvelle tentative"),
-      " : ta correction précédente reste dans l'historique ; celle-ci la remplacera une fois soumise."),
-    el("span", { class: "grow" }), el("a", { class: "btn ghost small", href: partUrl(quiz.id, k, keep) }, "Revoir la correction")) : null,
+    fresh ? el("div", { class: "blank" }, el("span", {}, "↻ ", el("b", {}, "New attempt"),
+      ": your previous results stay in your history; this attempt replaces them once you submit it."),
+    el("span", { class: "grow" }), el("a", { class: "btn ghost small", href: partUrl(quiz.id, k, keep) }, "See your results")) : null,
     p.instructions ? el("p", { class: "instr" }, p.instructions) : null,
-    resumed ? el("p", { class: "draft-note" }, "Brouillon repris : tes réponses restent enregistrées dans ce navigateur jusqu'à la soumission.", restart) : null,
-    questions.length ? null : el("div", { class: "empty" }, "Aucune question dans cette partie."),
+    resumed ? el("p", { class: "draft-note" }, "Draft resumed: your answers stay saved in this browser until you submit.", restart) : null,
+    questions.length ? null : el("div", { class: "empty" }, "No questions in this part."),
     ...nodes,
     el("div", { class: "submitbar" }, progress, timer, el("span", { class: "grow" }), submit)));
 
@@ -802,7 +805,7 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     },
   };
   for (const payload of hooked) CQ.emit("take:card", payload);
-  if (window.katex === undefined) toast("KaTeX non chargé : les formules s'affichent en TeX brut.", true);
+  if (window.katex === undefined) toast("KaTeX didn't load: formulas are shown as raw TeX.", true);
 
   const est = sum.minutes ?? 0;
   const tick = () => {
@@ -815,19 +818,19 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
 
   function updateProgress() {
     const n = questions.filter((q) => isAnswered(q, draft.answers[q.id])).length;
-    progress.textContent = `${n} / ${questions.length} répondue${n > 1 ? "s" : ""}`;
+    progress.textContent = `${n} / ${questions.length} answered`;
   }
   updateProgress();
 
   /* Pas de fenêtre de confirmation. Seul garde-fou : avec des questions sans réponse, le premier clic arme le
-     bouton (« Soumettre quand même ») ; toute réponse ou 6 s d'attente le désarment. */
+     bouton (« Submit anyway ») ; toute réponse ou 6 s d'attente le désarment. */
   let armed = null;
   function disarm() {
     if (!armed) return;
     clearTimeout(armed);
     armed = null;
     submit.classList.remove("warn");
-    submit.textContent = `Soumettre ${partName(k)}`;
+    submit.textContent = `Submit ${partName(k)}`;
   }
 
   async function doSubmit() {
@@ -837,15 +840,15 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     const missing = questions.filter((q) => !isAnswered(q, draft.answers[q.id])).map((q) => q.id);
     if (missing.length && !armed) {
       submit.classList.add("warn");
-      submit.textContent = `Soumettre quand même · ${missing.length} sans réponse`;
-      progress.textContent = `Sans réponse : ${missing.join(", ")} (0 pt)`;
+      submit.textContent = `Submit anyway · ${missing.length} unanswered`;
+      progress.textContent = `Unanswered: ${missing.join(", ")} (0 pts)`;
       armed = setTimeout(() => { disarm(); updateProgress(); }, 6000);
       return;
     }
     clearTimeout(armed);
     armed = null;
     submit.disabled = true;
-    submit.textContent = "Envoi…";
+    submit.textContent = "Sending…";
     const ids = new Set(questions.map((q) => q.id));
     const answers = Object.fromEntries(Object.entries(draft.answers).filter(([qid]) => ids.has(qid)));
     const hints = Object.fromEntries(Object.entries(draft.hints || {}).filter(([qid, n]) => ids.has(qid) && Number.isInteger(n) && n > 0));
@@ -860,8 +863,8 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
       location.href = Object.keys(answers).length ? partUrl(quiz.id, k, keep) : `/a/${aid(res.attempt_id)}`;
     } catch (err) {
       submit.disabled = false;
-      submit.textContent = "Réessayer l'envoi";
-      toast(`Échec de l'envoi : ${err.message}. Le brouillon est conservé.`, true);
+      submit.textContent = "Retry sending";
+      toast(`Sending failed: ${err.message}. Your draft is kept.`, true);
     }
   }
 }
@@ -870,7 +873,7 @@ function questionInput(q, a, setAns, L, hints = 0) {
   const card = el("section", { class: `qq type-${q.type}`, id: q.id },
     el("div", { class: "q-head" }, el("b", { class: "qid" }, q.id),
       el("small", { class: "qtype" }, `${TYPE_LABEL[q.type] || q.type} · ${ptsLabel(q.points)}`),
-      el("span", { class: "q-side" }, el("span", { class: "hint-count", hidden: !hints, title: "indices demandés" }, hints ? `💡 ×${hints}` : ""))));
+      el("span", { class: "q-side" }, el("span", { class: "hint-count", hidden: !hints, title: "hints used" }, hints ? `💡 ×${hints}` : ""))));
   if (q.context) card.append(mdEl(q.context, "md ctx"));
   card.append(mdEl(q.prompt, "md q"));
   const name = `q-${q.id}`;
@@ -935,7 +938,7 @@ function renderAttempt(app, data, view) {
   const questions = quiz.questions.filter((q) => parts.includes(q.part));
   const byId = new Map(questions.map((q) => [q.id, q]));
   const single = parts.length === 1 ? parts[0] : null;
-  document.title = `${single ? `${partName(single)} — ` : "Tentative — "}${quiz.title}`;
+  document.title = `${single ? `${partName(single)} — ` : "Attempt — "}${quiz.title}`;
   const [c] = NAV?.byQuiz.get(quiz.id) || [];
   const themeLabel = Object.fromEntries((quiz.themes || []).map((th) => [th.id, th.label]));
   const hints = data.attempt.hints && typeof data.attempt.hints === "object" ? data.attempt.hints : {};
@@ -956,16 +959,16 @@ function renderAttempt(app, data, view) {
   const makeCard = (q) => resultCard(q, st.data.attempt, L, { hints: hints[q.id], themeLink: themeLink(q), job: st.job });
 
   const nodes = [...view.head(st.job), scoreBox, view.note || null, status,
-    data.quiz_changed ? el("p", { class: "notice warn" }, `Le quiz a été modifié depuis cette tentative${
-      data.attempt.quiz_revision === quiz.revision ? "" : ` (rév. ${data.attempt.quiz_revision} → ${quiz.revision})`}. Les notes affichées suivent la version actuelle.`) : null,
-    data.note_status === "changed" ? el("p", { class: "notice warn" }, "La note du cours a été modifiée depuis la création du quiz.") : null];
+    data.quiz_changed ? el("p", { class: "notice warn" }, `The quiz has changed since this attempt${
+      data.attempt.quiz_revision === quiz.revision ? "" : ` (rev. ${data.attempt.quiz_revision} → ${quiz.revision})`}. Scores follow the current version.`) : null,
+    data.note_status === "changed" ? el("p", { class: "notice warn" }, "The course notes have changed since the quiz was created.") : null];
   const summary = el("div", { class: "results-summary" });   // rempli par les modules (hook results:summary)
   nodes.push(summary);
   for (const k of parts) {
     if (!single) {
       const small = el("small");
       partHeads.set(k, small);
-      nodes.push(el("h2", { class: `part-h ${k}`, id: `partie-${CQ.PART_SLUG[k]}` }, partName(k), small));
+      nodes.push(el("h2", { class: `part-h ${k}`, id: `part-${CQ.PART_SLUG[k]}` }, partName(k), small));
     }
     for (const q of questions.filter((x) => x.part === k)) {
       const card = makeCard(q);
@@ -998,24 +1001,24 @@ function renderAttempt(app, data, view) {
     const byPart = t.by_part || {};
     const m = single && byPart[single] ? mastery(byPart[single]) : mastery({ score: t.score, max: t.max, pending: t.pending_points });
     const note = [
-      m.graded > 0 ? `${fmt(m.score)} / ${ptsLabel(m.graded)}${m.pending ? " notés" : ""}` : null,
-      m.pending > 0 ? `${ptsLabel(m.pending)} à corriger` : null,
+      m.graded > 0 ? `${fmt(m.score)} / ${ptsLabel(m.graded)}${m.pending ? " graded" : ""}` : null,
+      m.pending > 0 ? `${ptsLabel(m.pending)} pending` : null,
       minutes(attempt.duration_s),
-      `fait le ${dayFr(attempt.submitted_at)}`,
-      single && attemptParts(attempt).length > 1 ? "quiz complet passé d'un coup" : null,
+      `taken ${dayFr(attempt.submitted_at)}`,
+      single && attemptParts(attempt).length > 1 ? "whole quiz taken at once" : null,
     ].filter(Boolean).join(" · ");
     const draftNext = single && hasDraft(quiz.id, single);
     const live = gradingActive(st.job) && m.pending > 0;   // Claude n'a pas fini : score encore provisoire
     scoreBox.replaceChildren(
-      el("b", { class: live ? "na" : TONE_CLS[tone(m.percent)], title: live ? "score provisoire : Claude n'a pas fini de corriger"
-        : "score sur les points notés (les points en attente n'y comptent pas)" },
-        typeof m.percent === "number" ? pctText(m.percent) : "à corriger", live ? el("small", { class: "live" }, "provisoire") : null),
+      el("b", { class: live ? "na" : TONE_CLS[tone(m.percent)], title: live ? "provisional score: Claude hasn't finished grading"
+        : "score on graded points (pending points don't count)" },
+        typeof m.percent === "number" ? pctText(m.percent) : "pending", live ? el("small", { class: "live" }, "provisional") : null),
       el("span", { class: "score-note" }, note), el("span", { class: "grow" }),
-      view.again ? el("a", { class: "btn solid", href: view.again }, draftNext ? "↻ Reprendre ta nouvelle tentative" : "↻ Repasser le quiz") : null);
+      view.again ? el("a", { class: "btn solid", href: view.again }, draftNext ? "↻ Resume your new attempt" : "↻ Retake the quiz") : null);
     for (const [k, small] of partHeads) {
       const pm = byPart[k] ? mastery(byPart[k]) : null;
       small.className = pm ? TONE_CLS[tone(pm.percent)] : "";
-      small.textContent = pm ? (typeof pm.percent === "number" ? pctText(pm.percent) : "à corriger") : "";
+      small.textContent = pm ? (typeof pm.percent === "number" ? pctText(pm.percent) : "pending") : "";
     }
   }
 
@@ -1031,10 +1034,10 @@ function renderAttempt(app, data, view) {
       status.replaceChildren();
       const done = (job.graded || []).length;
       const total = Math.max(job.total || 0, done, 1);
-      const label = job.state === "queued" ? ["Correction par Claude en file d'attente…"]
-        : job.current ? ["Claude corrige ", el("b", {}, job.current), "…"]
-          : done === 0 ? ["Claude lit tes réponses…"]
-            : done >= total ? ["Claude termine…"] : ["Claude passe à la question suivante…"];
+      const label = job.state === "queued" ? ["Waiting for Claude to start grading…"]
+        : job.current ? ["Claude is grading ", el("b", {}, job.current), "…"]
+          : done === 0 ? ["Claude is reading your answers…"]
+            : done >= total ? ["Claude is finishing…"] : ["Claude is moving to the next question…"];
       bar.hidden = false;
       bar.className = "gradebar";
       bar.replaceChildren(
@@ -1050,24 +1053,24 @@ function renderAttempt(app, data, view) {
       bar.hidden = false;
       bar.className = `gradebar ${failed ? "failed" : "done"}`;
       bar.replaceChildren(el("div", { class: "gb-track", "aria-hidden": "true" }, el("div", { class: "gb-fill", style: "width:100%" })),
-        el("span", { class: "gb-label" }, failed ? "Correction interrompue" : "✓ Correction terminée"));
+        el("span", { class: "gb-label" }, failed ? "Grading stopped" : "✓ Grading complete"));
       setTimeout(() => { bar.classList.add("out"); setTimeout(() => { bar.hidden = true; }, 450); }, 2200);
     }
     const left = waiting();
-    const cmd = `corrige mon quiz ${st.data.attempt.attempt_id}`;
+    const cmd = `grade my quiz ${st.data.attempt.attempt_id}`;
     if (job?.state === "failed" && left.length) {
       const btn = el("button", { class: "btn small", type: "button", onclick: () => launch(btn) },
-        `Relancer pour ${left.length > 1 ? `les ${left.length} questions restantes` : "la question restante"}`);
+        `Retry the ${left.length > 1 ? `${left.length} remaining questions` : "remaining question"}`);
       status.hidden = false;
       status.replaceChildren(el("div", { class: "status failed" },
-        el("span", {}, `La correction par Claude s'est arrêtée : ${job.error || "erreur inconnue"}.`), btn,
-        el("button", { class: "btn ghost small", type: "button", onclick: () => copy(cmd), title: cmd }, "Copier la demande pour Claude Code")));
+        el("span", {}, `Claude's grading stopped: ${job.error || "unknown error"}.`), btn,
+        el("button", { class: "btn ghost small", type: "button", onclick: () => copy(cmd), title: cmd }, "Copy the request for Claude Code")));
     } else if (left.length) {
       // tentative ancienne, serveur relancé ou correction automatique coupée (QUIZ_AUTOGRADE=0)
-      const btn = el("button", { class: "btn small", type: "button", onclick: () => launch(btn) }, "Faire corriger par Claude");
+      const btn = el("button", { class: "btn small", type: "button", onclick: () => launch(btn) }, "Have Claude grade it");
       status.hidden = false;
       status.replaceChildren(el("div", { class: "status idle" }, btn,
-        el("span", {}, `${left.length > 1 ? `${left.length} réponses rédigées pas encore notées` : "Une réponse rédigée pas encore notée"} : Claude les note au barème et t'explique ce qui manque.`)));
+        el("span", {}, `${left.length > 1 ? `${left.length} written answers not graded yet` : "One written answer not graded yet"}: Claude grades them against the rubric and explains what's missing.`)));
     } else {
       status.hidden = true;
       status.replaceChildren();
@@ -1085,7 +1088,7 @@ function renderAttempt(app, data, view) {
       refreshPills();
     } catch (err) {
       btn.disabled = false;
-      toast(`Impossible de lancer la correction : ${err.message}`, true);
+      toast(`Couldn't start grading: ${err.message}`, true);
     }
   }
 
@@ -1126,9 +1129,9 @@ function paintWait(w, qid, job) {
   const active = gradingActive(job);
   const now = active && job.current === qid;
   w.className = `wait${now ? " now" : active ? "" : " idle"}`;
-  w.textContent = now ? "Claude corrige cette question…"
-    : active ? "En attente de Claude…"
-      : "Pas encore notée : lance la correction par Claude.";
+  w.textContent = now ? "Claude is grading this question…"
+    : active ? "Waiting for Claude…"
+      : "Not graded yet: ask Claude to grade it.";
 }
 
 /* Les pourcentages du menu et des onglets viennent de /api/stats : on les relit après une nouvelle note. */
@@ -1167,13 +1170,13 @@ function resultCard(q, attempt, L, opts = {}) {
   const pend = res.pending > 0;
   const tk = pend ? "pend" : ratio >= 0.999 ? "ok" : ratio > 0 ? "mid" : "ko";
   const hints = opts.hints;
-  const mark = el("span", { class: `mark ${tk}`, title: pend ? `${ptsLabel(res.pending)} en attente de correction` : null },
-    pend && !(res.score > 0) ? "à corriger" : `${fmt(res.score)} / ${fmt(res.max)}`);
+  const mark = el("span", { class: `mark ${tk}`, title: pend ? `${ptsLabel(res.pending)} awaiting grading` : null },
+    pend && !(res.score > 0) ? "pending" : `${fmt(res.score)} / ${fmt(res.max)}`);
   const card = el("section", { class: `ann res-${tk}`, id: q.id },
     el("div", { class: "q-head" }, el("b", { class: "qid" }, q.id),
       el("small", { class: "qtype" }, `${TYPE_LABEL[q.type] || q.type} · ${ptsLabel(q.points)}`),
       el("span", { class: "q-side" },
-        Number.isInteger(hints) && hints > 0 ? el("span", { class: "hint-count", title: "indices demandés pendant le quiz" }, `💡 ×${hints}`) : null,
+        Number.isInteger(hints) && hints > 0 ? el("span", { class: "hint-count", title: "hints used during the quiz" }, `💡 ×${hints}`) : null,
         mark)));
   if (q.context) card.append(mdEl(q.context, "md ctx"));
   card.append(mdEl(q.prompt, "md q"));
@@ -1182,19 +1185,19 @@ function resultCard(q, attempt, L, opts = {}) {
     const o = (q.options || []).find((x) => x.id === id);
     return el("span", {}, el("b", {}, `${id}) `), o ? el("span", { class: "md", html: mdInline(o.text) }) : null);
   };
-  const none = (txt = "Sans réponse.") => el("div", { class: "muted" }, txt);
+  const none = (txt = "No answer.") => el("div", { class: "muted" }, txt);
 
   // ta réponse
-  const yours = el("div", { class: "a" }, el("div", { class: "l" }, "Ta réponse"));
+  const yours = el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"));
   const chosen = q.type === "single" ? (a.choice ? [a.choice] : []) : q.type === "multi" ? a.choices || [] : [];
   if (q.type === "single" || q.type === "multi") yours.append(...(chosen.length ? chosen.map((id) => el("div", {}, optLine(id))) : [none()]));
   else if (q.type === "tf") {
     yours.append(typeof a.value === "boolean" ? el("div", {}, el("b", {}, a.value ? L.t : L.f)) : none());
     // quiz complet (correction) : la justification attendue est décrite dans answer.justify
     const just = String(a.text || "").trim();
-    if ((q.justify || ans.justify) && (just || typeof a.value === "boolean")) yours.append(just ? el("div", { class: "user-text" }, a.text) : none("Sans justification."));
+    if ((q.justify || ans.justify) && (just || typeof a.value === "boolean")) yours.append(just ? el("div", { class: "user-text" }, a.text) : none("No justification."));
   } else if (q.type === "numeric") yours.append(a.raw ? el("div", {}, `${a.raw}${q.unit ? ` ${q.unit}` : ""}`) : none());
-  else if (q.type === "open") yours.append(String(a.text || "").trim() ? el("div", { class: "user-text" }, a.text) : none("Sans réponse (0 pt)."));
+  else if (q.type === "open") yours.append(String(a.text || "").trim() ? el("div", { class: "user-text" }, a.text) : none("No answer (0 pts)."));
   card.append(yours);
 
   const corr = el("div", { class: "corr" });
@@ -1217,13 +1220,13 @@ function resultCard(q, attempt, L, opts = {}) {
   if (q.type === "tf") {
     const ok = typeof a.value === "boolean" && a.value === ans.value;
     const vp = Number(ans.verdict_points ?? (rubric.length ? 0 : q.points)) || 0;
-    lines.push(line(ok ? "ok" : "ko", el("span", {}, "Verdict attendu : ", el("b", {}, ans.value ? L.t : L.f)),
+    lines.push(line(ok ? "ok" : "ko", el("span", {}, "Expected verdict: ", el("b", {}, ans.value ? L.t : L.f)),
       vp ? `${ok ? "" : "0 / "}${ptsLabel(vp)}` : null));
   }
   if (rubric.length) {
     const crit = Array.isArray(claude.criteria) ? new Set(claude.criteria)
       : res.rubric_by === "self" && Array.isArray(g.self?.criteria) ? new Set(g.self.criteria) : null;
-    if (res.rubric_by === "cap") lines.push(el("p", { class: "cap-note" }, "Verdict faux : la justification ne rapporte pas de points."));
+    if (res.rubric_by === "cap") lines.push(el("p", { class: "cap-note" }, "Wrong verdict: the justification earns no points."));
     else if (text) {
       for (const r of rubric) {
         const m = crit ? (crit.has(r.id) ? "ok" : "ko") : "na";
@@ -1240,22 +1243,22 @@ function resultCard(q, attempt, L, opts = {}) {
     }
   } else if (q.type === "numeric") {
     const ok = g.auto?.correct;
-    const tol = ans.tolerance ? ` ± ${fmt(ans.tolerance)}${ans.relative ? " × |valeur|" : ""}` : "";
-    lines.push(line(ok ? "ok" : "ko", el("span", {}, "Attendu : ", el("b", {}, `${fmt(ans.value)}${tol}${ans.unit ? ` ${ans.unit}` : ""}`))));
+    const tol = ans.tolerance ? ` ± ${fmt(ans.tolerance)}${ans.relative ? " × |value|" : ""}` : "";
+    lines.push(line(ok ? "ok" : "ko", el("span", {}, "Expected: ", el("b", {}, `${fmt(ans.value)}${tol}${ans.unit ? ` ${ans.unit}` : ""}`))));
   }
-  if (claude.override_auto) lines.push(el("p", { class: "cap-note" }, `Note automatique corrigée à ${ptsLabel(claude.override_auto.score)} : ${claude.override_auto.reason}`));
+  if (claude.override_auto) lines.push(el("p", { class: "cap-note" }, `Automatic score changed to ${ptsLabel(claude.override_auto.score)}: ${claude.override_auto.reason}`));
   if (lines.length) fix.append(el("div", { class: "lines" }, ...lines));
 
   const holder = (q.type === "tf" ? ans.justify : ans) || {};
   if (rubric.length) {
     // réponse modèle et explication : repliées
     const inner = [holder.model_answer ? mdEl(holder.model_answer, "md model") : null, q.explanation ? mdEl(q.explanation, "md expl") : null].filter(Boolean);
-    if (inner.length) fix.append(drawer(holder.model_answer ? "Réponse modèle" : "Explication", ...inner));
+    if (inner.length) fix.append(drawer(holder.model_answer ? "Model answer" : "Explanation", ...inner));
   } else {
     if (q.explanation) fix.append(mdEl(q.explanation, "md expl"));
     if (q.type === "single" || q.type === "multi") {
       const others = Object.entries(q.option_feedback || {}).filter(([id]) => !chosen.includes(id));
-      if (others.length) fix.append(drawer("Pourquoi les autres options sont fausses",
+      if (others.length) fix.append(drawer("Why the other options are wrong",
         el("ul", { class: "oth" }, others.map(([id, v]) => el("li", {}, el("b", {}, `${id}) `), el("span", { html: mdInline(v) }))))));
     }
   }
@@ -1266,8 +1269,8 @@ function resultCard(q, attempt, L, opts = {}) {
   const heads = [].concat(ref.heading || []);
   if (heads.length || opts.themeLink) {
     card.append(el("p", { class: "src" },
-      opts.themeLink ? el("span", {}, "Thématique : ", opts.themeLink) : null,
-      heads.length ? el("span", {}, `À relire : ${heads.join(" ; ")}${ref.pages ? ` (${ref.pages})` : ""}`) : null));
+      opts.themeLink ? el("span", {}, "Theme: ", opts.themeLink) : null,
+      heads.length ? el("span", {}, `Reread: ${heads.join("; ")}${ref.pages ? ` (${ref.pages})` : ""}`) : null));
   }
   return card;
 }
@@ -1288,10 +1291,10 @@ async function viewAttempt(app, attemptId) {
       el("div", { class: "over" }, c ? el("a", { href: courseUrl(c.slug) }, c.name) : quiz.course?.name || "",
         quiz.scope?.label ? ` · ${quiz.scope.label}` : ""),
       el("h1", { class: "t", title: quiz.title }, shortTitle(quiz.title)),
-      el("p", { class: "instr" }, `Tentative du ${dateFr(data.attempt.submitted_at)} · ${parts.map(partName).join(" + ") || "aucune partie"}`)],
-    note: latest ? null : el("p", { class: "notice" }, "Ce n'est pas ta tentative retenue : la page du quiz montre la plus récente. ",
-      el("a", { href: partUrl(quiz.id, parts[0] || "core") }, "Voir la page du quiz")),
-    again: parts.length === 1 ? partUrl(quiz.id, parts[0], { nouveau: true }) : null,
+      el("p", { class: "instr" }, `Attempt from ${dateFr(data.attempt.submitted_at)} · ${parts.map(partName).join(" + ") || "no part"}`)],
+    note: latest ? null : el("p", { class: "notice" }, "This isn't your latest attempt: the quiz page shows the most recent one. ",
+      el("a", { href: partUrl(quiz.id, parts[0] || "core") }, "See the quiz page")),
+    again: parts.length === 1 ? partUrl(quiz.id, parts[0], { retake: true }) : null,
   });
 }
 
@@ -1300,7 +1303,7 @@ async function viewAttempt(app, attemptId) {
 function customRoute(parts) {
   for (const r of CQ.routes) {
     let ctx = null;
-    try { ctx = r.match(parts); } catch (err) { console.error(`course-quiz : route « ${r.name} » en erreur`, err); }
+    try { ctx = r.match(parts); } catch (err) { console.error(`course-quiz: route "${r.name}" failed`, err); }
     if (ctx !== null && ctx !== undefined && ctx !== false) return { route: r, ctx };
   }
   return null;
@@ -1331,7 +1334,7 @@ async function route() {
       renderSide(CUR);
       page = { name: "index", ctx: {} };
       await viewHome(app);
-    } else if (parts[0] === "c" && parts[1] && (parts.length === 2 || (parts[2] === "thematiques" && parts.length <= 4))) {
+    } else if (parts[0] === "c" && parts[1] && (parts.length === 2 || ((parts[2] === "themes" || parts[2] === "thematiques") && parts.length <= 4))) {
       const slug = parts[1];
       CUR = { slug };
       renderSide(CUR);
@@ -1347,12 +1350,12 @@ async function route() {
       const [c, sq] = NAV.byQuiz.get(id) || [];
       const k = parts.length === 3 ? CQ.partKey(parts[2]) : null;
       if (k !== "core" && k !== "deep") {               // /q/<id>, /q/<id>/complet… : la partie où on en est
-        location.replace(partUrl(id, nextPart(sq), { retour: safeRetour(params.get("retour")) }) + location.hash);
+        location.replace(partUrl(id, nextPart(sq), { from: backParam(params) }) + location.hash);
         return;
       }
       CUR = { slug: c?.slug, quiz_id: id };
       renderSide(CUR);
-      page = await viewQuiz(app, id, k, { fresh: params.has("nouveau"), retour: safeRetour(params.get("retour")) });
+      page = await viewQuiz(app, id, k, { fresh: params.has("retake") || params.has("nouveau"), retour: backParam(params) });
     } else if (parts[0] === "a" && parts.length === 2) {
       page = { name: "results", ctx: { attempt_id: parts[1] } };
       await viewAttempt(app, parts[1]);
@@ -1362,12 +1365,12 @@ async function route() {
     } else {
       CUR = {};
       renderSide(CUR);
-      document.title = "Page inconnue — course-quiz";
-      app.replaceChildren(pageEl(back("/", "Accueil"), el("div", { class: "empty" }, "Page inconnue.")));
+      document.title = "Page not found — course-quiz";
+      app.replaceChildren(pageEl(back("/", "Home"), el("div", { class: "empty" }, "Page not found.")));
     }
   } catch (err) {
     if (NAV) renderSide(CUR);
-    app.replaceChildren(pageEl(back("/", "Accueil"), el("div", { class: "empty error" }, `Erreur : ${err.message}`)));
+    app.replaceChildren(pageEl(back("/", "Home"), el("div", { class: "empty error" }, `Error: ${err.message}`)));
   }
   // Les vues sont asynchrones : le navigateur a résolu l'ancre avant que le DOM n'existe (#A15 depuis le panneau
   // d'une thématique…). On rejoue le saut une fois la page rendue.
