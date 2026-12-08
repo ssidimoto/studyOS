@@ -127,7 +127,9 @@ class TestPrefsHttp(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/prefs", headers={"Host": "evil.example"})[0], 403)
         for origin in (f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
             self.assertEqual(self.req("PUT", "/api/prefs", {"archived": ["ok"]}, {"Origin": origin})[0], 200)
-        self.assertEqual(self.req("PUT", "/api/prefs", b"{" + b" " * 1_000_001 + b"}")[0], 413)
+        # taille annoncée trop grande : 413 sans lire le corps (un vrai corps de 1 Mo ferait échouer l'envoi
+        # côté client par intermittence, le serveur fermant la connexion avant de l'avoir reçu)
+        self.assertEqual(self.req("PUT", "/api/prefs", b"{}", {"Content-Length": str(serve.MAX_BODY + 1)})[0], 413)
         self.assertEqual(self.req("PUT", "/api/quizzes/x", {"archived": []})[0], 405)
         self.assertEqual(self.req("DELETE", "/api/prefs")[0], 405)
         self.assertEqual(self.req("POST", "/api/prefs", {"archived": []})[0], 404)

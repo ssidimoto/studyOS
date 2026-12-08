@@ -192,10 +192,10 @@ Autres formulations possibles : « quiz sur Micro semaines 1 à 3 », « un quiz
 
 Le serveur démarre et ton navigateur s'ouvre sur http://127.0.0.1:8765 :
 
-- **Index** : tous tes quiz, tous cours confondus, et tes tentatives.
-- **Parties** : tu passes Concept, Approfondir, ou les deux d'un coup. Ton brouillon est sauvegardé dans le navigateur.
+- **Accueil** : tes quiz en cours, pas encore commencés et complétés, tous cours confondus.
+- **Parties** : chaque quiz a deux parties, Concept et Approfondir. Ton brouillon est sauvegardé dans le navigateur.
 - **💡 Indice** : sur chaque question. Claude n'a pas accès à la correction dans ce mode, et les indices demandés sont comptés dans la tentative.
-- **Fin du quiz** : tu vois la correction et tu t'auto-corriges avec le barème. La tentative est enregistrée dans `attempts/`.
+- **Fin d'une partie** : tu vois la correction sous chaque question. Claude note tes réponses rédigées une par une, avec une barre de progression, et chaque correction s'affiche dès qu'elle est prête. Si une note te semble fausse, ✎ à côté des points te permet de la changer. La tentative est enregistrée dans `attempts/`.
 
 Le serveur n'écoute que sur ta machine (`127.0.0.1`). Un seul serveur sert tous les quiz, et les nouveaux quiz apparaissent sans le redémarrer.
 
@@ -203,11 +203,10 @@ Le serveur n'écoute que sur ta machine (`127.0.0.1`). Un seul serveur sert tous
 
 > Corrige mon quiz de Micro
 
-Claude note les questions ouvertes et écrit son retour dans le fichier de la tentative. Il te donne :
+La page corrige déjà tes réponses rédigées toute seule. Demande-le à Claude Code pour une correction plus approfondie : il note les questions ouvertes, écrit son retour dans le fichier de la tentative et te donne :
 
 - ton score par partie ;
 - tes 3 concepts les plus faibles, avec les sections et les pages à relire ;
-- l'écart entre ton auto-correction et la sienne ;
 - une prochaine étape conseillée ;
 - le lien vers la page de résultats.
 

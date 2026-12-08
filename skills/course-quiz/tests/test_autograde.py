@@ -94,7 +94,7 @@ def attempt_of(quiz, answers, parts=None):
     return ql.new_attempt(quiz, HERE / "fixture-quiz.json", answers, parts=parts)
 
 
-# --------------------------------------------------------------------------- sélection, schéma, prompt
+# --------------------------------------------------------------------------- sélection, prompt, blocs
 
 class TestSelection(unittest.TestCase):
     def setUp(self):
@@ -138,25 +138,14 @@ class TestSelection(unittest.TestCase):
         self.assertFalse(ag.needs_grading(self.quiz, {"answers": "x"}))
         self.assertFalse(ag.needs_grading({}, {}))
 
-    def test_schema(self):
+    def test_already_graded_skipped(self):
+        """Une question déjà notée par Claude ou à la main n'est pas renvoyée à Claude (relance partielle)."""
         attempt = attempt_of(self.quiz, ANSWERS)
-        schema = ag.build_schema(self.quiz, ag.graded_questions(self.quiz, attempt))
-        self.assertFalse(schema["additionalProperties"])
-        self.assertIn("summary", schema["required"])
-        qs = schema["properties"]["questions"]
-        self.assertEqual(qs["required"], ["A4", "B1", "B3"])
-        self.assertEqual(set(qs["properties"]), {"A4", "B1", "B3"})
-        self.assertFalse(qs["additionalProperties"])
-        self.assertEqual(qs["properties"]["B3"]["properties"]["criteria"]["items"]["enum"], ["r1", "r2", "r3"])
-        self.assertEqual(qs["properties"]["B1"]["properties"]["criteria"]["items"]["enum"], ["r1", "r2"])
-        self.assertEqual(qs["properties"]["A4"]["required"], ["criteria", "feedback"])
-        concept = schema["properties"]["weak_concepts"]["items"]["properties"]["concept"]
-        self.assertEqual(concept["enum"], ["gd-update", "step-size", "loss-robustness"])
-        json.dumps(schema)  # sérialisable pour --json-schema
-        no_concepts = dict(self.quiz, concepts=[])
-        schema = ag.build_schema(no_concepts, ag.graded_questions(no_concepts, attempt))
-        self.assertNotIn("weak_concepts", schema["properties"])  # enum vide = schéma invalide
-        self.assertNotIn("weak_concepts", schema["required"])
+        ql.apply_claude_question(self.quiz, attempt, "A4", ["r1"], "ok")
+        ql.apply_manual(self.quiz, attempt, {"B3": {"score": 2}})
+        self.assertEqual([q["id"] for q in ag.graded_questions(self.quiz, attempt)], ["B1"])
+        self.assertIn("### B1", ag.build_prompt(self.quiz, attempt))
+        self.assertNotIn("### A4", ag.build_prompt(self.quiz, attempt))
 
     def test_prompt(self):
         attempt = attempt_of(self.quiz, ANSWERS)
@@ -169,14 +158,14 @@ class TestSelection(unittest.TestCase):
                        "Verdict de l'étudiant : faux (juste",                              # tf : verdict choisi
                        "Divergence is about $\\gamma$",                                     # explication
                        "MSE is not a good loss when outliers are present",                  # section de la note
-                       "loss-robustness : Robustness of MSE vs MAE to outliers",           # concepts autorisés
                        "À relire : Loss functions (p5)",
-                       "A1 (QCM (une réponse), partie Concept",                             # résultats automatiques
-                       "« Which expression is the gradient descent update with step size $\\gamma$? » : portion automatique 1/1 pt (juste)",
-                       "Langue du quiz : en", "« you »", "$…$"):
+                       "« you »", "$…$",
+                       "Un bloc par question, dans cet ordre : A4, B1, B3",
+                       "@@@ A4\nCRITERES: r1, r3", "@@@ FIN A4", "CRITERES: aucun"):
             self.assertIn(needle, prompt)
-        self.assertNotIn("Essai précédent refusé", prompt)
-        self.assertIn("Essai précédent refusé", ag.build_prompt(self.quiz, attempt, previous_error="summary manquant"))
+        for absent in ("summary", "weak_concepts", "next_steps", "Bilan", "Essai précédent"):
+            self.assertNotIn(absent, prompt)
+        self.assertIn("Essai précédent incomplet", ag.build_prompt(self.quiz, attempt, previous_error="B3 : manquant"))
         fr = dict(self.quiz, language="fr")
         self.assertIn("tutoyant", ag.build_prompt(fr, attempt))
 
@@ -184,7 +173,6 @@ class TestSelection(unittest.TestCase):
         answers = dict(ANSWERS, B1={"value": True, "text": "PLAFOND-XYZ"})
         prompt = ag.build_prompt(self.quiz, attempt_of(self.quiz, answers))
         self.assertNotIn("PLAFOND-XYZ", prompt)
-        self.assertIn("verdict faux : plafond", prompt)
         self.assertNotIn("### B1", prompt)
 
     def test_note_cap_and_missing(self):
@@ -203,22 +191,42 @@ class TestSelection(unittest.TestCase):
         broken["source"]["ranges"] = "n'importe quoi"
         self.assertIsNone(ag.note_excerpt(broken))
 
-    def test_parse_output(self):
-        res = {"type": "result", "subtype": "success", "is_error": False, "result": "{}",
-               "structured_output": {"summary": "a"}}
-        self.assertEqual(ag.parse_output(json.dumps(res))[0], {"summary": "a"})
-        res.pop("structured_output")
-        res["result"] = 'Voilà : {"summary": "b", "x": {"y": 1}} fin'
-        self.assertEqual(ag.parse_output(json.dumps(res))[0], {"summary": "b", "x": {"y": 1}})
-        res["result"] = "pas de {json} ici"
-        with self.assertRaisesRegex(ag.Retryable, "sortie structurée absente"):
-            ag.parse_output(json.dumps(res))
-        with self.assertRaisesRegex(ag.Retryable, "Claude n'a pas produit"):
-            ag.parse_output(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True}))
-        with self.assertRaisesRegex(ag.Retryable, "code 1.*boom"):
-            ag.parse_output("", 1, "boom")
-        noisy = "bruit\n" + json.dumps({"type": "result", "subtype": "success", "structured_output": {"s": 1}})
-        self.assertEqual(ag.parse_output(noisy)[0], {"s": 1})
+    def parse(self, chunks):
+        started, blocks = [], []
+        parser = ag.BlockParser(started.append, lambda *b: blocks.append(b))
+        for c in chunks:
+            parser.feed(c)
+        parser.close()
+        return started, blocks, parser.problems
+
+    def test_block_parser(self):
+        text = ("Voici la correction.\n**@@@ A4**\n\nCRITERES: r1, R2\nLigne 1 avec $\\frac{a}{b}$\n\n- point\n"
+                "@@@ FIN A4\nbruit entre\n@@@ B3\nCritères : aucun\nRien de juste : $\\nabla_\\theta L$.\n@@@ FIN B3")
+        for chunks in ([text], [text[i:i + 7] for i in range(0, len(text), 7)]):   # deltas qui coupent tout
+            started, blocks, problems = self.parse(chunks)
+            self.assertEqual(started, ["A4", "B3"])
+            self.assertEqual(blocks, [("A4", "r1, R2", "Ligne 1 avec $\\frac{a}{b}$\n\n- point"),
+                                      ("B3", "aucun", "Rien de juste : $\\nabla_\\theta L$.")])
+            self.assertEqual(problems, [])
+
+    def test_block_parser_problems(self):
+        started, blocks, problems = self.parse(["@@@ A4\nfeedback sans critères\n@@@ FIN A4\n@@@ B1\nCRITERES: r1\n",
+                                                "@@@ B3\nCRITERES: r1\nx\n@@@ FIN B9\n"])
+        self.assertEqual(blocks, [])
+        self.assertEqual(started, ["A4", "B1", "B3"])
+        self.assertEqual(len(problems), 3)
+        self.assertIn("CRITERES", problems[0])
+        self.assertIn("B1 : bloc non terminé", problems[1])
+        self.assertIn("B3 : bloc non terminé", problems[2])
+
+    def test_parse_criteria(self):
+        q = next(x for x in self.quiz["questions"] if x["id"] == "B3")
+        self.assertEqual(ag.parse_criteria("r3, R1", q), ["r3", "r1"])
+        self.assertEqual(ag.parse_criteria("`r2`.", q), ["r2"])
+        for none in ("aucun", "", "—", "none"):
+            self.assertEqual(ag.parse_criteria(none, q), [], none)
+        with self.assertRaisesRegex(ValueError, "zz"):
+            ag.parse_criteria("r1, zz", q)
 
     def test_enabled(self):
         for value, expected in (("0", False), ("off", False), ("false", False), ("1", True), ("", True)):
@@ -235,40 +243,32 @@ class TestJob(Base):
     def test_success(self):
         attempt_id, path = self.new_attempt()
         other_id, _ = self.new_attempt(dict(ANSWERS, B3={"text": "AUTRE-TENTATIVE-ZZZ"}))
-        stored = ql.load_json(path)
-        ql.apply_self(self.quiz, stored, {"B3": {"criteria": ["r2", "r3"]}})
-        ql.write_json_atomic(path, stored)
-        self_layer = copy.deepcopy(stored["grading"]["B3"]["self"])
-
         job = self.run_job(attempt_id)
         self.assertEqual((job["state"], job["error"], job["note"], job["tries"]), ("done", None, None, 1))
         self.assertEqual((job["model"], job["cost_usd"]), ("sonnet", fake_claude.GRADE_COST))
+        self.assertEqual((job["total"], job["graded"], job["current"]), (3, ["A4", "B1", "B3"], None))
         self.assertIsNotNone(job["finished_at"])
         got = ql.load_json(path)
         self.assertEqual(got["status"], "reviewed")
+        self.assertIsNone(got.get("claude_review"))                          # plus de bilan
         for qid in ("A4", "B1", "B3"):
             claude = got["grading"][qid]["claude"]
             self.assertEqual(claude["criteria"], ["r1"], qid)
-            self.assertTrue(claude["feedback"].startswith(f"{qid} : Tu cites"), qid)
-        self.assertEqual(got["grading"]["B3"]["self"], self_layer)          # couche self intacte
+            self.assertEqual(claude["feedback"], f"{qid} : {fake_claude.FEEDBACK}", qid)   # LaTeX intact
+        self.assertIn("\\frac{\\partial L}{\\partial \\theta} = \\nabla_\\theta L", got["grading"]["A4"]["claude"]["feedback"])
         self.assertEqual(got["grading"]["B3"]["result"]["rubric_by"], "claude")
         self.assertEqual(got["totals"]["pending_points"], 0)
-        self.assertEqual(got["totals"]["calibration"]["questions"], 1)
-        review = got["claude_review"]
-        self.assertTrue(review["summary"].startswith("Bonne base"))
-        self.assertEqual(review["weak_concepts"][0]["concept"], "gd-update")
-        self.assertEqual(review["next_steps"], ["Refaire B3 sans regarder la correction"])
 
         (call,) = self.calls()
         argv = call["argv"]
-        self.assertEqual(argv[:3], ["-p", "--output-format=json", "--model=sonnet"])
+        self.assertEqual(argv[:5], ["-p", "--output-format=stream-json", "--verbose", "--include-partial-messages",
+                                    "--model=sonnet"])
         i = argv.index("--tools")
         self.assertEqual(argv[i + 1], "")                                    # aucun outil
         for flag in ("--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
                      "--permission-mode=dontAsk", f"--max-turns={ag.MAX_TURNS}"):
             self.assertIn(flag, argv)
-        schema = json.loads(next(a for a in argv if a.startswith("--json-schema="))[len("--json-schema="):])
-        self.assertEqual(schema["properties"]["questions"]["required"], ["A4", "B1", "B3"])
+        self.assertFalse(any(a.startswith("--json-schema") for a in argv))
         self.assertFalse(any("reponse_etudiant" in a or "squares" in a for a in argv))  # prompt sur stdin
         self.assertIn("<reponse_etudiant>\nsquares\n</reponse_etudiant>", call["stdin"])
         self.assertNotIn("AUTRE-TENTATIVE-ZZZ", call["stdin"])                # rien d'une autre tentative
@@ -284,41 +284,58 @@ class TestJob(Base):
             self.assertEqual(self.run_job(attempt_id)["model"], "opus")
         self.assertIn("--model=opus", self.calls()[0]["argv"])
 
-    def test_text_fallback(self):
-        os.environ["FAKE_CLAUDE_GRADE"] = "text"
-        attempt_id, path = self.new_attempt()
-        self.assertEqual(self.run_job(attempt_id)["state"], "done")
-        self.assertEqual(ql.load_json(path)["status"], "reviewed")
-
-    def test_invalid_retry_then_failed(self):
-        os.environ["FAKE_CLAUDE_GRADE"] = "invalid"
-        attempt_id, path = self.new_attempt()
-        before = path.read_bytes()
-        job = self.run_job(attempt_id)
-        self.assertEqual((job["state"], job["tries"]), ("failed", 2))
-        self.assertIn("summary manquant", job["error"])
-        self.assertAlmostEqual(job["cost_usd"], 2 * fake_claude.GRADE_COST)    # les deux appels sont facturés
-        calls = self.calls()
-        self.assertEqual(len(calls), 2)
-        self.assertNotIn("Essai précédent refusé", calls[0]["stdin"])
-        self.assertIn("Essai précédent refusé", calls[1]["stdin"])
-        self.assertIn("summary manquant", calls[1]["stdin"])
-        self.assertEqual(path.read_bytes(), before)                          # rien n'est écrit
-
-    def test_invalid_once_then_ok(self):
-        os.environ["FAKE_CLAUDE_GRADE"] = "invalid_once"
-        attempt_id, path = self.new_attempt()
-        job = self.run_job(attempt_id)
-        self.assertEqual((job["state"], job["tries"]), ("done", 2))
-        self.assertEqual(len(self.calls()), 2)
-        self.assertEqual(ql.load_json(path)["status"], "reviewed")
-
-    def test_garbage_and_cli_failure(self):
-        for mode, needle in (("garbage", "sortie structurée absente"), ("fail", "code 1")):
+    def test_reverse_and_nodelta(self):
+        for mode in ("reverse", "nodelta"):
             os.environ["FAKE_CLAUDE_GRADE"] = mode
             attempt_id, path = self.new_attempt()
             job = self.run_job(attempt_id)
-            self.assertEqual((job["state"], job["tries"]), ("failed", 2), mode)
+            self.assertEqual((job["state"], job["tries"]), ("done", 1), mode)
+            self.assertEqual(sorted(job["graded"]), ["A4", "B1", "B3"], mode)
+            self.assertEqual(ql.load_json(path)["totals"]["pending_points"], 0, mode)
+        self.assertEqual(job["graded"], ["A4", "B1", "B3"])                  # nodelta : lu dans result, dans l'ordre
+
+    def test_partial_then_retry_only_missing(self):
+        os.environ["FAKE_CLAUDE_GRADE"] = "partial"
+        attempt_id, path = self.new_attempt()
+        job = self.run_job(attempt_id)
+        self.assertEqual((job["state"], job["tries"], job["graded"]), ("done", 2, ["A4", "B1", "B3"]))
+        self.assertAlmostEqual(job["cost_usd"], 2 * fake_claude.GRADE_COST)    # les deux appels sont facturés
+        first, second = self.calls()
+        self.assertIn("### A4", first["stdin"])
+        self.assertNotIn("### A4", second["stdin"])                          # seulement la question manquante
+        self.assertIn("### B3", second["stdin"])
+        self.assertIn("Essai précédent incomplet", second["stdin"])
+        self.assertIn("aucun bloc lisible pour B3", second["stdin"])
+
+    def test_partial_always_keeps_graded(self):
+        os.environ["FAKE_CLAUDE_GRADE"] = "partial_always"
+        attempt_id, path = self.new_attempt()
+        job = self.run_job(attempt_id)
+        self.assertEqual((job["state"], job["tries"], job["graded"]), ("failed", 2, ["A4", "B1"]))
+        self.assertIn("B3", job["error"])
+        got = ql.load_json(path)
+        self.assertEqual(got["grading"]["A4"]["claude"]["criteria"], ["r1"])  # ce qui est noté reste
+        self.assertNotIn("claude", got["grading"]["B3"])
+        self.assertGreater(got["totals"]["pending_points"], 0)
+        os.environ["FAKE_CLAUDE_GRADE"] = "ok"                              # relance : B3 seulement
+        job = self.run_job(attempt_id)
+        self.assertEqual((job["state"], job["total"], job["graded"]), ("done", 1, ["B3"]))
+        self.assertEqual(ql.load_json(path)["totals"]["pending_points"], 0)
+
+    def test_bad_criterion_retried(self):
+        os.environ["FAKE_CLAUDE_GRADE"] = "bad_crit"
+        attempt_id, path = self.new_attempt()
+        job = self.run_job(attempt_id)
+        self.assertEqual((job["state"], job["tries"]), ("done", 2))
+        self.assertIn("critères inconnus zz", self.calls()[1]["stdin"])
+        self.assertEqual(job["graded"], ["B1", "B3", "A4"])
+
+    def test_garbage_and_cli_failure(self):
+        for mode, needle in (("garbage", "aucun bloc lisible"), ("fail", "code 1")):
+            os.environ["FAKE_CLAUDE_GRADE"] = mode
+            attempt_id, path = self.new_attempt()
+            job = self.run_job(attempt_id)
+            self.assertEqual((job["state"], job["tries"], job["graded"]), ("failed", 2, []), mode)
             self.assertIn(needle, job["error"], mode)
             self.assertEqual(ql.load_json(path)["status"], "submitted", mode)
 
@@ -338,6 +355,7 @@ class TestJob(Base):
         self.assertLess(time.monotonic() - t0, 15)
         self.assertEqual((job["state"], job["tries"]), ("failed", 1))         # pas de second essai sur un délai
         self.assertIn("moins de 1 s", job["error"])
+        self.assertEqual(job["graded"], ["A4"])                              # le bloc reçu avant le délai reste
         (call,) = self.calls()
 
         def gone():
@@ -347,26 +365,36 @@ class TestJob(Base):
                 return True
             return False
         self.assertTrue(self.wait_for(gone), "le processus claude a survécu au délai")
-        self.assertEqual(ql.load_json(path)["status"], "submitted")
+        self.assertEqual(ql.load_json(path)["grading"]["A4"]["claude"]["criteria"], ["r1"])
 
-    def test_concurrent_self_grading_not_clobbered(self):
+    def test_progress_visible_while_running(self):
+        """Le premier bloc est écrit dans la tentative avant la fin de l'appel ; graded/current suivent."""
+        os.environ.update({"FAKE_CLAUDE_GRADE": "slow", "FAKE_CLAUDE_SLEEP": "1"})
+        attempt_id, path = self.new_attempt()
+        self.grader.start(self.root, attempt_id, self.lock)
+        self.assertTrue(self.wait_for(lambda: self.grader.get(attempt_id)["graded"] == ["A4"]))
+        job = self.grader.get(attempt_id)
+        self.assertEqual((job["state"], job["total"]), ("running", 3))
+        self.assertEqual(ql.load_json(path)["grading"]["A4"]["claude"]["criteria"], ["r1"])
+        self.assertIsNone(ql.load_json(path)["grading"]["B3"].get("claude"))
+        self.assertEqual(self.grader.wait(attempt_id, 20)["graded"], ["A4", "B1", "B3"])
+
+    def test_manual_points_during_grading_kept(self):
         os.environ.update({"FAKE_CLAUDE_GRADE": "slow", "FAKE_CLAUDE_SLEEP": "1"})
         attempt_id, path = self.new_attempt()
         self.grader.start(self.root, attempt_id, self.lock)
         self.assertTrue(self.wait_for(self.mark.exists), "le faux claude n'a pas démarré")
-        self.assertEqual(self.grader.get(attempt_id)["state"], "running")
-        with self.lock:                                   # l'élève s'auto-corrige pendant la correction
+        with self.lock:                                   # l'élève note B3 à la main pendant la correction
             stored = ql.load_json(path)
-            ql.apply_self(self.quiz, stored, {"B3": {"criteria": ["r2"]}, "A4": {"criteria": []}})
+            ql.apply_manual(self.quiz, stored, {"B3": {"score": 2.5}})
             ql.write_json_atomic(path, stored)
         job = self.grader.wait(attempt_id, 20)
         self.assertEqual(job["state"], "done")
         got = ql.load_json(path)
-        self.assertEqual(got["grading"]["B3"]["self"]["criteria"], ["r2"])
-        self.assertEqual(got["grading"]["A4"]["self"]["criteria"], [])
-        self.assertEqual(got["grading"]["B3"]["claude"]["criteria"], ["r1"])
-        self.assertEqual(got["status"], "reviewed")
-        self.assertEqual(got["totals"]["calibration"]["questions"], 2)
+        self.assertNotIn("claude", got["grading"]["B3"])
+        self.assertEqual(got["grading"]["B3"]["manual"]["score"], 2.5)
+        self.assertEqual(got["grading"]["B3"]["result"]["score"], 2.5)
+        self.assertEqual(got["grading"]["B1"]["claude"]["criteria"], ["r1"])
 
     def test_manual_review_landed_meanwhile(self):
         os.environ.update({"FAKE_CLAUDE_GRADE": "slow", "FAKE_CLAUDE_SLEEP": "1"})
@@ -384,11 +412,8 @@ class TestJob(Base):
         self.assertEqual((job["state"], job["note"]), ("done", ag.ALREADY_REVIEWED))
         got = ql.load_json(path)
         self.assertEqual(got["claude_review"]["summary"], "revue manuelle")
+        self.assertEqual(got["grading"]["B3"]["claude"]["criteria"], [])
         self.assertIn("override_auto", got["grading"]["B2"]["claude"])
-        # une tentative déjà corrigée n'est jamais recorrigée par une tâche
-        job = self.run_job(attempt_id)
-        self.assertEqual((job["state"], job["note"], job["tries"]), ("done", ag.ALREADY_DONE, 0))
-        self.assertEqual(len(self.calls()), 1)
 
     def test_busy_and_queue_cap(self):
         os.environ.update({"FAKE_CLAUDE_GRADE": "slow", "FAKE_CLAUDE_SLEEP": "1"})
@@ -452,10 +477,12 @@ class TestServer(Base):
         self.assertEqual(self.grader.wait(res["attempt_id"], 20)["state"], "done")
         st, got = self.req("GET", f"/api/attempts/{res['attempt_id']}")
         self.assertEqual(got["autograde"]["state"], "done")
+        self.assertEqual(got["autograde"]["graded"], ["A4", "B1", "B3"])
         self.assertEqual(got["attempt"]["status"], "reviewed")
         self.assertTrue(got["attempt"]["grading"]["A4"]["claude"]["feedback"])
-        self.assertTrue(got["attempt"]["claude_review"]["summary"])
-        self.assertEqual(self.req("POST", f"/api/attempts/{res['attempt_id']}/review", {})[0], 409)  # déjà corrigée
+        st, err = self.req("POST", f"/api/attempts/{res['attempt_id']}/review", {})
+        self.assertEqual(st, 422)                                            # plus rien à noter
+        self.assertIn("aucune réponse rédigée", err["error"])
 
     def test_nothing_to_grade(self):
         res = self.submit(MCQ_ONLY)
@@ -501,9 +528,37 @@ class TestServer(Base):
         self.assertEqual(st, 409)                                             # déjà en cours
         self.assertIn("déjà en cours", err["error"])
         self.assertEqual(self.grader.wait(attempt_id, 20)["state"], "done")
-        st, err = self.req("POST", url, {})
-        self.assertEqual(st, 409)                                             # déjà corrigée
-        self.assertIn("corrige mon quiz", err["error"])
+        self.assertEqual(self.req("POST", url, {})[0], 422)                  # tout est noté
+
+    def test_points_endpoint(self):
+        os.environ["QUIZ_AUTOGRADE"] = "0"
+        res = self.submit()
+        attempt_id = res["attempt_id"]
+        url = f"/api/attempts/{attempt_id}/points"
+        st, got = self.req("PATCH", url, {"grades": {"B3": {"score": 2.5}}})
+        self.assertEqual(st, 200, got)
+        g = got["attempt"]["grading"]["B3"]
+        self.assertEqual((g["manual"]["score"], g["result"]["score"], g["result"]["rubric_by"]), (2.5, 2.5, "manual"))
+        self.assertEqual(g["result"]["pending"], 0)
+        st, got = self.req("GET", f"/api/attempts/{attempt_id}")
+        self.assertEqual(got["attempt"]["grading"]["B3"]["result"]["score"], 2.5)      # écrit sur le disque
+        self.assertEqual(got["attempt"]["grading"]["B3"]["result"]["computed_score"], 0)
+        st, got = self.req("PATCH", url, {"grades": {"B3": {"score": None}}})          # rétablir
+        self.assertEqual(st, 200)
+        self.assertNotIn("manual", got["attempt"]["grading"]["B3"])
+        self.assertGreater(got["attempt"]["grading"]["B3"]["result"]["pending"], 0)
+        for bad in ({"grades": {"B3": {"score": 99}}}, {"grades": {"B3": {"score": -1}}},
+                    {"grades": {"B3": {"score": True}}}, {"grades": {"B3": {"score": "2"}}},
+                    {"grades": {"A1": {"score": 1}}},                     # QCM : pas de barème
+                    {"grades": {"ZZ": {"score": 1}}}, {"grades": {}}, {"grades": {"B3": {}}}, {}):
+            self.assertEqual(self.req("PATCH", url, bad)[0], 400, bad)
+        self.assertEqual(self.req("PATCH", url, {"grades": {"B3": {"score": 1}}}, {"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(self.req("PATCH", "/api/attempts/ma1-test-w01@20000101-000000/points",
+                                  {"grades": {"B3": {"score": 1}}})[0], 404)
+        core = self.req("POST", "/api/quizzes/ma1-test-w01/attempts", {"answers": ANSWERS, "parts": ["core"]})[1]
+        st, err = self.req("PATCH", f"/api/attempts/{core['attempt_id']}/points", {"grades": {"B3": {"score": 1}}})
+        self.assertEqual(st, 400)
+        self.assertIn("hors du périmètre", err["error"])
 
 
 if __name__ == "__main__":

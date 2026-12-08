@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serveur local du skill course-quiz : passer les quiz, enregistrer les tentatives, s'auto-corriger.
+"""Serveur local du skill course-quiz : passer les quiz, enregistrer les tentatives, suivre leur correction.
 
 Usage: serve.py [--root ~/Documents/EPFL] [--port 8765] [--open]
 
@@ -9,7 +9,8 @@ Les modules stats, chat_store et claude_local reçoivent le Handler et utilisent
 send, error, read_json, host_ok, origin_ok, path_parts, query, start_stream, stream_line, root.
 
 Correction automatique (autograde.py) : à la soumission, les réponses rédigées sont corrigées par la CLI claude
-locale dans un thread, sous WRITE_LOCK au moment d'écrire (QUIZ_AUTOGRADE=0 pour la couper).
+locale dans un thread, question par question, sous WRITE_LOCK au moment d'écrire (QUIZ_AUTOGRADE=0 pour la couper).
+L'élève peut remplacer la note d'une question par ses propres points : PATCH /api/attempts/<id>/points.
 
 Préférences de l'interface (prefs.py) : GET / PUT /api/prefs, fichier <root>/.course-quiz/prefs.json.
 """
@@ -394,6 +395,22 @@ class Handler(BaseHTTPRequestHandler):
         parts = self.path_parts()
         if len(parts) >= 2 and parts[0] == "api" and parts[1] == "chats":
             return self.chats("PATCH", parts[2:])
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "attempts" and parts[3] == "points":
+            data = self.read_json()
+            if data is None:
+                return
+            found = ql.find_attempt(self.root, parts[2])
+            if not found:
+                return self.error(HTTPStatus.NOT_FOUND, "tentative introuvable")
+            entry, path = found
+            with WRITE_LOCK:
+                attempt = ql.load_json(path)
+                try:
+                    ql.apply_manual(entry["quiz"], attempt, data.get("grades"))
+                except ValueError as exc:
+                    return self.error(HTTPStatus.BAD_REQUEST, str(exc))
+                ql.write_json_atomic(path, attempt)
+            return self.send(HTTPStatus.OK, {"attempt": attempt})
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "attempts" and parts[3] == "self":
             data = self.read_json()
             if data is None:

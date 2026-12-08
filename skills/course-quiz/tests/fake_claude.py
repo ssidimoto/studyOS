@@ -15,16 +15,20 @@ $FAKE_CLAUDE_MODE :
   no_result    des deltas, puis sortie 0 sans result
   max_turns    result subtype error_max_turns (clé "errors", pas de "result"), code de sortie 1
 
-Appel de correction (autograde : --json-schema présent, --output-format=json) : un seul objet `result` sur
-stdout, comme la CLI 2.1.x — sortie structurée dans `structured_output`, et la même en texte dans `result`.
-Réponse construite depuis le schéma reçu : premier critère de l'enum de chaque question, premier concept.
+Appel de correction (autograde : --no-session-persistence présent) : flux stream-json de blocs texte
+« @@@ <qid> / CRITERES: … / feedback / @@@ FIN <qid> », découpés en deltas qui coupent les lignes, puis un
+`result`. Questions et critères lus dans le prompt (« ### <qid> — » puis « - <rid> (… pt) : »), premier critère
+retenu. Le feedback contient du LaTeX (`\\frac`, `\\nabla`) : il doit arriver intact dans la tentative.
 $FAKE_CLAUDE_GRADE :
-  ok           sortie valide (défaut)
-  text         pas de structured_output : l'objet JSON est noyé dans le texte de `result` (repli du parseur)
-  invalid      summary « » : valide pour le schéma, refusé par apply_review (→ second essai, puis échec)
-  invalid_once invalid au premier appel, ok quand le prompt contient « Essai précédent refusé »
-  garbage      `result` sans aucun JSON
-  slow         attend $FAKE_CLAUDE_SLEEP s (touche $FAKE_CLAUDE_MARK d'abord), puis ok
+  ok           tous les blocs dans l'ordre (défaut)
+  reverse      blocs dans l'ordre inverse
+  partial      dernier bloc omis au premier appel ; tous quand le prompt contient « Essai précédent incomplet »
+  partial_always  dernier bloc toujours omis (→ échec, les autres restent notés)
+  bad_crit     critère inconnu « zz » pour la première question au premier appel
+  garbage      du texte sans aucun bloc
+  nodelta      aucun delta : tout le texte seulement dans `result`
+  slow         premier bloc, touche $FAKE_CLAUDE_MARK, attend $FAKE_CLAUDE_SLEEP s (30), puis la suite
+  paced        chaque bloc écrit lentement, $FAKE_CLAUDE_SLEEP s par bloc (démonstration de la page)
   fail         message sur stderr et code de sortie 1
 """
 import json
@@ -101,53 +105,78 @@ def delta(session, payload):
 
 
 GRADE_COST = 0.0456
-FEEDBACK = "Tu cites la bonne idée, mais il manque le lien avec le gradient : relis « Loss functions » (p5)."
+FEEDBACK = (r"Tu cites la bonne idée, mais il manque le lien avec le gradient : "
+            r"$\frac{\partial L}{\partial \theta} = \nabla_\theta L$ et $\beta \to \tau$." "\n"
+            r"Relis « Loss functions » (p5).")
 
 
-def grading_output(schema, mode):
-    """Sortie structurée plausible, déduite du schéma passé par --json-schema."""
-    props = schema["properties"]
-    questions = {}
-    for qid, spec in props["questions"]["properties"].items():
-        enum = spec["properties"]["criteria"]["items"]["enum"]
-        questions[qid] = {"criteria": enum[:1], "feedback": f"{qid} : {FEEDBACK}"}
-    out = {"questions": questions, "summary": "Bonne base sur les définitions ; les justifications restent trop courtes.",
-           "strengths": ["Verdicts justes"], "next_steps": ["Refaire B3 sans regarder la correction"]}
-    if "weak_concepts" in props:
-        concept = props["weak_concepts"]["items"]["properties"]["concept"]["enum"][0]
-        out["weak_concepts"] = [{"concept": concept, "why": "Lien perte → gradient absent.",
-                                 "reread": {"heading": "Loss functions", "pages": "p5"}}]
-    if mode == "invalid":
-        out["summary"] = " "
+def prompt_questions(prompt):
+    """[(qid, [rid…])] dans l'ordre du prompt."""
+    out, cur = [], None
+    lines = prompt.splitlines()
+    if "## Questions à noter" in lines:                  # les titres de la note ne sont pas des questions
+        lines = lines[lines.index("## Questions à noter"):]
+    for line in lines:
+        if line.startswith("## Consignes"):
+            break
+        if line.startswith("### "):
+            qid = line[4:].split(" ", 1)[0]
+            cur = (qid, [])
+            out.append(cur)
+        elif cur is not None and line.startswith("- ") and " pt) : " in line and "(" in line:
+            cur[1].append(line[2:].split(" ", 1)[0])
     return out
 
 
-def grade(o, prompt):
-    """Appel de correction : un objet result unique (--output-format=json)."""
+def block(qid, rids, crit=None):
+    crit = rids[:1] if crit is None else crit
+    return f"@@@ {qid}\nCRITERES: {', '.join(crit) or 'aucun'}\n{qid} : {FEEDBACK}\n@@@ FIN {qid}\n"
+
+
+def stream(text, pieces=3):
+    """Deltas de taille irrégulière (coupent les lignes et les marqueurs)."""
+    step = max(1, len(text) // pieces + 1)
+    for i in range(0, len(text), step):
+        emit(delta("", {"type": "text_delta", "text": text[i:i + step]}))
+
+
+def grade(prompt):
     mode = os.environ.get("FAKE_CLAUDE_GRADE", "ok")
-    if mode == "invalid_once":
-        mode = "ok" if "Essai précédent refusé" in prompt else "invalid"
+    retry = "Essai précédent incomplet" in prompt
     if mode == "fail":
         sys.stderr.write("Error: fake claude a échoué\n")
         return 1
+    qs = prompt_questions(prompt)
+    if mode == "reverse":
+        qs = qs[::-1]
+    if mode == "partial_always" or (mode == "partial" and not retry):
+        qs = qs[:-1]
+    blocks = [block(qid, rids, ["zz"] if (mode == "bad_crit" and not retry and i == 0) else None)
+              for i, (qid, rids) in enumerate(qs)]
+    text = "Désolé, je ne vois rien à corriger." if mode == "garbage" else "".join(blocks)
+    emit({"type": "system", "subtype": "init", "session_id": "", "model": "sonnet", "tools": []})
+    emit(delta("", {"type": "thinking_delta", "thinking": "je lis…"}))
     if mode == "slow":
+        stream(blocks[0] if blocks else "")
         mark = os.environ.get("FAKE_CLAUDE_MARK")
         if mark:
             Path(mark).touch()
         time.sleep(float(os.environ.get("FAKE_CLAUDE_SLEEP", "30")))
-        mode = "ok"
-    data = grading_output(json.loads(o["json-schema"]), mode)
-    res = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": DURATION, "num_turns": 2,
-           "session_id": "00000000-0000-0000-0000-000000000000", "total_cost_usd": GRADE_COST,
-           "stop_reason": "tool_use", "permission_denials": [], "terminal_reason": "completed",
-           "result": json.dumps(data, ensure_ascii=False), "structured_output": data}
-    if mode == "text":
-        res.pop("structured_output")
-        res["result"] = "Voici la correction :\n" + json.dumps(data, ensure_ascii=False) + "\nBon courage !"
-    elif mode == "garbage":
-        res.pop("structured_output")
-        res["result"] = "Désolé, je ne peux pas {répondre} à ça."
-    emit(res)
+        for b in blocks[1:]:
+            stream(b)
+    elif mode == "paced":
+        pause = float(os.environ.get("FAKE_CLAUDE_SLEEP", "3"))
+        time.sleep(pause / 2)
+        for b in blocks:
+            for i in range(0, len(b), 12):
+                emit(delta("", {"type": "text_delta", "text": b[i:i + 12]}))
+                time.sleep(pause * 12 / max(len(b), 1))
+    elif mode != "nodelta":
+        for b in ([text] if mode == "garbage" else blocks):
+            stream(b)
+    emit(assistant("", "sonnet", "msg_g", [{"type": "text", "text": text}]))
+    emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": DURATION, "num_turns": 1,
+          "session_id": "", "total_cost_usd": GRADE_COST, "result": text})
     return 0
 
 
@@ -159,8 +188,8 @@ def main():
     prompt = sys.stdin.read() if not sys.stdin.isatty() else ""
     log(argv, prompt)
     o = opts(argv)
-    if "json-schema" in o:
-        return grade(o, prompt)
+    if "--no-session-persistence" in argv:
+        return grade(prompt)
     mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
     model = o.get("model", "sonnet")
     session = o.get("session-id") or o.get("resume") or ""
