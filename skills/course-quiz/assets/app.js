@@ -702,7 +702,7 @@ async function copy(text) {
    stats.py : la plus récente, non vide, qui couvre la partie). Sinon, ou avec ?nouveau : le formulaire.
    ?retour=/c/<slug>/thematiques/<thème> : le bouton retour ramène au panneau de cette thématique. */
 
-function quizHead(quiz, k, keep, retour) {
+function quizHead(quiz, k, keep, retour, grading = null) {
   const [c, sq] = NAV?.byQuiz.get(quiz.id) || [];
   const th = retour ? themeOfRetour(retour) : null;
   const backNode = th ? back(retour, `Thématique : ${th.theme.label}`)
@@ -712,7 +712,7 @@ function quizHead(quiz, k, keep, retour) {
     const done = partDone(sq, kk);
     return el("a", { class: kk === k ? "on" : "", href: partUrl(quiz.id, kk, keep), "aria-current": kk === k ? "page" : null },
       partName(kk),
-      done ? el("small", {}, `✓ ${typeof p.last_percent === "number" ? pctText(p.last_percent) : "à corriger"}`)
+      done ? el("small", {}, kk === grading ? "en correction…" : `✓ ${typeof p.last_percent === "number" ? pctText(p.last_percent) : "à corriger"}`)
         : hasDraft(quiz.id, kk) ? el("small", {}, "brouillon") : null);
   };
   return [backNode,
@@ -731,7 +731,7 @@ async function viewQuiz(app, id, k, { fresh = false, retour = null } = {}) {
     const other = k === "core" ? "deep" : "core";
     renderAttempt(app, data, {
       parts: [k],
-      head: () => quizHead(data.quiz, k, keep, retour),
+      head: (job) => quizHead(data.quiz, k, keep, retour, gradingActive(job) ? k : null),
       again: partUrl(id, k, { nouveau: true, retour }),
       foot: () => el("div", { class: "next" }, k === "core"
         ? el("a", { class: "btn", href: partUrl(id, other, keep) }, partDone(NAV.byQuiz.get(id)?.[1], other) ? "Voir Approfondir →" : "Partie suivante : Approfondir →")
@@ -961,7 +961,7 @@ function renderAttempt(app, data, view) {
     onClose: () => { if (stale.delete(q.id)) refreshCard(q.id); },
   });
 
-  const nodes = [...view.head(), scoreBox, view.note || null, status,
+  const nodes = [...view.head(st.job), scoreBox, view.note || null, status,
     data.quiz_changed ? el("p", { class: "notice warn" }, `Le quiz a été modifié depuis cette tentative${
       data.attempt.quiz_revision === quiz.revision ? "" : ` (rév. ${data.attempt.quiz_revision} → ${quiz.revision})`}. Les notes affichées suivent la version actuelle.`) : null,
     data.note_status === "changed" ? el("p", { class: "notice warn" }, "La note du cours a été modifiée depuis la création du quiz.") : null];
@@ -1087,7 +1087,9 @@ function renderAttempt(app, data, view) {
       const res = await api("POST", `${url}/review`, {});
       st.job = res.autograde;
       st.sawActive = true;
+      paintScore();
       paintGrading();
+      refreshPills();
     } catch (err) {
       btn.disabled = false;
       toast(`Impossible de lancer la correction : ${err.message}`, true);
@@ -1121,7 +1123,7 @@ function renderAttempt(app, data, view) {
 
   function refreshPills() {
     const pills = page.querySelector("nav.pills");
-    const fresh = view.head().find((n) => n instanceof Element && n.matches("nav.pills"));
+    const fresh = view.head(st.job).find((n) => n instanceof Element && n.matches("nav.pills"));
     if (pills && fresh) pills.replaceWith(fresh);
   }
 
@@ -1173,8 +1175,9 @@ function pointsBox(q, res, g, opts) {
   const pend = res.pending > 0;
   const wrap = el("span", { class: "pts" });
   const show = () => {
-    const before = typeof res.computed_score === "number" ? res.computed_score : null;
-    const markTitle = manual ? `Points modifiés par toi${before !== null && !(res.computed_pending > 0) ? ` · note de Claude : ${fmt(before)} / ${fmt(res.max)}` : ""}`
+    // note de Claude seulement s'il a noté la question (sinon computed_score n'est que la portion automatique)
+    const before = Array.isArray(g.claude?.criteria) && typeof res.computed_score === "number" ? res.computed_score : null;
+    const markTitle = manual ? `Points modifiés par toi${before !== null ? ` · note de Claude : ${fmt(before)} / ${fmt(res.max)}` : ""}`
       : pend ? `${ptsLabel(res.pending)} en attente de correction` : null;
     wrap.replaceChildren(
       el("span", { class: `mark ${tk}`, title: markTitle },
