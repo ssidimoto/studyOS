@@ -349,11 +349,17 @@ function renderSide(cur = CUR) {
   const side = $("#side");
   if (!side || !NAV) return;
   // repli/dépli explicite par cours ({slug: bool}) ; sans choix : seul le cours affiché est ouvert.
-  // Un repli du cours affiché est oublié à l'arrivée sur une de ses pages (setCur).
+  // Flèche ▸ : ouvre ou ferme ce cours seulement. Clic sur le nom d'un cours : tous les autres se replient,
+  // celui-ci s'ouvre. Un repli du cours affiché est oublié à l'arrivée sur une de ses pages (setCur).
   const saved = store.get(OPEN_KEY);
   const choice = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
   const isOpen = (slug) => (typeof choice[slug] === "boolean" ? choice[slug] : slug === cur.slug);
   const toggle = (slug) => { store.set(OPEN_KEY, { ...choice, [slug]: !isOpen(slug) }); renderSide(cur); };
+  const only = (slug, e) => {              // clic simple sur le nom (pas ctrl/⌘/maj-clic vers un autre onglet)
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    store.set(OPEN_KEY, { [slug]: true });
+    renderSide(cur);
+  };
   const nodes = [
     el("a", { class: "brand", href: "/" }, "course", el("em", {}, "·"), "quiz"),
     el("a", { class: `nav-home${cur.home ? " on" : ""}`, href: "/", "aria-current": cur.home ? "page" : null }, "⌂ Home"),
@@ -368,7 +374,7 @@ function renderSide(cur = CUR) {
       el("div", { class: "crs-row" },
         el("button", { class: "tw", type: "button", "aria-expanded": String(open),
           "aria-label": `${open ? "Collapse" : "Expand"} ${c.name}`, onclick: () => toggle(c.slug) }, "▸"),
-        el("a", { class: "nm", href: courseUrl(c.slug), title: c.name }, c.name),
+        el("a", { class: "nm", href: courseUrl(c.slug), title: c.name, onclick: (e) => only(c.slug, e) }, c.name),
         typeof p === "number" ? el("span", { class: "pc", title: "course mastery" }, `${Math.round(p)}%`) : null,
         el("button", { class: "arch", type: "button", title: "Archive this course", "aria-label": `Archive ${c.name}`,
           onclick: () => setArchived(c.slug, true) }, "⤓")),
