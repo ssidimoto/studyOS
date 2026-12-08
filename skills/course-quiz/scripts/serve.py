@@ -7,9 +7,15 @@ Usage: serve.py [--root ~/Documents/EPFL] [--port 8765] [--open]
 
 Les modules stats, chat_store et claude_local reçoivent le Handler et utilisent son API publique :
 send, error, read_json, host_ok, origin_ok, path_parts, query, start_stream, stream_line, root.
+
+Correction automatique (autograde.py) : à la soumission, les réponses rédigées sont corrigées par la CLI claude
+locale dans un thread, sous WRITE_LOCK au moment d'écrire (QUIZ_AUTOGRADE=0 pour la couper).
+
+Préférences de l'interface (prefs.py) : GET / PUT /api/prefs, fichier <root>/.course-quiz/prefs.json.
 """
 import argparse
 import copy
+import getpass
 import http.client
 import json
 import os
@@ -28,12 +34,18 @@ import quizlib as ql  # noqa: E402
 import stats  # noqa: E402
 import chat_store  # noqa: E402
 import claude_local  # noqa: E402
+import autograde  # noqa: E402
+import prefs  # noqa: E402
+
+try:
+    import pwd
+except ImportError:  # pragma: no cover — hors Unix
+    pwd = None
 
 APP = "course-quiz"
 ASSETS = ql.SKILL_DIR / "assets"
 STATIC = {"app.js": "text/javascript; charset=utf-8", "style.css": "text/css; charset=utf-8",
-          "dashboard.js": "text/javascript; charset=utf-8", "chat.js": "text/javascript; charset=utf-8",
-          "dashboard.css": "text/css; charset=utf-8", "chat.css": "text/css; charset=utf-8"}
+          "chat.js": "text/javascript; charset=utf-8", "chat.css": "text/css; charset=utf-8"}
 KATEX_CANDIDATES = [os.environ.get("QUIZ_KATEX_DIR"), str(ASSETS / "vendor" / "katex"),
                     "/usr/share/code/resources/app/node_modules/katex/dist"]
 KATEX_CDN = "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/"
@@ -41,21 +53,51 @@ MIME = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-
         ".woff": "font/woff", ".ttf": "font/ttf"}
 MAX_BODY = 1_000_000
 WRITE_LOCK = threading.Lock()
-API_VERSION = 2
-FEATURES = ["parts", "themes", "stats", "chat"]
+API_VERSION = 3
+FEATURES = ["parts", "themes", "stats", "chat", "autograde", "prefs"]
 SEGMENT = re.compile(r"[A-Za-z0-9_.:-]{1,120}")
 PART_WORDS = set(ql.PART_ALIASES) | ql.ALL_PART_WORDS
 
 
 def is_shell(parts):
-    """Chemins servis par la coquille SPA (app.html)."""
+    """Chemins servis par la coquille SPA (app.html) ; la query string (?nouveau, ?retour=…) est ignorée."""
     if not parts:
         return True
     if parts[0] in ("q", "a") and len(parts) == 2:
         return True
     if parts[0] == "q" and len(parts) == 3 and parts[2] in PART_WORDS:
         return True
-    return parts[0] == "dashboard" and len(parts) <= 4 and all(SEGMENT.fullmatch(p) for p in parts[1:])
+    if parts[0] == "c" and 2 <= len(parts) <= 4 and all(SEGMENT.fullmatch(p) for p in parts[1:]):
+        return len(parts) == 2 or parts[2] == "thematiques"
+    return False
+
+
+def dashboard_redirect(parts):
+    """Ancien tableau de bord (/dashboard[/<cours>[/…]]) → Location de la page qui le remplace, None si chemin invalide."""
+    if parts[0] != "dashboard" or len(parts) > 4 or not all(SEGMENT.fullmatch(p) for p in parts[1:]):
+        return None
+    return f"/c/{parts[1]}" if len(parts) > 1 else "/"
+
+
+def display_name():
+    """Prénom d'affichage local : $QUIZ_USER_NAME, sinon 1er mot du champ GECOS, sinon login capitalisé ; None si rien."""
+    env = os.environ.get("QUIZ_USER_NAME")
+    if env is not None:
+        return env.strip() or None
+    gecos = ""
+    if pwd is not None:
+        try:
+            gecos = pwd.getpwuid(os.getuid()).pw_gecos or ""
+        except (KeyError, OSError):
+            gecos = ""
+    first = gecos.split(",")[0].split()
+    if first:
+        return first[0]
+    try:
+        login = getpass.getuser()
+    except (KeyError, OSError):
+        return None
+    return login[:1].upper() + login[1:] if login else None
 
 
 def katex_dir():
@@ -195,6 +237,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if is_shell(parts):
                 return self.send(HTTPStatus.OK, (ASSETS / "app.html").read_bytes(), "text/html; charset=utf-8")
+            location = dashboard_redirect(parts)
+            if location:
+                return self.send(HTTPStatus.FOUND, b"", "text/plain; charset=utf-8", {"Location": location})
             if parts[0] == "assets" and len(parts) == 2 and parts[1] in STATIC:
                 if not (ASSETS / parts[1]).is_file():
                     return self.error(HTTPStatus.NOT_FOUND, "introuvable")
@@ -221,7 +266,9 @@ class Handler(BaseHTTPRequestHandler):
     def api_get(self, parts):
         if parts == ["ping"]:
             return self.send(HTTPStatus.OK, {"app": APP, "schema": ql.SCHEMA_VERSION, "root": str(self.root),
-                                             "api": API_VERSION, "features": FEATURES})
+                                             "api": API_VERSION, "features": FEATURES, "user": display_name()})
+        if parts == ["prefs"]:
+            return self.send(HTTPStatus.OK, prefs.load(self.root))
         if parts == ["index"]:
             return self.send(HTTPStatus.OK, ql.index(self.root))
         if parts == ["stats"]:
@@ -256,6 +303,7 @@ class Handler(BaseHTTPRequestHandler):
                 "attempt": computed, "quiz": view,
                 "quiz_changed": ql.quiz_changed(entry, attempt),
                 "note_status": ql.note_status(quiz),
+                "autograde": autograde.GRADER.get(parts[1]),
             })
         return self.error(HTTPStatus.NOT_FOUND, "introuvable")
 
@@ -300,9 +348,43 @@ class Handler(BaseHTTPRequestHandler):
             attempt = ql.new_attempt(quiz, entry["path"], data.get("answers"), started, parts=keys, hints=data.get("hints"))
             with WRITE_LOCK:
                 path, attempt_id = ql.create_attempt_file(entry["dir"], quiz["id"], attempt)
-            return self.send(HTTPStatus.CREATED, {"attempt_id": attempt_id, "status": attempt["status"],
-                                                  "totals": attempt["totals"], "parts": attempt["parts"]})
+            body = {"attempt_id": attempt_id, "status": attempt["status"], "totals": attempt["totals"],
+                    "parts": attempt["parts"]}
+            if autograde.enabled() and autograde.needs_grading(quiz, attempt):
+                try:
+                    body["autograde"] = autograde.GRADER.start(self.root, attempt_id, WRITE_LOCK)
+                except Exception as exc:  # noqa: BLE001 — la tentative est enregistrée : la correction peut attendre
+                    self.log_message("correction automatique non lancée : %s", exc)
+            return self.send(HTTPStatus.CREATED, body)
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "attempts" and parts[3] == "review":
+            return self.start_review(parts[2])
         return self.error(HTTPStatus.NOT_FOUND, "introuvable")
+
+    def start_review(self, attempt_id):
+        """POST /api/attempts/<id>/review {} : (re)lance la correction des réponses rédigées par Claude → 202."""
+        if self.read_json() is None:
+            return None
+        found = ql.find_attempt(self.root, attempt_id)
+        if not found:
+            return self.error(HTTPStatus.NOT_FOUND, "tentative introuvable")
+        entry, path = found
+        try:
+            attempt = ql.load_json(path)
+        except (OSError, ValueError) as exc:
+            return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, f"tentative illisible : {exc}")
+        if autograde.GRADER.active(attempt_id):
+            return self.error(HTTPStatus.CONFLICT, "une correction par Claude est déjà en cours pour cette tentative")
+        if attempt.get("claude_review"):
+            # apply_review remplacerait toute la couche claude (y compris les override_auto d'une correction manuelle)
+            return self.error(HTTPStatus.CONFLICT, "tentative déjà corrigée par Claude ; pour une nouvelle correction, "
+                                                   f"demande « corrige mon quiz {attempt_id} » dans Claude Code")
+        if not autograde.needs_grading(entry["quiz"], attempt):
+            return self.error(HTTPStatus.UNPROCESSABLE_ENTITY, "aucune réponse rédigée à corriger dans cette tentative")
+        try:
+            job = autograde.GRADER.start(self.root, attempt_id, WRITE_LOCK)
+        except autograde.Busy as exc:
+            return self.error(HTTPStatus.CONFLICT, str(exc))
+        return self.send(HTTPStatus.ACCEPTED, {"autograde": job})
 
     def do_PATCH(self):
         if not self.host_ok():
@@ -331,9 +413,28 @@ class Handler(BaseHTTPRequestHandler):
         return self.error(HTTPStatus.NOT_FOUND, "introuvable")
 
     def do_PUT(self):
-        self.error(HTTPStatus.METHOD_NOT_ALLOWED, "méthode non supportée")
+        if not self.host_ok():
+            return self.error(HTTPStatus.FORBIDDEN, "Host non autorisé")
+        if not self.origin_ok():
+            return self.error(HTTPStatus.FORBIDDEN, "Origin non autorisée")
+        if self.path_parts() == ["api", "prefs"]:
+            data = self.read_json()
+            if data is None:
+                return None
+            try:
+                archived = prefs.parse_archived(data.get("archived"))
+            except ValueError as exc:
+                return self.error(HTTPStatus.BAD_REQUEST, str(exc))
+            try:
+                with WRITE_LOCK:
+                    archived = prefs.save_archived(self.root, archived)
+            except OSError as exc:
+                return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, f"préférences non enregistrées : {exc}")
+            return self.send(HTTPStatus.OK, {"archived": archived})
+        return self.error(HTTPStatus.METHOD_NOT_ALLOWED, "méthode non supportée")
 
-    do_DELETE = do_PUT
+    def do_DELETE(self):
+        self.error(HTTPStatus.METHOD_NOT_ALLOWED, "méthode non supportée")
 
 
 def make_server(root, port):
@@ -366,8 +467,8 @@ def main():
             print(f"course-quiz tourne déjà : {url}")
             api = ping.get("api")
             if not (isinstance(api, int) and not isinstance(api, bool) and api >= API_VERSION):
-                print("⚠ une ancienne version du serveur tourne (sans chat ni tableau de bord) : "
-                      "pkill -f course-quiz/scripts/serve.py puis relance")
+                print("⚠ une ancienne version du serveur tourne (interface d'avant : sans page de cours, "
+                      "thématiques ni archivage) : pkill -f course-quiz/scripts/serve.py puis relance")
             if args.open:
                 webbrowser.open(url)
             return 0

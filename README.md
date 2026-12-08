@@ -22,7 +22,7 @@ PDF du cours ──obsidian-lecture-notes──▶ Notes.md (vault Obsidian)
                                                                    │
                                          « corrige mon quiz » ◀────┘
                                                    ▼
-                                  feedback + tableau de bord de maîtrise
+                                  feedback + maîtrise par thématique
 ```
 
 ## Prérequis
@@ -213,8 +213,9 @@ Claude note les questions ouvertes et écrit son retour dans le fichier de la te
 
 ### 5. Suivre ta progression
 
-- **`/dashboard`** : maîtrise par thématique et sous-thématique, progression dans le temps, quiz complétés.
-- **💬** : ouvre un chat avec ton Claude Code local, en lecture seule, qui connaît tes quiz, tes tentatives et tes notes. Tu peux discuter d'une question corrigée ou d'une thématique depuis le tableau de bord. Les conversations se reprennent avec `claude --resume` depuis `<QUIZ_ROOT>/.course-quiz/`.
+- **Accueil (`/`)** : quiz en cours, pas encore commencés et complétés. La barre latérale liste tes cours par semestre avec leurs quiz ; un cours terminé s'archive (⤓) et se restaure depuis « Archivés ».
+- **Page du cours (`/c/<cours>`)** : ses quiz, et l'onglet **Thématiques** avec la maîtrise par thématique ; un clic sur une thématique liste ses questions, avec un lien vers chacune.
+- **💡 / 💬** : sur chaque question, ouvrent un chat avec ton Claude Code local, en lecture seule, qui connaît tes quiz, tes tentatives et tes notes : un indice pendant le quiz (sans la réponse), une discussion après la correction. Les conversations se reprennent avec `claude --resume` depuis `<QUIZ_ROOT>/.course-quiz/`.
 
 Le chat utilise ta CLI `claude` : il consomme ton quota Claude Code.
 

@@ -1573,7 +1573,7 @@ def quiz_changed(entry, attempt):
 
 
 def index(root=EPFL_ROOT):
-    """Résumé JSON cours → quiz → tentatives (alimente l'index et le futur dashboard)."""
+    """Résumé JSON cours → quiz → tentatives (alimente l'index et la barre latérale de l'interface)."""
     courses = {}
     for entry in scan(root):
         quiz, qdir = entry["quiz"], entry["dir"]

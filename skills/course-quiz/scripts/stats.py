@@ -1,4 +1,4 @@
-"""Statistiques agrégées du skill course-quiz : tableau de bord (GET /api/stats) et profil pour le chat.
+"""Statistiques agrégées du skill course-quiz : pages de cours et thématiques de l'interface (GET /api/stats) et profil pour le chat.
 
 Python standard uniquement ; lecture seule (aucune écriture sur disque).
 
@@ -13,6 +13,11 @@ Forme de build(root) :
    semesters: [{key, label, kpis, courses: [Course]}]}
   M  = {score, max, pending, graded_max, percent, level} ; MP = M + {by_part: {core: M, deep: M}}
   Course = {key, slug, id, name, semester, kpis, mastery: MP, trend, weakest, keywords, themes, quizzes}
+  Theme  = {id, label, keywords, mastery: MP, quizzes, concepts, questions: [QT]}
+  QT     = {quiz_id, question_id, part, type, prompt, max_points, score, pending, correct, attempt_id} : TOUTES les
+           questions du cours rattachées au thème, répondues ou non, dans l'ordre du cours (ordre de Course.quizzes,
+           puis ordre des questions du quiz) ; prompt = Markdown complet ; score/pending/correct/attempt_id viennent
+           de la tentative retenue de la partie (null si la question n'y figure pas).
 
 Règles :
 - chaque tentative est recalculée par quizlib.compute contre le quiz ACTUEL (sur une copie) ;
@@ -240,7 +245,7 @@ def _load_attempt(quiz, qd, path, root, errors):
         return None
     try:
         att = ql.compute(quiz, copy.deepcopy(raw))
-    except Exception as exc:  # tentative ou quiz malformé : ignorer, ne jamais casser le tableau de bord
+    except Exception as exc:  # tentative ou quiz malformé : ignorer, ne jamais casser les statistiques
         errors.append({"path": rel, "error": f"tentative illisible ({type(exc).__name__}: {exc})"})
         return None
     answers = att.get("answers") if isinstance(att.get("answers"), dict) else {}
@@ -437,6 +442,22 @@ def _course(key, qds):
                 concept_mp.setdefault(c, PartMastery()).add(part, r["res"])
                 concept_rows.setdefault(c, []).append(r)
 
+    # questions de chaque thème, répondues ou non (ordre du cours), résultat de la tentative retenue s'il existe
+    theme_qs = {tid: [] for tid in themes}
+    for d in qds:
+        answered = {r["row"]["question_id"]: r["row"] for r in d["rows"]}
+        for q in d["questions"]:
+            row = answered.get(q["id"])
+            pts = q.get("points")
+            max_points = round(float(pts), 2) if _num(pts) else (row["max"] if row else None)
+            theme_qs[d["info"][q["id"]]["theme"]].append({
+                "quiz_id": d["id"], "question_id": q["id"], "part": q["part"],
+                "type": q.get("type") if isinstance(q.get("type"), str) else None,
+                "prompt": q.get("prompt") if isinstance(q.get("prompt"), str) else "",
+                "max_points": max_points,
+                "score": row["score"] if row else None, "pending": row["pending"] if row else None,
+                "correct": row["correct"] if row else None, "attempt_id": row["attempt_id"] if row else None})
+
     out_themes, weak = [], []
     for tid in order:
         th = themes[tid]
@@ -458,7 +479,7 @@ def _course(key, qds):
             weak.append({"concept_id": c, "label": labels.get(c, c), "theme_id": tid,
                          "mastery": {f: v for f, v in m.items() if f != "by_part"}, "reread": reread})
         out_themes.append({"id": tid, "label": th["label"], "keywords": th["keywords"], "mastery": th["mp"].out(),
-                           "quizzes": th["quizzes"], "concepts": concepts})
+                           "quizzes": th["quizzes"], "concepts": concepts, "questions": theme_qs[tid]})
     weak.sort(key=lambda w: (w["mastery"]["percent"], w["label"].casefold(), w["concept_id"]))
 
     # mots-clés : union quiz + thèmes, dédoublonnés sans casse (quiz le plus récent d'abord)
@@ -504,7 +525,7 @@ def _course(key, qds):
 # --------------------------------------------------------------------------- API
 
 def build(root) -> dict:
-    """Agrégats du tableau de bord pour tous les quiz sous root (forme : docstring du module)."""
+    """Agrégats (pages de cours, thématiques) pour tous les quiz sous root (forme : docstring du module)."""
     root = Path(root)
     errors, by_course = [], {}
     for entry in ql.scan(root):
@@ -522,7 +543,7 @@ def build(root) -> dict:
     for key, qds in by_course.items():
         try:
             course, k = _course(key, qds)
-        except Exception as exc:  # garde-fou : un cours incohérent ne casse pas le tableau de bord
+        except Exception as exc:  # garde-fou : un cours incohérent ne casse pas les statistiques
             errors.append({"path": key, "error": f"cours illisible ({type(exc).__name__}: {exc})"})
             continue
         sem = semesters.setdefault(course["semester"] or AUTRES, {"courses": [], "kpis": Kpis()})

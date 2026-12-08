@@ -1,4 +1,4 @@
-"""Tests de scripts/stats.py (tableau de bord GET /api/stats et profil du chat) :
+"""Tests de scripts/stats.py (GET /api/stats : pages de cours, thématiques ; profil du chat) :
 python3 -m unittest discover -s tests -p 'test_stats.py'
 
 Toutes les valeurs attendues sont calculées à la main à partir de tests/fixture-quiz.json
@@ -33,6 +33,7 @@ OLD, NEW, EMPTY, REV, LEG = (f"{W01}@20260901-100000", f"{W01}@20260910-100000",
 KPI_KEYS = {"quizzes", "parts_total", "parts_done", "attempts", "attempts_answered", "study_time_s", "avg_percent",
             "pending_points", "pending_attempts", "reviewed", "hints", "mastery", "last_activity"}
 M_KEYS = {"score", "max", "pending", "graded_max", "percent", "level"}
+QT_KEYS = {"quiz_id", "question_id", "part", "type", "prompt", "max_points", "score", "pending", "correct", "attempt_id"}
 
 
 def M(score, mx, pending, percent, lvl):
@@ -235,6 +236,45 @@ class TestStatsBuild(unittest.TestCase):
         self.assertEqual(self.concept(t, "step-size")["mastery"],
                          MP(M(6, 9, 0, 66.7, "en_cours"), M(3, 4, 0, 75.0, "en_cours"), M(3, 5, 0, 60.0, "en_cours")))
 
+    def test_theme_questions_answered_or_not(self):
+        """theme.questions : toutes les questions du thème, ordre du cours, résultat de la tentative retenue ou null."""
+        def rows(course, tid):
+            return [(q["quiz_id"], q["question_id"], q["part"], q["type"], q["max_points"], q["score"], q["pending"],
+                     q["correct"], q["attempt_id"]) for q in self.theme(course, tid)["questions"]]
+        # W01 : Concept retenue = NEW, Approfondir retenue = OLD (EMPTY vide) ; W02 : Concept = REV, Approfondir jamais faite
+        self.assertEqual(rows(self.test, "gradient-descent"), [
+            (W01, "A1", "core", "single", 1, 0, 0, False, NEW),
+            (W01, "A2", "core", "multi", 2, 1, 0, False, NEW),
+            (W01, "B1", "deep", "tf", 3, 1, 0, False, OLD),
+            (W01, "B2", "deep", "numeric", 2, 2, 0, True, OLD),
+            (W02, "A1", "core", "single", 1, 1, 0, True, REV),
+            (W02, "A2", "core", "multi", 2, 2, 0, True, REV),
+            (W02, "B1", "deep", "tf", 3, None, None, None, None),
+            (W02, "B2", "deep", "numeric", 2, None, None, None, None)])
+        self.assertEqual(rows(self.test, "loss-functions"), [
+            (W01, "A3", "core", "tf", 1, 1, 0, True, NEW),
+            (W01, "A4", "core", "open", 2, 2, 0, True, NEW),
+            (W01, "B3", "deep", "open", 4, 0, 4, None, OLD),  # en attente de correction
+            (W02, "A3", "core", "tf", 1, 0, 0, False, REV),
+            (W02, "A4", "core", "open", 2, 1, 0, False, REV),
+            (W02, "B3", "deep", "open", 4, None, None, None, None)])
+        gd = self.theme(self.test, "gradient-descent")
+        self.assertEqual(set(gd["questions"][0]), QT_KEYS)
+        self.assertEqual(gd["questions"][0]["prompt"], base.q_by_id(base.fixture(), "A1")["prompt"])  # Markdown complet
+        # chaque question du cours apparaît exactement une fois, tous thèmes confondus
+        everything = [(q["quiz_id"], q["question_id"]) for th in self.test["themes"] for q in th["questions"]]
+        self.assertEqual(len(everything), len(set(everything)))
+        self.assertEqual(len(everything), sum(q["questions"] for q in self.test["quizzes"]))
+        # quiz sans thèmes : tout sous _autres ; LEG couvre les deux parties mais seule Concept est non vide
+        self.assertEqual(rows(self.legacy, "_autres"), [
+            (L01, "A1", "core", "single", 1, 1, 0, True, LEG),
+            (L01, "A2", "core", "multi", 2, 0, 0, False, LEG),
+            (L01, "A3", "core", "tf", 1, 0, 0, False, LEG),
+            (L01, "A4", "core", "open", 2, 0, 0, False, LEG),
+            (L01, "B1", "deep", "tf", 3, None, None, None, None),
+            (L01, "B2", "deep", "numeric", 2, None, None, None, None),
+            (L01, "B3", "deep", "open", 4, None, None, None, None)])
+
     def test_autres_theme_for_quiz_without_themes(self):
         lg = self.legacy
         self.assertEqual(len(lg["themes"]), 1)
@@ -363,7 +403,9 @@ class TestStatsBuild(unittest.TestCase):
         self.assertEqual(set(data["kpis"]["mastery"]), M_KEYS)
         course = data["semesters"][1]["courses"][0]
         self.assertEqual(set(course["mastery"]), M_KEYS | {"by_part"})
-        self.assertEqual(set(course["themes"][0]), {"id", "label", "keywords", "mastery", "quizzes", "concepts"})
+        self.assertEqual(set(course["themes"][0]), {"id", "label", "keywords", "mastery", "quizzes", "concepts",
+                                                    "questions"})
+        self.assertEqual(set(course["themes"][0]["questions"][0]), QT_KEYS)
         self.assertEqual(set(course["themes"][0]["concepts"][0]), {"id", "label", "mastery", "questions"})
         self.assertEqual(set(course["quizzes"][0]), {"id", "title", "label", "created_at", "keywords", "themes",
                                                      "questions", "max_points", "attempts", "parts", "mastery"})

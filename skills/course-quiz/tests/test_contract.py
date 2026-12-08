@@ -1,4 +1,4 @@
-"""Tests du contrat W0 (parties Concept/Approfondir, thématiques, mots-clés, API v2) :
+"""Tests du contrat W0 (parties Concept/Approfondir, thématiques, mots-clés, API v3 : pages de cours, préférences) :
 python3 -m unittest discover <skill>/tests"""
 import contextlib
 import copy
@@ -440,19 +440,35 @@ class TestServerV2(unittest.TestCase):
             return r.status, content
 
     def test_shell_routes(self):
-        for path in ("/q/ma1-test-w01/concept", "/q/ma1-test-w01/approfondir", "/q/ma1-test-w01/complet",
-                     "/q/ma1-test-w01/core", "/dashboard", "/dashboard/x/y", "/dashboard/ma1-test/gradient-descent/x.y:z"):
+        for path in ("/", "/q/ma1-test-w01", "/q/ma1-test-w01/concept", "/q/ma1-test-w01/approfondir",
+                     "/q/ma1-test-w01/complet", "/q/ma1-test-w01/core", "/a/ma1-test-w01@20000101-000000",
+                     "/q/ma1-test-w01/concept?nouveau",
+                     "/q/ma1-test-w01/deep?retour=%2Fc%2Fma1-test%2Fthematiques%2Fgradient-descent",
+                     "/c/ma1-test", "/c/ma1-test/thematiques", "/c/ma1-test/thematiques/gradient-descent",
+                     "/c/ma1-test/thematiques/x.y:z?retour=1"):
             st, body = self.req("GET", path)
             self.assertEqual(st, 200, path)
             self.assertIn(b"app.js", body)
-        for path in ("/q/ma1-test-w01/nimportequoi", "/dashboard/a/b/c/d", "/dashboard/a%20b", "/a/x/concept"):
+        for path in ("/q/ma1-test-w01/nimportequoi", "/a/x/concept", "/c", "/c/ma1-test/quiz",
+                     "/c/ma1-test/thematiques/a/b", "/c/a%20b", "/c/ma1-test/thematiques/a%20b",
+                     "/dashboard/a/b/c/d", "/dashboard/a%20b"):
             self.assertEqual(self.req("GET", path)[0], 404, path)
+
+    def test_dashboard_redirects(self):
+        """L'ancien tableau de bord n'existe plus : /dashboard → /, /dashboard/<cours>[/…] → /c/<cours>."""
+        for path, location in (("/dashboard", "/"), ("/dashboard/ma1-test", "/c/ma1-test"),
+                               ("/dashboard/ma1-test/gradient-descent", "/c/ma1-test"),
+                               ("/dashboard/ma1-test/quiz/x.y:z", "/c/ma1-test")):
+            r, _ = self.req("GET", path, raw=True)
+            self.assertEqual((r.status, r.getheader("Location")), (302, location), path)
+        for name in ("dashboard.js", "dashboard.css"):
+            self.assertEqual(self.req("GET", f"/assets/{name}")[0], 404, name)
 
     def test_static_missing_is_404(self):
         empty = self.tmp / "assets-vides"
         empty.mkdir(exist_ok=True)
         with mock.patch.object(serve, "ASSETS", empty):
-            for name in ("chat.js", "dashboard.js", "chat.css", "dashboard.css"):
+            for name in ("app.js", "style.css", "chat.js", "chat.css"):
                 self.assertEqual(self.req("GET", f"/assets/{name}")[0], 404, name)
         (empty / "chat.js").write_text("// ok", encoding="utf-8")
         with mock.patch.object(serve, "ASSETS", empty):
@@ -460,22 +476,47 @@ class TestServerV2(unittest.TestCase):
             self.assertEqual((r.status, r.getheader("Content-Type")), (200, "text/javascript; charset=utf-8"))
 
     def test_ping_stats(self):
-        st, ping = self.req("GET", "/api/ping")
-        self.assertEqual((st, ping["app"], ping["api"]), (200, "course-quiz", 2))
-        self.assertEqual(ping["features"], ["parts", "themes", "stats", "chat"])
+        with mock.patch.dict(os.environ, {"QUIZ_USER_NAME": "Ada"}):
+            st, ping = self.req("GET", "/api/ping")
+        self.assertEqual((st, ping["app"], ping["api"]), (200, "course-quiz", 3))
+        self.assertEqual(ping["features"], ["parts", "themes", "stats", "chat", "autograde", "prefs"])
+        self.assertEqual(ping["user"], "Ada")
+        with mock.patch.dict(os.environ, {"QUIZ_USER_NAME": "  "}):
+            self.assertIsNone(self.req("GET", "/api/ping")[1]["user"])
         st, data = self.req("GET", "/api/stats")
         self.assertEqual(st, 200)
         self.assertEqual(data["levels"], {"maitrise": 80, "en_cours": 50})
-        self.assertEqual(serve.running_instance(self.port)["api"], 2)
+        self.assertEqual(serve.running_instance(self.port)["api"], 3)
+
+    def test_display_name(self):
+        """Prénom d'affichage : $QUIZ_USER_NAME, sinon 1er mot du GECOS, sinon login capitalisé."""
+        env = {k: v for k, v in os.environ.items() if k != "QUIZ_USER_NAME"}
+        fake = type("pw", (), {})
+        with mock.patch.dict(os.environ, env, clear=True):
+            fake.pw_gecos = "Grace Hopper,Bureau 3,,"
+            with mock.patch.object(serve, "pwd", mock.Mock(getpwuid=lambda uid: fake)):
+                self.assertEqual(serve.display_name(), "Grace")
+            fake.pw_gecos = ""
+            with mock.patch.object(serve, "pwd", mock.Mock(getpwuid=lambda uid: fake)), \
+                    mock.patch.object(serve.getpass, "getuser", lambda: "ada"):
+                self.assertEqual(serve.display_name(), "Ada")
+            with mock.patch.object(serve, "pwd", None), \
+                    mock.patch.object(serve.getpass, "getuser", mock.Mock(side_effect=OSError("pas de login"))):
+                self.assertIsNone(serve.display_name())
 
     def test_old_server_warning(self):
         out = io.StringIO()
         with mock.patch.object(serve, "running_instance", lambda port: {"app": "course-quiz", "schema": 1}), \
                 mock.patch.object(sys, "argv", ["serve.py", "--port", "1"]), contextlib.redirect_stdout(out):
             self.assertEqual(serve.main(), 0)
-        self.assertIn("⚠ une ancienne version du serveur tourne (sans chat ni tableau de bord)", out.getvalue())
+        self.assertIn("⚠ une ancienne version du serveur tourne (interface d'avant", out.getvalue())
         out = io.StringIO()
         with mock.patch.object(serve, "running_instance", lambda port: {"app": "course-quiz", "api": 2}), \
+                mock.patch.object(sys, "argv", ["serve.py", "--port", "1"]), contextlib.redirect_stdout(out):
+            serve.main()
+        self.assertIn("ancienne version", out.getvalue())  # api 2 : avant les pages de cours et /api/prefs
+        out = io.StringIO()
+        with mock.patch.object(serve, "running_instance", lambda port: {"app": "course-quiz", "api": 3}), \
                 mock.patch.object(sys, "argv", ["serve.py", "--port", "1"]), contextlib.redirect_stdout(out):
             serve.main()
         self.assertNotIn("ancienne version", out.getvalue())

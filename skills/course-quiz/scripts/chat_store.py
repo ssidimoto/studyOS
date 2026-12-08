@@ -425,7 +425,7 @@ def resolve_context(root, context) -> dict:
             label = next((t.get("label") for e in course["entries"] for t in e["quiz"].get("themes") or []
                           if isinstance(t, dict) and t.get("id") == theme_id), None)
             if label is None and theme_id == AUTRES and any(_theme_qids(e["quiz"], AUTRES) for e in course["entries"]):
-                label = AUTRES_LABEL  # seau synthétique du tableau de bord (stats.py) : pas déclaré dans quiz.themes
+                label = AUTRES_LABEL  # seau synthétique des statistiques (stats.py) : pas déclaré dans quiz.themes
             if label is None:
                 raise NotFound("thématique introuvable dans ce cours")
             out.update(theme_id=theme_id, theme_label=label if isinstance(label, str) and label else theme_id)
@@ -771,7 +771,7 @@ def build_system_prompt(root, meta) -> str:
                     lines.append(f"- {_label(e)} ({e['quiz'].get('id')}) : questions {qids or '—'} ; concepts : "
                                  f"{concepts or '—'} ; quiz.json {e['path']} ; {_note_line(e['quiz'], 'note')[2:]}")
             else:
-                lines.append("- Sujet : le tableau de bord du cours (progression, points faibles, quoi réviser)")
+                lines.append("- Sujet : la page du cours (progression, points faibles, quoi réviser)")
                 for e in course["entries"]:
                     lines.append(f"- {_label(e)} ({e['quiz'].get('id')}) : quiz.json {e['path']} ; "
                                  f"{_note_line(e['quiz'], 'note')[2:]}")

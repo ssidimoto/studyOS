@@ -203,7 +203,7 @@ class TestCreate(Base):
             self.new({"kind": "theme", "course_key": "Ma1/Test"})
 
     def test_theme_autres(self):
-        """Seau synthétique du tableau de bord (stats/dashboard) : questions sans thématique déclarée."""
+        """Seau synthétique des statistiques (stats.py) : questions sans thématique déclarée."""
         quiz = fixture()
         quiz["questions"][2].pop("theme")            # sans thématique
         quiz["questions"][3]["theme"] = "inconnue"   # thématique non déclarée dans quiz.themes

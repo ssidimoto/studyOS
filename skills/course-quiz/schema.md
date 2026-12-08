@@ -1,6 +1,6 @@
 # Contrat de données (schema_version 1)
 
-Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, le tableau de bord et le chat.
+Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, la page web et le chat.
 
 **Implémentation de référence** : `scripts/quizlib.py` (`validate`, `compute`, `apply_self`, `apply_review`, `index`, `parse_parts`, `quiz_changed`).
 
@@ -15,11 +15,11 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 ```
 
 - **Découverte des quiz** : `~/Documents/EPFL/*/quizzes/*/quiz.json` et `~/Documents/EPFL/*/*/quizzes/*/quiz.json`, à profondeur fixe. Il n'y a pas de registre central.
-- **Fichiers autonomes** : chaque fichier porte ses identifiants. Un dashboard peut tout reconstruire par un scan, ou importer le scan dans SQLite si le volume l'exige.
+- **Fichiers autonomes** : chaque fichier porte ses identifiants. Une vue d'ensemble (statistiques, maîtrise) peut tout reconstruire par un scan, ou importer le scan dans SQLite si le volume l'exige.
 - **Clés globales** :
   - quiz : `quiz.id` ;
   - tentative : `attempt_id` = `<quiz.id>@<horodatage>` ;
-  - cours : `key` de `/api/index` (= `course.dir`, ex. `Ma1/CorpStrat`) ; slug d'URL du tableau de bord : `<semester>-<course.id>` en minuscules (`ma1-corpstrat`) ;
+  - cours : `key` de `/api/index` (= `course.dir`, ex. `Ma1/CorpStrat`) ; slug d'URL de la page du cours (`/c/<slug>`) : `<semester>-<course.id>` en minuscules (`ma1-corpstrat`) ;
   - thématique : `<course.id>:<theme.id>` ;
   - concept (sous-thématique) : `<course.id>:<concept.id>` ;
   - partie : `core` / `deep`, clés indépendantes de la langue.
@@ -151,7 +151,7 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 
 - `auto` : recalculée par `compute` à partir des réponses et de la clé actuelle.
 - `self` : écrite par la page web (`PATCH /api/attempts/<id>/self`), jamais par Claude.
-- `claude` : écrite par `quiz.py review-apply`. Chaque nouvelle review remplace toutes les couches `claude` d'un coup.
+- `claude` : écrite par `quiz.py review-apply`, ou par la correction automatique du serveur (`scripts/autograde.py`, même `apply_review`). Chaque nouvelle review remplace toutes les couches `claude` d'un coup.
 - `result` et `totals` : caches recalculés à chaque écriture. Ne jamais les éditer.
 
 **Quiz modifié** : `quiz_changed(entry, attempt)` est vrai si le sha256 actuel de `quiz.json` ne vaut ni `attempt.quiz_sha256` ni `attempt.regraded.quiz_sha256`.
@@ -211,28 +211,57 @@ Dans la formule `multi` : C = options correctes, W = options fausses, TP = corre
 |---|---|
 | `/`, `/q/<id>`, `/a/<attempt_id>` | coquille `app.html` |
 | `/q/<id>/<partie>` | coquille ; `<partie>` ∈ `concept`, `approfondir`, `core`, `deep`, `complet`, `tout`, `all` (sinon 404) |
-| `/dashboard`, `/dashboard/<s1>[/<s2>[/<s3>]]` | coquille ; chaque segment `^[A-Za-z0-9_.:-]{1,120}$` |
-| `/assets/app.js`, `chat.js`, `dashboard.js` | `text/javascript` ; 404 si le fichier n'existe pas |
-| `/assets/style.css`, `chat.css`, `dashboard.css` | `text/css` ; 404 si le fichier n'existe pas |
+| `/c/<slug>`, `/c/<slug>/thematiques`, `/c/<slug>/thematiques/<theme_id>` | coquille (page de cours : quiz, thématiques, panneau d'une thématique) ; chaque segment `^[A-Za-z0-9_.:-]{1,120}$`, sinon 404 |
+| `/dashboard`, `/dashboard/<cours>[/<s2>[/<s3>]]` | ancien tableau de bord, retiré : `302 Location: /` (sans segment) ou `/c/<cours>` ; segments invalides ou plus de 3 → 404 |
+| `/assets/app.js`, `chat.js` | `text/javascript` ; 404 si le fichier n'existe pas (`dashboard.js` n'est plus servi) |
+| `/assets/style.css`, `chat.css` | `text/css` ; 404 si le fichier n'existe pas (`dashboard.css` n'est plus servi) |
 | `/vendor/katex/…` | KaTeX local, sinon redirection vers le CDN |
+
+La query string ne compte pas pour le routage de la coquille : `/q/<id>/concept?nouveau`, `/q/<id>/approfondir?retour=/c/<slug>/thematiques/<theme_id>` servent `app.html`.
 
 ### Quiz et tentatives
 
 | Route | Réponse |
 |---|---|
-| `GET /api/ping` | `{app: "course-quiz", schema, root, api: 2, features: ["parts", "themes", "stats", "chat"]}` |
+| `GET /api/ping` | `{app: "course-quiz", schema, root, api: 3, features: ["parts", "themes", "stats", "chat", "autograde", "prefs"], user}` ; `user` = prénom d'affichage local : `$QUIZ_USER_NAME`, sinon 1er mot du champ GECOS, sinon login avec majuscule initiale ; `null` si rien |
+| `GET /api/prefs` | `{archived: [slug, …]}` : préférences de l'interface, lues dans `<root>/.course-quiz/prefs.json` (`scripts/prefs.py`) ; fichier absent ou illisible → `{archived: []}` ; entrées invalides ignorées |
+| `PUT /api/prefs` | corps `{archived: [slug, …]}` → `200 {archived}` (liste dédoublonnée dans l'ordre) ; chaque slug `^[A-Za-z0-9_.:-]{1,120}$`, au plus 500, sinon 400 ; écriture atomique sous verrou, champs inconnus du fichier conservés ; mêmes garanties que les autres écritures (Host, Origin, 415, 413) |
 | `GET /api/index` | `{schema_version, root, generated_at, courses: [{key, id, name, semester, quizzes: [Q]}]}` |
 | `GET /api/quizzes/<id>` | vue élève : sans `answer`, `explanation`, `option_feedback`, `source_ref`, `concepts`, `skill`, `theme` (par question), `coverage`, `errata` ; avec `themes: [{id, label}]`, `keywords`, `part_summary`, `estimated_minutes`, `max_points` ; 422 si quiz invalide |
-| `POST /api/quizzes/<id>/attempts` | corps `{started_at, quiz_revision?, answers, parts? \| part?, hints?}` → `201 {attempt_id, status, totals, parts}` ; `parts` absent = les deux ; partie inconnue → 400 |
-| `GET /api/attempts/<attempt_id>` | `{attempt, quiz (complet, + estimated_minutes, part_summary), quiz_changed, note_status}` ; `attempt` recalculé par `compute` à la volée (fichier non réécrit) |
+| `POST /api/quizzes/<id>/attempts` | corps `{started_at, quiz_revision?, answers, parts? \| part?, hints?}` → `201 {attempt_id, status, totals, parts, autograde?}` ; `parts` absent = les deux ; partie inconnue → 400 ; `autograde` présent si la correction automatique a été lancée |
+| `GET /api/attempts/<attempt_id>` | `{attempt, quiz (complet, + estimated_minutes, part_summary), quiz_changed, note_status, autograde}` ; `attempt` recalculé par `compute` à la volée (fichier non réécrit) ; `autograde` : état de la correction automatique, `null` si aucune depuis le démarrage du serveur |
 | `PATCH /api/attempts/<attempt_id>/self` | corps `{grades: {qid: {criteria: [...] \| null}}}` → `{attempt}` ; qid hors périmètre → 400 |
+| `POST /api/attempts/<attempt_id>/review` | corps `{}` → `202 {autograde}` : (re)lance la correction automatique ; 404 tentative inconnue ; 409 correction déjà en file ou en cours, ou tentative déjà corrigée par Claude (`claude_review`) ; 422 aucune réponse rédigée à noter |
 | `GET /api/stats` | `{schema_version: 1, generated_at, levels: {maitrise: 80, en_cours: 50}, kpis, semesters: [...], errors: [{path, error}]}` (`scripts/stats.py`, `build(root)`) ; `errors` liste les quiz ou tentatives illisibles, ignorés sans faire échouer le calcul |
+| | **Thème** d'un cours (`semesters[].courses[].themes[]`) : `{id, label, keywords, mastery, quizzes, concepts, questions}` ; `questions` = TOUTES les questions du cours rattachées au thème, répondues ou non, dans l'ordre du cours (ordre de `courses[].quizzes`, puis ordre du quiz) : `{quiz_id, question_id, part, type, prompt, max_points, score, pending, correct, attempt_id}` ; `prompt` = Markdown complet ; `score`, `pending`, `correct` (`true`/`false`, `null` si en attente) et `attempt_id` viennent de la tentative retenue de la partie, `null` si la question n'y figure pas. Thème synthétique `_autres` (« Autres ») pour les questions sans thématique déclarée |
 
 **Quiz `Q` de l'index** : `{id, dir, title, language, scope, created_at, revision, questions, max_points, minutes, note_status, concepts, themes: [{id, label}], keywords, part_summary, error, attempts: [A]}`.
 
 **Tentative `A` de l'index** : `{attempt_id, submitted_at, duration_s, status, score, max, percent, pending_points, by_part, quiz_revision, parts, answered, answered_by_part, hints}` ; `answered` = questions du périmètre répondues, `answered_by_part` = `{partie: n}` pour chaque partie du périmètre, `hints` = total des indices. Les tentatives sont listées dans l'ordre chronologique (horodatage du fichier, puis suffixe de collision `-2`, `-3`…).
 
 **`part_summary`** : `{core: {questions, points, minutes}, deep: {questions, points, minutes}}`.
+
+### Correction automatique (`scripts/autograde.py`)
+
+À la soumission (`POST /api/quizzes/<id>/attempts`), si `QUIZ_AUTOGRADE` ne vaut pas `0` et que la tentative a au moins une réponse à noter, le serveur fait corriger les réponses rédigées par la CLI `claude` locale.
+
+**Réponse à noter** : question à barème (`open`, ou `tf` avec justification) du périmètre, texte non vide, et pas un `tf` au verdict faux (plafond). Ce sont exactement les questions pour lesquelles `apply_review` exige `criteria`.
+
+**État `autograde`** (en mémoire, perdu au redémarrage du serveur) :
+
+```json
+{"state": "queued | running | done | failed", "started_at": "…", "finished_at": "… | null",
+ "error": "message en français | null", "note": "remarque | null", "model": "sonnet", "cost_usd": 0.07, "tries": 1}
+```
+
+- `queued` : en attente d'un créneau (au plus `QUIZ_GRADE_MAX_PROCS` corrections simultanées, défaut 2) ;
+- `done` : review appliquée (statut `reviewed`) ; `note` non nul si rien n'a été écrit parce qu'une correction de Claude était déjà là ;
+- `failed` : CLI introuvable, délai `QUIZ_GRADE_TIMEOUT` dépassé (défaut 300 s), ou sortie refusée deux fois ;
+- `tries` : appels de la CLI (un second essai, avec l'erreur jointe au prompt, si la sortie est illisible ou refusée par `apply_review`) ; `cost_usd` : coût cumulé.
+
+**Appel** : `claude -p --output-format=json --model=$QUIZ_GRADE_MODEL --tools "" --strict-mcp-config --disable-slash-commands --no-session-persistence --permission-mode=dontAsk --max-turns=4 --json-schema=<schéma>`, prompt sur stdin, environnement nettoyé comme le chat, dossier de travail neutre (`<tmp>/course-quiz-autograde`).
+
+**Schéma de sortie** (propre à chaque tentative) : `{questions: {<qid>: {criteria: [enum du barème], feedback}}, summary, strengths, weak_concepts: [{concept: enum des concepts du quiz, why, reread?: {heading, pages?}}], next_steps}`, chaque qid à noter obligatoire. La sortie structurée arrive dans `structured_output` de l'objet `result` (CLI 2.1.x ; repli : objet JSON lu dans le texte `result`). Elle devient un `review.json` appliqué par `apply_review`, sous le verrou d'écriture, après relecture du fichier (la couche `self` écrite entre-temps est conservée).
 
 ### Chat avec Claude (local)
 
@@ -306,7 +335,7 @@ Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (
 
 ## Extension de la page (`window.CQ`)
 
-`app.js` expose `window.CQ` avant le routage ; `dashboard.js` puis `chat.js` (scripts `defer`, après `app.js`) s'y branchent.
+`app.js` expose `window.CQ` avant le routage ; `chat.js` (script `defer`, après `app.js`) s'y branche.
 
 | Membre | Rôle |
 |---|---|
@@ -316,21 +345,28 @@ Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (
 | `page` | dernière page rendue `{name, ctx}` |
 | `h` | utilitaires : `el, api, md, mdEl, mdInline, esc, toast, store, fmt, dateFr, duration, aid, words` |
 
-**Routes intégrées** : `index` (`/`) ; `take` (`/q/<id>[/<partie>]`, ctx `{quiz_id, part}`, voir ci-dessous) ; `results` (`/a/<id>`, ctx `{attempt_id}`) ; `/dashboard…` sans route enregistrée → « Tableau de bord indisponible ».
+**Routes intégrées** (une page complète par URL, `CQ.page.name` entre parenthèses) :
+
+- `/` (`index`) : accueil — quiz en cours, pas encore commencés, complétés (cours archivés exclus) ;
+- `/c/<slug>` (`course`) : page du cours, quiz en billets 2 × 2 ; `/c/<slug>/thematiques[/<theme_id>]` (`themes`, ctx `{slug, theme_id}`) : maîtrise par thématique, le panneau de la thématique choisie liste ses questions. Ouvrir ou fermer un panneau change l'URL par `history.replaceState`, sans recharger ni émettre `page` (seul `CQ.page.ctx.theme_id` suit) ;
+- `/q/<id>/concept`, `/q/<id>/approfondir` : une partie du quiz. Partie déjà faite → sa correction (`results`, ctx `{attempt_id}` de la tentative retenue) ; sinon le formulaire (`take`, ctx `{quiz_id, part}`). `?nouveau` force le formulaire (nouvelle tentative) ; `?retour=/c/<slug>/thematiques/<theme_id>` fait revenir sur ce panneau (toute autre valeur est ignorée). `/q/<id>`, `/q/<id>/complet` et un slug inconnu redirigent vers la prochaine partie à faire ;
+- `/a/<id>` (`results`, ctx `{attempt_id}`) : une tentative quelconque, toutes parties ;
+- autre chemin (`unknown`) : « Page introuvable ». `/dashboard` est redirigé par le serveur.
+
+La barre latérale (`nav#side`) liste les cours actifs par semestre et leurs quiz ; un cours s'archive (⤓) et se restaure depuis « Archivés » (`PUT /api/prefs`).
 
 | Événement | Payload | Émis par |
 |---|---|---|
 | `page` | `{name, ctx}` | routeur, après chaque rendu |
-| `index:quiz` | `{card, quiz}` | index, pour chaque carte de quiz |
 | `take:card` | `{card, q, quiz, part}` | passage, pour chaque question |
 | `results:summary` | `{container, attempt, quiz}` | résultats ; `container` vide sous la bannière |
 | `results:card` | `{card, q, attempt, quiz}` | résultats, pour chaque correction |
 | `hint:used` | `{quiz_id, part, qid}` | `chat.js` |
-| `chat:open` | `{context, prompt?}` | tableau de bord (« Discuter de ce thème ») ; écouté par `chat.js`. Sur la page de résultats, le bouton 💬 Discuter de chaque carte est posé directement par `chat.js` via le hook `results:card` |
+| `chat:open` | `{context, prompt?}` | n'importe quelle extension (aucun émetteur intégré) ; écouté par `chat.js`. Sur la page de résultats, le bouton 💬 Discuter de chaque carte est posé directement par `chat.js` via le hook `results:card` |
 
-**Valeur de `part`** (ctx de `take`, `take:card`, `hint:used`, `context.part` d'un chat) : partie de la **route**, pas celle de la question, normalisée par le routeur : `null` = quiz complet (`/q/<id>`, `/q/<id>/complet`, `/tout`, `/all`), `"core"` ou `"deep"` = une partie passée seule (`/q/<id>/concept`, `/approfondir`). `partKey` peut renvoyer `"all"`, mais `"all"` n'apparaît jamais dans `ctx` ni dans les payloads. `hint:used.part` reprend `CQ.page.ctx.part` ; la partie d'une question reste `q.part`.
+**Valeur de `part`** (ctx de `take`, `take:card`, `hint:used`, `context.part` d'un chat) : partie de la **route**, pas celle de la question : `"core"` (`/q/<id>/concept`) ou `"deep"` (`/q/<id>/approfondir`). Le formulaire ne porte plus sur le quiz complet : `null` n'apparaît que dans les tentatives anciennes. `partKey` peut renvoyer `"all"`, mais `"all"` n'apparaît jamais dans `ctx` ni dans les payloads. `hint:used.part` reprend `CQ.page.ctx.part` ; la partie d'une question reste `q.part`.
 
-**Topbar** : `nav.nav` (Mes quiz, Tableau de bord), bouton `#chat-toggle` (caché par défaut) et panneau `aside#drawer` (caché), gérés par `chat.js`.
+**Gabarit** (`app.html`) : `.layout` = `nav#side` (barre latérale) + `main#app` (contenu), `#toast`, bouton `#chat-toggle` (toujours caché : pas d'accès général au chat dans le menu) et panneau `aside#drawer` (caché), gérés par `chat.js`, qui s'ouvre depuis les boutons 💡 Indice (formulaire) et 💬 Discuter (correction) de chaque question. Mode clair ou sombre selon `prefers-color-scheme`.
 
 ## Évolution
 

@@ -2,6 +2,7 @@
 import copy
 import http.client
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -12,6 +13,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
+# Aucun test ne doit lancer la vraie CLI claude : les serveurs de test ne corrigent pas automatiquement les
+# tentatives soumises (tous les modules de test importent celui-ci). test_autograde la réactive, avec le faux binaire.
+os.environ.setdefault("QUIZ_AUTOGRADE", "0")
 import quizlib as ql  # noqa: E402
 import render as rd  # noqa: E402
 import serve  # noqa: E402

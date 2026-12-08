@@ -1,6 +1,6 @@
 /* course-quiz — tiroir de chat avec Claude (chat.js). Variables de style.css : thème sombre automatique. */
 
-/* ---------------------------------------------------------------- bouton de la topbar et boutons des cartes */
+/* ---------------------------------------------------------------- bouton général (caché, cf. app.html) et boutons des cartes */
 #chat-toggle[aria-expanded="true"] { border-color: var(--accent); background: var(--accent-soft); }
 #chat-toggle.chat-unread::after, #chat-toggle.chat-live::after {
   content: ""; display: inline-block; width: .45rem; height: .45rem; margin-left: .4rem; border-radius: 50%;
@@ -15,14 +15,14 @@
 .q-side:has(> .chat-q-btn) { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; row-gap: .3rem; }
 
 /* ---------------------------------------------------------------- tiroir */
-/* --chat-w : largeur du tiroir, lue aussi par .bar, .topbar, .toast et main (mise en page plus bas).
+/* --chat-w : largeur du tiroir, lue aussi par .main et .toast (mise en page plus bas).
    Entre 641 et 999 px le tiroir se resserre : à 440 px il ne resterait pas la place d'afficher
    « Valider la partie » ni de lire la question à côté. */
 :root { --chat-w: min(440px, 100vw); }
 @media (min-width: 641px) and (max-width: 999px) { :root { --chat-w: clamp(300px, 45vw, 440px); } }
 
 .drawer {
-  position: fixed; top: 0; right: 0; bottom: 0; z-index: 15;   /* au-dessus de .topbar et .bar (10), sous .toast (20) */
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 15;   /* au-dessus de .submitbar (5), sous .toast (30) */
   width: var(--chat-w); display: flex; flex-direction: column;
   background: var(--card); color: var(--text); border-left: 1px solid var(--line);
   box-shadow: -10px 0 30px rgba(0, 0, 0, .12);
@@ -160,56 +160,22 @@
 
 /* ---------------------------------------------------------------- mise en page */
 @media (min-width: 641px) {
-  /* dès que le tiroir n'est plus plein écran, il ne doit rien recouvrir d'actionnable :
-     le contenu (questions, options, boutons « 💡 Indice »), la barre de validation, la topbar
-     et les toasts se replient dans l'espace restant */
-  body.chat-open main { margin-right: var(--chat-w); }
-  body.chat-open .bar { right: var(--chat-w); flex-wrap: wrap; row-gap: .4rem; }
-  body.chat-open .topbar { padding-right: calc(var(--chat-w) + 1.2rem); }
-  body.chat-open .toast { left: calc((100vw - var(--chat-w)) / 2); max-width: calc(100vw - var(--chat-w) - 1.5rem); }
+  /* dès que le tiroir n'est plus plein écran, il ne doit rien recouvrir d'actionnable : la colonne de contenu
+     (questions, boutons « 💡 Indice », barre de soumission collante) et les toasts se replient dans l'espace restant */
+  body.chat-open .main { margin-right: var(--chat-w); }
+  body.chat-open .toast { left: calc((100vw - var(--chat-w) + var(--side-w, 0px)) / 2); max-width: calc(100vw - var(--chat-w) - var(--side-w, 0px) - 1.5rem); }
 }
-@media (min-width: 641px) and (max-width: 999px) {
-  /* la topbar n'a plus la largeur d'une seule ligne : elle se replie comme sur mobile
-     (le fil d'Ariane est déjà dans le titre de la page) plutôt que de rogner le bouton 💬 */
-  body.chat-open .topbar { flex-wrap: wrap; row-gap: .3rem; }
-  body.chat-open .crumb { display: none; }
-}
-@media (min-width: 641px) and (max-width: 767px) {
-  /* colonne de contenu aussi étroite qu'un téléphone : les onglets de partie se serrent comme sous 640 px */
-  body.chat-open .part-tabs { display: flex; }
-  body.chat-open .part-tabs .tab { flex: 1; padding: .32rem .4rem; }
+@media (min-width: 641px) and (max-width: 1240px) {
+  /* colonne étroite : boutons de question réduits à l'icône, grilles sur une colonne */
   body.chat-open .chat-q-btn { padding: .2rem .45rem; }
   body.chat-open .chat-q-label { display: none; }
-  /* « Copier la demande de correction pour Claude » (330 px, sans retour à la ligne) dépassait sous le tiroir */
-  body.chat-open main .actions .btn { white-space: normal; }
+  body.chat-open :is(.grid2, .split.with) { grid-template-columns: 1fr; }
+  body.chat-open .panel { position: static; max-height: none; }
+  body.chat-open .page { padding-left: 22px; padding-right: 22px; }
 }
-/* Colonne de contenu rétrécie par le tiroir. Les pages choisissent leur mise en page « étroite » d'après la
-   largeur de la FENÊTRE (style.css ≤ 640 px, dashboard.css ≤ 860 px) ; tiroir ouvert, c'est la colonne restante
-   (fenêtre − --chat-w) qui compte. Fenêtre à moitié d'écran (≈ 960 px) : colonne de ≈ 530 px, où les grilles à
-   deux colonnes débordaient sous le tiroir (« Approfondir », « À auto-corriger » coupés, héros du tableau de bord
-   sorti de sa tuile, en-têtes de tableau superposés). On reprend ici les seules règles de STRUCTURE de ces
-   paliers (grilles, sens des flex) : à garder alignées sur style.css (@media max-width 640px) et dashboard.css
-   (@media max-width 860px). */
-@media (min-width: 641px) and (max-width: 1080px) {    /* colonne ≤ 640 px : pages de quiz en mise en page étroite */
-  body.chat-open :is(.compare, .parts-scores, .part-choices, .part-buttons) { grid-template-columns: 1fr; }
-  body.chat-open :is(.quiz-head, .banner-main) { flex-direction: column; align-items: stretch; }
-  body.chat-open .quiz-head .btn { align-self: flex-start; }
-  body.chat-open .big-score { text-align: left; }
-  body.chat-open .choose-foot { flex-direction: column; align-items: flex-start; }
-  body.chat-open .pbtn-sub { white-space: normal; overflow: visible; }
-}
-@media (min-width: 861px) and (max-width: 1239px) {    /* colonne < 770 px : tableau de bord en mise en page étroite */
-  body.chat-open .dash-kpis { grid-template-columns: 1fr; }
-  body.chat-open .dash-hero .dash-parts2 { grid-template-columns: 1fr 1fr; gap: .4rem 1rem; }
-  body.chat-open .dash-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
-  body.chat-open .dash-row-label { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 .5rem; }
-  body.chat-open :is(.dash-row-level, .dash-row-head) { display: none; }
-  body.chat-open .dash-gauge-row .dash-gauge-label { display: inline; font-size: .75rem; }
-  body.chat-open .dash-gauge-row .dash-gauge-head { justify-content: flex-start; }
-}
-@media (min-width: 1280px) {
-  /* le contenu reste entièrement lisible, recentré dans l'espace laissé par le tiroir */
-  body.chat-open main { margin-left: max(1rem, calc((100vw - var(--chat-w) - 860px) / 2)); }
+@media (min-width: 641px) and (max-width: 900px) {
+  /* la barre latérale passe au-dessus du contenu (style.css) : le toast se recentre sur la colonne */
+  body.chat-open .toast { left: calc((100vw - var(--chat-w)) / 2); max-width: calc(100vw - var(--chat-w) - 1.5rem); }
 }
 @media (max-width: 640px) {
   .drawer { width: 100vw; border-left: 0; box-shadow: none; }
@@ -233,6 +199,5 @@
 
 @media print {
   .drawer, #chat-toggle, .chat-q-btn { display: none !important; }
-  body.chat-open main { margin: 0 auto; }
-  body.chat-open .topbar { padding-right: 1.2rem; }
+  body.chat-open .main { margin: 0; }
 }

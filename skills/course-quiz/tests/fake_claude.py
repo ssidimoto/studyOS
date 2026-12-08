@@ -14,6 +14,18 @@ $FAKE_CLAUDE_MODE :
   error_result result is_error / subtype error_during_execution
   no_result    des deltas, puis sortie 0 sans result
   max_turns    result subtype error_max_turns (clé "errors", pas de "result"), code de sortie 1
+
+Appel de correction (autograde : --json-schema présent, --output-format=json) : un seul objet `result` sur
+stdout, comme la CLI 2.1.x — sortie structurée dans `structured_output`, et la même en texte dans `result`.
+Réponse construite depuis le schéma reçu : premier critère de l'enum de chaque question, premier concept.
+$FAKE_CLAUDE_GRADE :
+  ok           sortie valide (défaut)
+  text         pas de structured_output : l'objet JSON est noyé dans le texte de `result` (repli du parseur)
+  invalid      summary « » : valide pour le schéma, refusé par apply_review (→ second essai, puis échec)
+  invalid_once invalid au premier appel, ok quand le prompt contient « Essai précédent refusé »
+  garbage      `result` sans aucun JSON
+  slow         attend $FAKE_CLAUDE_SLEEP s (touche $FAKE_CLAUDE_MARK d'abord), puis ok
+  fail         message sur stderr et code de sortie 1
 """
 import json
 import os
@@ -88,6 +100,57 @@ def delta(session, payload):
             "event": {"type": "content_block_delta", "index": 0, "delta": payload}}
 
 
+GRADE_COST = 0.0456
+FEEDBACK = "Tu cites la bonne idée, mais il manque le lien avec le gradient : relis « Loss functions » (p5)."
+
+
+def grading_output(schema, mode):
+    """Sortie structurée plausible, déduite du schéma passé par --json-schema."""
+    props = schema["properties"]
+    questions = {}
+    for qid, spec in props["questions"]["properties"].items():
+        enum = spec["properties"]["criteria"]["items"]["enum"]
+        questions[qid] = {"criteria": enum[:1], "feedback": f"{qid} : {FEEDBACK}"}
+    out = {"questions": questions, "summary": "Bonne base sur les définitions ; les justifications restent trop courtes.",
+           "strengths": ["Verdicts justes"], "next_steps": ["Refaire B3 sans regarder la correction"]}
+    if "weak_concepts" in props:
+        concept = props["weak_concepts"]["items"]["properties"]["concept"]["enum"][0]
+        out["weak_concepts"] = [{"concept": concept, "why": "Lien perte → gradient absent.",
+                                 "reread": {"heading": "Loss functions", "pages": "p5"}}]
+    if mode == "invalid":
+        out["summary"] = " "
+    return out
+
+
+def grade(o, prompt):
+    """Appel de correction : un objet result unique (--output-format=json)."""
+    mode = os.environ.get("FAKE_CLAUDE_GRADE", "ok")
+    if mode == "invalid_once":
+        mode = "ok" if "Essai précédent refusé" in prompt else "invalid"
+    if mode == "fail":
+        sys.stderr.write("Error: fake claude a échoué\n")
+        return 1
+    if mode == "slow":
+        mark = os.environ.get("FAKE_CLAUDE_MARK")
+        if mark:
+            Path(mark).touch()
+        time.sleep(float(os.environ.get("FAKE_CLAUDE_SLEEP", "30")))
+        mode = "ok"
+    data = grading_output(json.loads(o["json-schema"]), mode)
+    res = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": DURATION, "num_turns": 2,
+           "session_id": "00000000-0000-0000-0000-000000000000", "total_cost_usd": GRADE_COST,
+           "stop_reason": "tool_use", "permission_denials": [], "terminal_reason": "completed",
+           "result": json.dumps(data, ensure_ascii=False), "structured_output": data}
+    if mode == "text":
+        res.pop("structured_output")
+        res["result"] = "Voici la correction :\n" + json.dumps(data, ensure_ascii=False) + "\nBon courage !"
+    elif mode == "garbage":
+        res.pop("structured_output")
+        res["result"] = "Désolé, je ne peux pas {répondre} à ça."
+    emit(res)
+    return 0
+
+
 def main():
     argv = sys.argv[1:]
     if "--version" in argv:
@@ -96,6 +159,8 @@ def main():
     prompt = sys.stdin.read() if not sys.stdin.isatty() else ""
     log(argv, prompt)
     o = opts(argv)
+    if "json-schema" in o:
+        return grade(o, prompt)
     mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
     model = o.get("model", "sonnet")
     session = o.get("session-id") or o.get("resume") or ""
