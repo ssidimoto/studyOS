@@ -333,10 +333,23 @@ const OPEN_KEY = "course-quiz:side-open";
 let CUR = {};                                    // {home} | {slug, quiz_id} : ce que la barre latérale met en avant
 let showArchived = false;
 
+/* Cours et quiz mis en avant par la page qui s'affiche. Arriver sur une page d'un cours le déplie toujours :
+   un repli enregistré (▸) ne vaut que jusqu'à la navigation suivante vers ce cours. */
+function setCur(cur) {
+  CUR = cur;
+  const saved = store.get(OPEN_KEY);
+  if (cur.slug && saved && typeof saved === "object" && saved[cur.slug] === false) {
+    const { [cur.slug]: _closed, ...rest } = saved;
+    store.set(OPEN_KEY, rest);
+  }
+  renderSide(CUR);
+}
+
 function renderSide(cur = CUR) {
   const side = $("#side");
   if (!side || !NAV) return;
-  // repli/dépli explicite par cours ({slug: bool}) ; sans choix : seul le cours affiché est ouvert
+  // repli/dépli explicite par cours ({slug: bool}) ; sans choix : seul le cours affiché est ouvert.
+  // Un repli du cours affiché est oublié à l'arrivée sur une de ses pages (setCur).
   const saved = store.get(OPEN_KEY);
   const choice = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
   const isOpen = (slug) => (typeof choice[slug] === "boolean" ? choice[slug] : slug === cur.slug);
@@ -1281,8 +1294,7 @@ async function viewAttempt(app, attemptId) {
   const data = await api("GET", `/api/attempts/${aid(attemptId)}`);
   const quiz = data.quiz;
   const [c, sq] = NAV.byQuiz.get(quiz.id) || [];
-  CUR = { slug: c?.slug, quiz_id: quiz.id };
-  renderSide(CUR);
+  setCur({ slug: c?.slug, quiz_id: quiz.id });
   const parts = PARTS.filter((k) => attemptParts(data.attempt).includes(k));
   const latest = parts.every((k) => sq?.parts?.[k]?.last_attempt_id === attemptId);
   renderAttempt(app, data, {
@@ -1336,8 +1348,7 @@ async function route() {
       await viewHome(app);
     } else if (parts[0] === "c" && parts[1] && (parts.length === 2 || ((parts[2] === "themes" || parts[2] === "thematiques") && parts.length <= 4))) {
       const slug = parts[1];
-      CUR = { slug };
-      renderSide(CUR);
+      setCur({ slug });
       if (parts.length === 2) {
         page = { name: "course", ctx: { slug } };
         viewCourse(app, slug);
@@ -1353,8 +1364,7 @@ async function route() {
         location.replace(partUrl(id, nextPart(sq), { from: backParam(params) }) + location.hash);
         return;
       }
-      CUR = { slug: c?.slug, quiz_id: id };
-      renderSide(CUR);
+      setCur({ slug: c?.slug, quiz_id: id });
       page = await viewQuiz(app, id, k, { fresh: params.has("retake") || params.has("nouveau"), retour: backParam(params) });
     } else if (parts[0] === "a" && parts.length === 2) {
       page = { name: "results", ctx: { attempt_id: parts[1] } };

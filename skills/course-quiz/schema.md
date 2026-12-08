@@ -364,7 +364,7 @@ Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (
 - `/a/<id>` (`results`, ctx `{attempt_id}`) : une tentative quelconque, toutes parties ;
 - autre chemin (`unknown`) : « Page not found ». `/dashboard` est redirigé par le serveur.
 
-La barre latérale (`nav#side`) liste les cours actifs par semestre et leurs quiz ; un cours s'archive (⤓) et se restaure depuis « Archived » (`PUT /api/prefs`).
+La barre latérale (`nav#side`) liste les cours actifs par semestre et leurs quiz ; le cours affiché est toujours déplié à l'arrivée sur une de ses pages (un repli ▸ vaut jusqu'à la navigation suivante) ; un cours s'archive (⤓) et se restaure depuis « Archived » (`PUT /api/prefs`).
 
 Toute l'interface est en anglais (libellés, nombres `66.7%`, dates `en-GB`) ; la partie `deep` s'y affiche « Deep dive ». `ql.PART_LABELS` (fichiers `.md`, profil) garde « Approfondir ».
 
