@@ -177,6 +177,11 @@ assert.strictEqual(cs.withSource('<span class="katex"><span class="katex-html">x
 assert.strictEqual(cs.withSource('<span class="katex-display"><span class="katex">x</span></span>', "x"),
   '<span class="katex-display"><span class="katex" data-tex="x">x</span></span>');
 assert.strictEqual(cs.withSource('<span class="katex-error">bad</span>', "x"), '<span class="katex-error">bad</span>');
+// la source TeX n'est jamais un motif de remplacement : $&, $$, $` et $' restent tels quels (échappés)
+const wrap = (src) => cs.withSource('<span class="katex"><span class="katex-html">x</span></span>', src);
+assert.strictEqual(wrap("a$&b"), '<span class="katex" data-tex="a$&amp;b"><span class="katex-html">x</span></span>');
+assert.strictEqual(wrap("p$$q"), '<span class="katex" data-tex="p$$q"><span class="katex-html">x</span></span>');
+assert.strictEqual(wrap("a$`b$'c"), '<span class="katex" data-tex="a$`b$\'c"><span class="katex-html">x</span></span>');
 assert.strictEqual(cs.MAX_TEXT, 8000);
 process.stdout.write("ok");
 """

@@ -308,8 +308,10 @@ function doneMessage(job) {
 
 const escAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** Ajoute data-tex (source TeX échappée) au premier <span class="katex"> du HTML rendu par KaTeX. */
-const withSource = (html, src) => (typeof html === "string" ? html.replace('<span class="katex"', `<span class="katex" data-tex="${escAttr(src)}"`) : html);
+/** Ajoute data-tex (source TeX échappée) au premier <span class="katex"> du HTML rendu par KaTeX. Le remplacement est une
+ *  fonction : une chaîne de remplacement interpréterait `$&`, `$$`, `` $` `` et `$'` présents dans la source TeX. */
+const withSource = (html, src) => (typeof html === "string"
+  ? html.replace('<span class="katex"', () => `<span class="katex" data-tex="${escAttr(src)}"`) : html);
 
 if (typeof module !== "undefined") {
   module.exports = { selectionToMarkdown, sheetToHtml, listHtml, locate, doneMessage, withSource, slugify, texSource, MAX_TEXT };
