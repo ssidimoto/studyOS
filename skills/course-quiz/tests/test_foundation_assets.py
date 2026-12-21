@@ -49,6 +49,23 @@ class TestShellPage(unittest.TestCase):
                 self.assertTrue((ASSETS / f"{name}.{ext}").is_file(), f"{name}.{ext}")
 
 
+class TestQnavLayoutCss(unittest.TestCase):
+    """:empty teste le DOM, pas le display : la page ne doit s'élargir à 1260 px que quand la colonne .qnav est vraiment
+    affichée. Tant que le repli en une colonne (≤ 1100 px, tiroir de chat ouvert) cache .qnav, la page garde sa largeur
+    d'origine (sinon la colonne des questions passe d'environ 920 px à 1180 px à l'ouverture du chat)."""
+
+    def test_wide_page_only_when_qnav_is_displayed(self):
+        css = (ASSETS / "style.css").read_text(encoding="utf-8")
+        rules = [line for line in css.splitlines() if "has-qnav" in line and "max-width: 1260px" in line]
+        self.assertEqual(len(rules), 1, rules)
+        self.assertTrue(rules[0].startswith("@media (min-width: 1101px)"), rules[0])    # le repli commence à 1100 px
+        self.assertIn("body:not(.chat-open)", rules[0])
+        # les deux conditions de repli dont la règle dépend existent bien
+        self.assertRegex(css, r"@media \(max-width: 1100px\) \{[^@]*\.qnav \{ display: none; \}")
+        chat = (ASSETS / "chat.css").read_text(encoding="utf-8")
+        self.assertIn("body.chat-open .qnav { display: none; }", chat)
+
+
 class TestAssetsServed(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

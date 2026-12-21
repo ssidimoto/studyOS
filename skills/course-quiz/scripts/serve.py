@@ -12,7 +12,10 @@ Modules d'API (API_MODULES, ex. slides et cheatsheet) : un module `scripts/<nom>
 s'il n'existe pas encore, et ajoute ses routes sans toucher à ce fichier. Protocole : `matches(method, parts) -> bool`
 et `handle(h, method, parts) -> None`, où `parts` = segments du chemin APRÈS « api » (ex. ["quizzes", "<id>", "slides"]),
 `h` = le Handler ; attribut facultatif `BODY_REQUIRED` (cf. Handler.body_problem). Les modules sont consultés avant les
-routes intégrées, pour tout chemin /api/…, une fois Host et Origin (hors GET) vérifiés.
+routes intégrées, pour tout chemin /api/…, une fois Host et Origin (hors GET) vérifiés. Un module qui n'importe pas (erreur
+de syntaxe, dépendance manquante) est mis de côté sans gêner le reste : les routes intégrées et l'autre module répondent
+normalement, seules les routes que ce module déclare dans API_MODULE_ROUTES répondent 500, et /api/ping le signale
+(« broken_modules »).
 
 Correction automatique (autograde.py) : à la soumission, les réponses rédigées sont corrigées par la CLI claude
 locale dans un thread, question par question, sous WRITE_LOCK au moment d'écrire (QUIZ_AUTOGRADE=0 pour la couper).
@@ -63,6 +66,13 @@ WRITE_LOCK = threading.Lock()
 API_VERSION = 4
 FEATURES = ["parts", "themes", "stats", "chat", "autograde", "prefs", "slides", "cheatsheet", "trash"]
 API_MODULES = ("slides", "cheatsheet")
+# Routes revendiquées par chaque module (segments après « api », « * » = n'importe quel segment, préfixe seulement) :
+# sert à répondre 500 sur ces routes quand le module est cassé (on ne peut pas lui demander matches()). À tenir à jour
+# avec les routes du module ; un module sans entrée ici n'est signalé que dans /api/ping et le journal.
+API_MODULE_ROUTES = {
+    "slides": ("quizzes", "*", "slides"),
+    "cheatsheet": ("courses", "*", "cheatsheet"),
+}
 API_MODULE_DIR = Path(__file__).resolve().parent
 SEGMENT = re.compile(r"[A-Za-z0-9_.:-]{1,120}")
 PART_WORDS = set(ql.PART_ALIASES) | ql.ALL_PART_WORDS
@@ -86,50 +96,105 @@ def is_shell(parts):
 # --------------------------------------------------------------------------- modules d'API
 
 _MODULES = {}
+_BROKEN = {}                                 # nom → (signature du fichier, message) : modules dont l'import a échoué
 _MODULES_LOCK = threading.Lock()
+
+
+class ApiModuleError(Exception):
+    """Route revendiquée par un module d'API cassé (import raté, matches() défaillant) : réponse 500."""
 
 
 def reset_api_modules():
     """Vide le cache des modules d'API (tests : API_MODULES / API_MODULE_DIR modifiés)."""
     _MODULES.clear()
+    _BROKEN.clear()
+
+
+def broken_modules():
+    """{nom: message} des modules d'API dont le dernier import a échoué (vide si tout va bien)."""
+    return {name: message for name, (_, message) in dict(_BROKEN).items()}
+
+
+def _module_signature(name):
+    """(mtime_ns, taille) de scripts/<name>.py : un module cassé n'est ré-importé que si son fichier a changé."""
+    try:
+        st = (API_MODULE_DIR / f"{name}.py").stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
 
 
 def load_api_module(name):
     """Module d'API <name> (scripts/<name>.py), importé à la demande ; None s'il n'existe pas encore.
 
-    Seul « le fichier du module est absent » est toléré : une ImportError levée PAR le module (dépendance manquante,
-    erreur de syntaxe…) remonte telle quelle, pour qu'on la voie (la requête répond 500) au lieu d'ignorer la route.
-    Un module déjà dans sys.modules (tests) est repris tel quel. Les échecs ne sont pas mis en cache."""
+    Seul « le fichier du module est absent » est toléré silencieusement. Une ImportError levée PAR le module
+    (dépendance manquante, erreur de syntaxe…) ou un protocole non respecté remonte telle quelle la première fois et est
+    rangée dans _BROKEN avec la signature du fichier ; ensuite ApiModuleError(message) est levée sans ré-importer tant
+    que le fichier ne change pas (le corriger suffit, sans redémarrer ; pour une dépendance installée après coup,
+    toucher le fichier). api_module_for() contient ces échecs. Un module déjà dans sys.modules (tests) est repris tel
+    quel."""
     if name in _MODULES:
         return _MODULES[name]
     with _MODULES_LOCK:                      # deux premières requêtes simultanées : un seul import
         if name in _MODULES:
             return _MODULES[name]
         mod = sys.modules.get(name)
-        if mod is None:
-            spec = importlib.machinery.PathFinder.find_spec(name, [str(API_MODULE_DIR)])
-            if spec is None:
-                return None                  # pas encore écrit : pas de mise en cache non plus (il peut apparaître)
-            mod = importlib.util.module_from_spec(spec)
-            sys.modules[name] = mod
-            try:
+        ours = mod is None                   # importé ici (donc à retirer de sys.modules en cas d'échec)
+        signature = None
+        try:
+            if ours:
+                spec = importlib.machinery.PathFinder.find_spec(name, [str(API_MODULE_DIR)])
+                if spec is None:
+                    _BROKEN.pop(name, None)
+                    return None              # pas encore écrit : pas de mise en cache non plus (il peut apparaître)
+                signature = _module_signature(name)
+                failed = _BROKEN.get(name)
+                if failed and failed[0] == signature:
+                    raise ApiModuleError(failed[1])
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[name] = mod
                 spec.loader.exec_module(mod)
-            except BaseException:
+            for fn in ("matches", "handle"):
+                if not callable(getattr(mod, fn, None)):
+                    raise TypeError(f"le module d'API « {name} » doit définir {fn}()")
+        except ApiModuleError:
+            raise
+        except BaseException as exc:
+            if ours:
                 sys.modules.pop(name, None)
-                raise
-        for fn in ("matches", "handle"):
-            if not callable(getattr(mod, fn, None)):
-                raise TypeError(f"le module d'API « {name} » doit définir {fn}()")
+            if isinstance(exc, Exception):
+                _BROKEN[name] = (signature or _module_signature(name), f"{type(exc).__name__}: {exc}")
+            raise
+        _BROKEN.pop(name, None)
         _MODULES[name] = mod
         return mod
 
 
-def api_module_for(method, rest):
-    """Premier module d'API (dans l'ordre d'API_MODULES) dont matches(method, rest) est vrai, sinon None."""
+def route_claimed(name, rest):
+    """Le module <name> déclare-t-il la route `rest` (segments après « api ») dans API_MODULE_ROUTES ?"""
+    pattern = API_MODULE_ROUTES.get(name)
+    return bool(pattern) and len(rest) >= len(pattern) and all(p in ("*", r) for p, r in zip(pattern, rest))
+
+
+def api_module_for(method, rest, log=None):
+    """Premier module d'API (dans l'ordre d'API_MODULES) dont matches(method, rest) est vrai, sinon None.
+
+    Un module défaillant (import raté, protocole non respecté, matches() qui lève) est mis de côté : l'échec est noté
+    (_BROKEN pour l'import, `log(message)` à la première fois) et les autres modules comme les routes intégrées
+    continuent de répondre. Seule une route que ce module revendique (API_MODULE_ROUTES) lève ApiModuleError, soit un
+    500 explicite."""
     for name in API_MODULES:
-        mod = load_api_module(name)
-        if mod is not None and mod.matches(method, rest):
-            return mod
+        problem = None
+        try:
+            mod = load_api_module(name)
+            if mod is not None and mod.matches(method, rest):
+                return mod
+        except Exception as exc:  # noqa: BLE001 — un défaut du module reste contenu dans ce module
+            problem = str(exc) if isinstance(exc, ApiModuleError) else f"{type(exc).__name__}: {exc}"
+            if log and not isinstance(exc, ApiModuleError):      # ApiModuleError = échec déjà signalé, retenu en cache
+                log(f"module d'API « {name} » défaillant ({problem}) : mis de côté")
+        if problem and route_claimed(name, rest):
+            raise ApiModuleError(f"module d'API « {name} » indisponible ({problem})")
     return None
 
 
@@ -359,7 +424,8 @@ class Handler(BaseHTTPRequestHandler):
 
         Appelé après Host (et Origin hors GET). Segments suspects (caractère de contrôle, « / » ou « \\ » issus d'un
         %2F, « . » ou « .. ») → 404 sans consulter les modules. Un module qui n'importe pas ou dont matches() plante
-        répond 500 (jamais ignoré en silence)."""
+        est mis de côté (api_module_for) : 500 seulement sur les routes qu'il revendique (API_MODULE_ROUTES), signalé
+        dans le journal et dans /api/ping (« broken_modules »)."""
         parts = self.path_parts()
         if not parts or parts[0] != "api":
             return False
@@ -368,9 +434,9 @@ class Handler(BaseHTTPRequestHandler):
             self.error(HTTPStatus.NOT_FOUND, "not found")
             return True
         try:
-            mod = api_module_for(method, rest)
-        except Exception as exc:  # noqa: BLE001 — import raté, matches() défaillant
-            message = f"internal error: {type(exc).__name__}: {exc}"
+            mod = api_module_for(method, rest, lambda message: self.log_message("%s", message))
+        except ApiModuleError as exc:       # route d'un module cassé : les autres modules et routes ne sont pas touchés
+            message = f"internal error: {exc}"
             self.log_message("%s", message)
             self.error(HTTPStatus.INTERNAL_SERVER_ERROR, message)
             return True
@@ -398,7 +464,8 @@ class Handler(BaseHTTPRequestHandler):
             location = dashboard_redirect(parts)
             if location:
                 return self.send(HTTPStatus.FOUND, b"", "text/plain; charset=utf-8", {"Location": location})
-            if parts[0] == "assets" and len(parts) == 2 and ASSET_NAME.fullmatch(parts[1]):
+            if (parts[0] == "assets" and len(parts) == 2 and ASSET_NAME.fullmatch(parts[1])
+                    and unquote(urlsplit(self.path).path) == f"/assets/{parts[1]}"):   # ni « / » final ni « // »
                 return self.asset(parts[1])
             if parts[0] == "vendor" and len(parts) >= 3 and parts[1] == "katex":
                 return self.katex("/".join(parts[2:]))
@@ -430,8 +497,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_get(self, parts):
         if parts == ["ping"]:
-            return self.send(HTTPStatus.OK, {"app": APP, "schema": ql.SCHEMA_VERSION, "root": str(self.root),
-                                             "api": API_VERSION, "features": FEATURES, "user": display_name()})
+            info = {"app": APP, "schema": ql.SCHEMA_VERSION, "root": str(self.root), "api": API_VERSION,
+                    "features": FEATURES, "user": display_name()}
+            broken = broken_modules()
+            if broken:                                   # module d'API qui n'importe pas : {nom: message}
+                info["broken_modules"] = broken
+            return self.send(HTTPStatus.OK, info)
         if parts == ["prefs"]:
             return self.send(HTTPStatus.OK, prefs.load(self.root))
         if parts == ["index"]:

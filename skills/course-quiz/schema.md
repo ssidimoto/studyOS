@@ -214,7 +214,7 @@ Dans la formule `multi` : C = options correctes, W = options fausses, TP = corre
 | `/q/<id>/<partie>` | coquille ; `<partie>` ∈ `concept`, `deep`, `deep-dive`, `approfondir`, `core`, `complet`, `tout`, `all` (sinon 404) |
 | `/c/<slug>`, `/c/<slug>/themes`, `/c/<slug>/themes/<theme_id>` (ancien `thematiques` accepté), `/c/<slug>/cheatsheet` | coquille (page de cours : quiz, thématiques, panneau d'une thématique, cheat sheet) ; chaque segment `^[A-Za-z0-9_.:-]{1,120}$`, sinon 404 |
 | `/dashboard`, `/dashboard/<cours>[/<s2>[/<s3>]]` | ancien tableau de bord, retiré : `302 Location: /` (sans segment) ou `/c/<cours>` ; segments invalides ou plus de 3 → 404 |
-| `/assets/<nom>.js` | `text/javascript` : tout fichier de `assets/` dont le nom suit `^[a-z0-9_-]+\.(js\|css)$` (`app`, `chat`, `ui`, `navigator`, `slides`, `cheatsheet`) ; 404 si absent ou hors du dossier |
+| `/assets/<nom>.js` | `text/javascript` : tout fichier de `assets/` dont le nom suit `^[a-z0-9_-]+\.(js\|css)$` (`app`, `chat`, `ui`, `navigator`, `slides`, `cheatsheet`) ; 404 si absent ou hors du dossier ; 404 aussi avec un `/` final (`/assets/ui.js/`) |
 | `/assets/<nom>.css` | `text/css` ; mêmes règles |
 | `/vendor/katex/…` | KaTeX local, sinon redirection vers le CDN |
 
@@ -224,7 +224,7 @@ La query string ne compte pas pour le routage de la coquille : `/q/<id>/concept?
 
 | Route | Réponse |
 |---|---|
-| `GET /api/ping` | `{app: "course-quiz", schema, root, api: 4, features: ["parts", "themes", "stats", "chat", "autograde", "prefs", "slides", "cheatsheet", "trash"], user}` ; `user` = prénom d'affichage local : `$QUIZ_USER_NAME`, sinon 1er mot du champ GECOS, sinon login avec majuscule initiale ; `null` si rien |
+| `GET /api/ping` | `{app: "course-quiz", schema, root, api: 4, features: ["parts", "themes", "stats", "chat", "autograde", "prefs", "slides", "cheatsheet", "trash"], user}` ; `user` = prénom d'affichage local : `$QUIZ_USER_NAME`, sinon 1er mot du champ GECOS, sinon login avec majuscule initiale ; `null` si rien ; `broken_modules` : `{nom: message}`, présent seulement si un module d'API n'importe pas (voir ci-dessous) |
 | `GET /api/prefs` | `{archived: [slug, …]}` : préférences de l'interface, lues dans `<root>/.course-quiz/prefs.json` (`scripts/prefs.py`) ; fichier absent ou illisible → `{archived: []}` ; entrées invalides ignorées |
 | `PUT /api/prefs` | corps `{archived: [slug, …]}` → `200 {archived}` (liste dédoublonnée dans l'ordre) ; chaque slug `^[A-Za-z0-9_.:-]{1,120}$`, au plus 500, sinon 400 ; écriture atomique sous verrou, champs inconnus du fichier conservés ; mêmes garanties que les autres écritures (Host, Origin, 415, 413) |
 | `GET /api/index` | `{schema_version, root, generated_at, courses: [{key, id, name, semester, quizzes: [Q]}]}` |
@@ -347,14 +347,14 @@ Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (
 
 ### Modules d'API (`API_MODULES`) et primitives du serveur
 
-Les fonctionnalités `slides` et `cheatsheet` vivent dans `scripts/<nom>.py` (`API_MODULES = ("slides", "cheatsheet")`), importés à la demande : un module absent n'existe pas (`404`), un module cassé répond `500 {error}` sans empêcher les autres. Aucun cache négatif : ajouter le fichier suffit, sans redémarrer.
+Les fonctionnalités `slides` et `cheatsheet` vivent dans `scripts/<nom>.py` (`API_MODULES = ("slides", "cheatsheet")`), importés à la demande : un module absent n'existe pas (`404`), un module cassé (import raté : erreur de syntaxe, dépendance manquante ; protocole non respecté ; `matches()` qui lève) est mis de côté sans empêcher les autres : `/api/ping`, les routes intégrées et l'autre module répondent normalement, la panne est écrite dans le journal (et, pour un import ou un protocole en défaut, dans `/api/ping` sous `broken_modules` ; une exception de `matches()` n'est que journalisée), et seules les routes que ce module déclare dans `API_MODULE_ROUTES` (`serve.py` : `slides` → `quizzes/*/slides…`, `cheatsheet` → `courses/*/cheatsheet…`, `*` = un segment quelconque) répondent `500 {error}`. Un module qui change de routes met `API_MODULE_ROUTES` à jour. Aucun cache négatif pour un module absent : ajouter le fichier suffit, sans redémarrer ; un module cassé n'est ré-importé que lorsque son fichier change (le corriger suffit ; après l'installation d'une dépendance manquante, toucher le fichier).
 
 | Élément | Contrat |
 |---|---|
-| `matches(method, parts)` | `True` si le module traite la requête ; `parts` = segments du chemin **après** `api` (`/api/slides/ma1-x/deck.pdf` → `["slides", "ma1-x", "deck.pdf"]`) |
+| `matches(method, parts)` | `True` si le module traite la requête ; `parts` = segments du chemin **après** `api` (`/api/quizzes/<id>/slides/<deck>.pdf` → `["quizzes", "<id>", "slides", "<deck>.pdf"]`) |
 | `handle(h, method, parts)` | répond par `h.send(status, obj)`, `h.send_bytes(status, body, ctype, headers=None)` ou `h.send_ranged(body, ctype, headers=None)` (200, 206 `Content-Range`, 416 ; `Accept-Ranges: bytes`) ; `h.read_json()` lit le corps (objet JSON, ou `None` après avoir répondu l'erreur 400 / 413 / 415) |
 | `BODY_REQUIRED` (facultatif) | booléen ou `callable(method, parts)` ; défaut : vrai pour POST / PUT / PATCH, faux pour DELETE. Un corps requis ou non vide qui n'est pas `application/json` → 415 ; `Content-Length` > 1 Mo ou invalide → 413 ; un POST sans corps (ex. `/stop` du chat) doit donc envoyer `{}` |
-| Garde-fous communs | `Host` (403), `Origin` pour POST / PUT / PATCH / DELETE (403), segment suspect (non imprimable, `/`, `\`, `.`, `..`) → 404, `matches` ou import qui lève → 500 |
+| Garde-fous communs | `Host` (403), `Origin` pour POST / PUT / PATCH / DELETE (403), segment suspect (non imprimable, `/`, `\`, `.`, `..`) → 404, import ou `matches` qui lève → 500 sur les seules routes de `API_MODULE_ROUTES` du module fautif |
 | `send(…, headers)` | les en-têtes passés remplacent `Cache-Control` et `X-Content-Type-Options` par défaut |
 | `parse_range(header, size)` | `(début, fin)` inclusifs, `None` (pas de plage) ou `"unsatisfiable"` |
 | `DELETE` | `/api/prefs`, `ping`, `index`, `stats` → 405 ; hors modules, tout autre `/api/…` → 404 ; hors `/api/` → 405 |

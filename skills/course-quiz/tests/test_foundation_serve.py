@@ -122,6 +122,14 @@ class TestAssets(ServerCase):
                      "/assets/../a.js", "/assets/sub%2fdeep.js", "/assets/vendor/katex/katex.min.js"):
             self.assertEqual(self.req("GET", path)[0], 404, path)
 
+    def test_trailing_or_doubled_slash_is_404(self):
+        """Régression : /assets/a.js/ répondait 200 (path_parts() ignore les segments vides). Un « // » initial est déjà
+        ramené à « / » par http.server lui-même."""
+        self.assertEqual(self.req("GET", "/assets/a.js")[0], 200)
+        for path in ("/assets/a.js/", "/assets//a.js", "/assets/a.js//", "/assets/a.js/?x=1"):
+            self.assertEqual(self.req("GET", path)[0], 404, path)
+        self.assertEqual(self.req("GET", "/assets/a.js?v=3")[0], 200)            # query string : toujours ignorée
+
     def test_missing_valid_name_is_404(self):
         self.assertEqual(self.req("GET", "/assets/absent.js")[0], 404)
         self.assertEqual(self.req("GET", "/assets/absent.css")[0], 404)
@@ -193,18 +201,114 @@ class TestApiModules(ServerCase):
         self.assertEqual(self.req("GET", "/api/ping")[1]["module"], "fake")
 
     def test_other_import_error_is_not_masked(self):
-        with mock.patch.object(serve, "API_MODULES", ("fakeboom", "fakeapi")):
-            st, err, _ = self.req("GET", "/api/fake/x")
-        self.assertEqual(st, 500)
-        self.assertIn("ModuleNotFoundError", err["error"])
-        self.assertIn("dependance_inexistante_xyz", err["error"])
-        self.assertNotIn("fakeboom", sys.modules)              # un import raté ne laisse rien derrière lui
-        with mock.patch.object(serve, "API_MODULES", ("fakeboom",)):                     # ... et ne se met pas en cache
-            self.assertEqual(self.req("POST", "/api/fake/x", {})[0], 500)
-        with mock.patch.object(serve, "API_MODULES", ("fakebad", "fakeapi")):
-            st, err, _ = self.req("GET", "/api/fake/x")
+        """Un module cassé répond 500 {error} sur les routes qu'il revendique : jamais ignoré en silence."""
+        routes = {"fakeboom": ("boomroute",), "fakebad": ("badroute",)}
+        with mock.patch.object(serve, "API_MODULES", ("fakeboom", "fakeapi")), \
+                mock.patch.object(serve, "API_MODULE_ROUTES", routes):
+            st, err, _ = self.req("GET", "/api/boomroute/x")
+            self.assertEqual(st, 500)
+            self.assertIn("ModuleNotFoundError", err["error"])
+            self.assertIn("dependance_inexistante_xyz", err["error"])
+            self.assertIn("fakeboom", err["error"])
+            self.assertNotIn("fakeboom", sys.modules)          # un import raté ne laisse rien derrière lui
+            self.assertEqual(self.req("POST", "/api/boomroute/x", {})[0], 500)       # ... ni ne passe en cache de succès
+        with mock.patch.object(serve, "API_MODULES", ("fakebad", "fakeapi")), \
+                mock.patch.object(serve, "API_MODULE_ROUTES", routes):
+            st, err, _ = self.req("GET", "/api/badroute/x")
         self.assertEqual(st, 500)
         self.assertIn("handle", err["error"])
+
+    def test_broken_module_does_not_take_down_the_others(self):
+        """Régression : un module qui n'importe pas ne doit pas faire répondre 500 à /api/ping, aux routes intégrées
+        ni à l'autre module (schema.md : « sans empêcher les autres »), et doit rester visible dans /api/ping."""
+        for order in (("fakeboom", "fakeapi"), ("fakeapi", "fakeboom"), ("fakebad", "fakeapi")):
+            broken = next(n for n in order if n != "fakeapi")
+            with self.subTest(order=order), mock.patch.object(serve, "API_MODULES", order), \
+                    mock.patch.object(serve, "API_MODULE_ROUTES", {broken: ("brokenroute",)}):
+                st, ping, _ = self.req("GET", "/api/ping")
+                self.assertEqual((st, ping["app"]), (200, "course-quiz"))
+                self.assertEqual(list(ping["broken_modules"]), [broken])
+                self.assertIn("dependance_inexistante_xyz" if broken == "fakeboom" else "handle",
+                              ping["broken_modules"][broken])
+                self.assertEqual(self.req("GET", "/api/index")[0], 200)
+                self.assertEqual(self.req("GET", "/api/stats")[0], 200)
+                self.assertEqual(self.req("GET", "/api/prefs")[0], 200)
+                self.assertEqual(self.req("GET", "/api/nope")[0], 404)           # route inconnue : 404, pas 500
+                st, body, _ = self.req("GET", "/api/fake/x")                     # l'autre module répond
+                self.assertEqual((st, body["module"]), (200, "fake"))
+                self.assertEqual(self.req("POST", "/api/fake/x", {})[0], 200)
+                self.assertEqual(self.req("GET", "/api/brokenroute")[0], 500)    # seule sa propre route est en erreur
+            serve.reset_api_modules()
+            self.fake = serve.load_api_module("fakeapi")
+
+    def test_real_module_names_broken_slides_keeps_cheatsheet_and_builtin_routes(self):
+        """Le scénario relevé : scripts/slides.py casse à l'import, scripts/cheatsheet.py est sain."""
+        write_module(self.mods, "slides", "import dependance_inexistante_xyz\n")
+        write_module(self.mods, "cheatsheet", textwrap.dedent("""
+            def matches(method, parts):
+                return parts[:1] == ["courses"] and parts[2:3] == ["cheatsheet"]
+            def handle(h, method, parts):
+                h.send(200, {"module": "cheatsheet", "parts": parts})
+        """))
+        for name in ("slides", "cheatsheet"):          # les vrais modules (autres tests, phases suivantes) sont mis de côté
+            self.addCleanup(lambda n=name, kept=sys.modules.pop(name, None): (
+                sys.modules.pop(n, None), kept is None or sys.modules.__setitem__(n, kept)))
+        with mock.patch.object(serve, "API_MODULES", ("slides", "cheatsheet")):
+            serve.reset_api_modules()
+            for path in ("/api/ping", "/api/index", "/api/stats"):
+                self.assertEqual(self.req("GET", path)[0], 200, path)
+            st, body, _ = self.req("GET", "/api/courses/ma1-x/cheatsheet")
+            self.assertEqual((st, body["module"]), (200, "cheatsheet"))
+            st, err, _ = self.req("GET", "/api/quizzes/abc/slides")
+            self.assertEqual(st, 500)
+            self.assertIn("slides", err["error"])
+            self.assertIn("dependance_inexistante_xyz", err["error"])
+            self.assertEqual(self.req("GET", "/api/quizzes/abc")[0], 404)        # route intégrée voisine : pas de 500
+            self.assertIn("slides", self.req("GET", "/api/ping")[1]["broken_modules"])
+
+    def test_broken_module_is_not_reimported_until_its_file_changes(self):
+        """Pas de ré-import à chaque requête (sinon le coût d'un import raté frappe toutes les routes) ; corriger le
+        fichier suffit, sans redémarrer."""
+        counter = self.mods / "imports.txt"
+        write_module(self.mods, "fakeflaky",
+                     f"with open({str(counter)!r}, 'a') as f:\n    f.write('x')\nimport dependance_inexistante_xyz\n")
+        self.addCleanup(sys.modules.pop, "fakeflaky", None)
+        with mock.patch.object(serve, "API_MODULES", ("fakeflaky", "fakeapi")), \
+                mock.patch.object(serve, "API_MODULE_ROUTES", {"fakeflaky": ("flaky",)}):
+            for _ in range(3):
+                self.assertEqual(self.req("GET", "/api/flaky")[0], 500)
+                self.assertEqual(self.req("GET", "/api/ping")[0], 200)
+            self.assertEqual(counter.read_text(), "x")                          # un seul import tenté
+            write_module(self.mods, "fakeflaky", "def matches(m, p):\n    return p == ['flaky']\n"
+                                                 "def handle(h, m, p):\n    h.send(200, {'flaky': 'fixed'})\n")
+            self.assertEqual(self.req("GET", "/api/flaky"), (200, {"flaky": "fixed"}, mock.ANY))
+            self.assertNotIn("broken_modules", self.req("GET", "/api/ping")[1])
+
+    def test_matches_error_is_contained(self):
+        """matches() qui lève : 500 seulement sur la route qu'il revendique, jamais sur les autres."""
+        write_module(self.mods, "fakematch", "def matches(m, p):\n    raise RuntimeError('matches cassé')\n"
+                                             "def handle(h, m, p):\n    pass\n")
+        self.addCleanup(sys.modules.pop, "fakematch", None)
+        with mock.patch.object(serve, "API_MODULES", ("fakematch", "fakeapi")), \
+                mock.patch.object(serve, "API_MODULE_ROUTES", {"fakematch": ("matchroute", "*")}):
+            self.assertEqual(self.req("GET", "/api/ping")[0], 200)
+            self.assertEqual(self.req("GET", "/api/fake/x")[0], 200)
+            st, err, _ = self.req("GET", "/api/matchroute/a/b")
+            self.assertEqual(st, 500)
+            self.assertIn("matches cassé", err["error"])
+            self.assertEqual(self.req("GET", "/api/matchroute")[0], 404)       # préfixe trop court : non revendiqué
+
+    def test_route_claimed(self):
+        with mock.patch.object(serve, "API_MODULE_ROUTES", {"m": ("quizzes", "*", "slides")}):
+            self.assertTrue(serve.route_claimed("m", ["quizzes", "q1", "slides"]))
+            self.assertTrue(serve.route_claimed("m", ["quizzes", "q1", "slides", "d", "pages", "3.png"]))
+            self.assertFalse(serve.route_claimed("m", ["quizzes", "q1"]))
+            self.assertFalse(serve.route_claimed("m", ["quizzes", "q1", "other"]))
+            self.assertFalse(serve.route_claimed("m", []))
+            self.assertFalse(serve.route_claimed("unknown", ["quizzes", "q1", "slides"]))
+        self.assertTrue(serve.route_claimed("slides", ["quizzes", "q1", "slides"]))
+        self.assertTrue(serve.route_claimed("cheatsheet", ["courses", "ma1-x", "cheatsheet", "jobs", "j1"]))
+        self.assertFalse(serve.route_claimed("cheatsheet", ["courses", "ma1-x", "quizzes"]))
 
     def test_module_added_later_is_picked_up(self):
         """Pas de cache négatif : un module écrit après le démarrage est vu sans redémarrer."""
