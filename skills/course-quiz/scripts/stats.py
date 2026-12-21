@@ -13,6 +13,9 @@ Forme de build(root) :
    semesters: [{key, label, kpis, courses: [Course]}]}
   M  = {score, max, pending, graded_max, percent, level} ; MP = M + {by_part: {core: M, deep: M}}
   Course = {key, slug, id, name, semester, kpis, mastery: MP, trend, weakest, keywords, themes, quizzes}
+  Course.quizzes[] = {id, title, label, created_at, keywords, themes, questions, max_points, attempts, parts, mastery,
+           time_s} ; time_s = temps total passé sur le quiz (somme de quizlib.attempt_time sur toutes ses tentatives,
+           durées inconnues ou peu fiables ignorées) ; Kpis.study_time_s en est la somme sur le périmètre
   Theme  = {id, label, keywords, mastery: MP, quizzes, concepts, questions: [QT]}
   QT     = {quiz_id, question_id, part, type, prompt, max_points, score, pending, correct, attempt_id} : TOUTES les
            questions du cours rattachées au thème, répondues ou non, dans l'ordre du cours (ordre de Course.quizzes,
@@ -266,7 +269,6 @@ def _load_attempt(quiz, qd, path, root, errors):
         by_part[p], nonempty[p] = m, answered
     at = att["submitted_at"] if _text(att.get("submitted_at")) else None
     ts = _ts(at)
-    duration = att.get("duration_s")
     return {
         "id": att["attempt_id"] if _text(att.get("attempt_id")) else f"{qd['id']}@{path.stem}",
         "key": rel, "at": at, "ts": ts,
@@ -274,7 +276,7 @@ def _load_attempt(quiz, qd, path, root, errors):
         "order": (ts if ts is not None else (_stem_ts(path.stem) or NEG_INF), _natural(path.stem)),
         "status": att.get("status"), "parts": parts, "total": total, "by_part": by_part,
         "nonempty": nonempty, "results": results, "hints": hints, "hints_total": ql.hints_total(att),
-        "duration": float(duration) if _num(duration) and duration > 0 else 0.0,
+        "duration": float(ql.attempt_time(att) or 0),     # temps actif ; durée mur-à-mur d'une ancienne tentative > 3 h : ignorée
     }
 
 
@@ -517,7 +519,8 @@ def _course(key, qds):
                      "themes": [t["id"] for t in d["themes"]]
                      + ([AUTRES] if any(i["theme"] == AUTRES for i in d["info"].values()) else []),
                      "questions": d["count"], "max_points": d["max_points"], "attempts": len(d["attempts"]),
-                     "parts": d["parts"], "mastery": d["mp"].out()} for d in qds],
+                     "parts": d["parts"], "mastery": d["mp"].out(),
+                     "time_s": int(round(sum(a["duration"] for a in d["attempts"])))} for d in qds],
     }
     return course, course_k
 

@@ -583,7 +583,8 @@ class Handler(BaseHTTPRequestHandler):
             if errors:
                 return self.error(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid quiz")
             started = data.get("started_at") if isinstance(data.get("started_at"), str) else None
-            attempt = ql.new_attempt(quiz, entry["path"], data.get("answers"), started, parts=keys, hints=data.get("hints"))
+            attempt = ql.new_attempt(quiz, entry["path"], data.get("answers"), started, parts=keys, hints=data.get("hints"),
+                                     active_s=data.get("active_s"))     # temps actif (s) mesuré par la page ; invalide → ignoré
             with WRITE_LOCK:
                 path, attempt_id = ql.create_attempt_file(entry["dir"], quiz["id"], attempt)
             body = {"attempt_id": attempt_id, "status": attempt["status"], "totals": attempt["totals"],

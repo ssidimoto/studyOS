@@ -1431,7 +1431,21 @@ def compute(quiz, attempt):
     return attempt
 
 
-def new_attempt(quiz, quiz_path, raw_answers, started_at=None, submitted_at=None, parts=None, hints=None):
+ACTIVE_MAX_S = 86_400        # un jour : plafond d'un temps actif accepté (active_s) ou lu (attempt_time)
+LEGACY_MAX_S = 10_800        # 3 h : au-delà, une durée mur-à-mur d'ancienne tentative n'est pas un temps de travail
+
+
+def sanitize_active_s(value):
+    """Temps actif envoyé par la page (secondes) : entier ≥ 0, plafonné à ACTIVE_MAX_S ; None si absent ou invalide
+    (booléen, chaîne, flottant, négatif : on retombe alors sur la durée mur-à-mur)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return min(value, ACTIVE_MAX_S)
+
+
+def new_attempt(quiz, quiz_path, raw_answers, started_at=None, submitted_at=None, parts=None, hints=None, active_s=None):
+    """Nouvelle tentative. `active_s` (temps passé page ouverte, mesuré par le navigateur) valide → duration_s = active_s
+    et duration_kind = "active" ; sinon (ancien client) duration_s = submitted_at − started_at, sans duration_kind."""
     parts = parse_parts(parts)
     answers = sanitize_answers(quiz, raw_answers, parts)
     submitted = submitted_at or now_iso()
@@ -1441,6 +1455,9 @@ def new_attempt(quiz, quiz_path, raw_answers, started_at=None, submitted_at=None
             duration = max(0, int((datetime.fromisoformat(submitted) - datetime.fromisoformat(started_at)).total_seconds()))
     except (TypeError, ValueError):
         started_at = None
+    active = sanitize_active_s(active_s)
+    if active is not None:
+        duration = active
     attempt = {
         "schema_version": SCHEMA_VERSION,
         "attempt_id": None,
@@ -1450,6 +1467,7 @@ def new_attempt(quiz, quiz_path, raw_answers, started_at=None, submitted_at=None
         "started_at": started_at if isinstance(started_at, str) else None,
         "submitted_at": submitted,
         "duration_s": duration,
+        **({"duration_kind": "active"} if active is not None else {}),
         "parts": parts,
         "hints": sanitize_hints(quiz, hints, parts),
         "status": "submitted",
@@ -1631,6 +1649,24 @@ def hints_total(attempt):
     return sum(n for n in h.values() if isinstance(n, int) and not isinstance(n, bool)) if isinstance(h, dict) else 0
 
 
+def attempt_time(att):
+    """Temps passé sur une tentative, en secondes entières, ou None si inconnu ou peu fiable.
+
+    `duration_kind == "active"` : temps actif mesuré par la page (borné à ACTIVE_MAX_S). Tentative ancienne (sans
+    duration_kind) : durée mur-à-mur submitted_at − started_at, qui compte aussi les jours où l'onglet est resté
+    ouvert ; retenue seulement si elle ne dépasse pas LEGACY_MAX_S (3 h), sinon None. Les totaux (index, stats) et
+    la page de résultats passent par cette fonction, jamais par duration_s brut."""
+    if not isinstance(att, dict):
+        return None
+    d = att.get("duration_s")
+    if isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d) or d < 0:
+        return None
+    d = int(round(d))
+    if att.get("duration_kind") == "active":
+        return min(d, ACTIVE_MAX_S)
+    return d if d <= LEGACY_MAX_S else None
+
+
 def quiz_changed(entry, attempt):
     """Le quiz a-t-il changé depuis la tentative (ni son sha256 d'origine, ni celui du dernier regrade) ?"""
     sha = sha256_file(entry["path"])
@@ -1652,7 +1688,7 @@ def index(root=EPFL_ROOT):
         key = course.get("dir") or str(qdir.parent.parent.relative_to(root))
         c = courses.setdefault(key, {"key": key, "id": course.get("id"), "name": course.get("name") or key,
                                      "semester": course.get("semester"), "quizzes": []})
-        attempts = []
+        attempts, time_total = [], 0
         for ap in attempt_paths(qdir):
             try:
                 att = load_json(ap)
@@ -1660,9 +1696,11 @@ def index(root=EPFL_ROOT):
                 attempts.append({"file": ap.name, "error": str(exc)})
                 continue
             t = att.get("totals") or {}
+            time_s = attempt_time(att)
+            time_total += time_s or 0
             attempts.append({
                 "attempt_id": att.get("attempt_id"), "submitted_at": att.get("submitted_at"),
-                "duration_s": att.get("duration_s"), "status": att.get("status"),
+                "duration_s": att.get("duration_s"), "time_s": time_s, "status": att.get("status"),
                 "score": t.get("score"), "max": t.get("max"), "percent": t.get("percent"),
                 "pending_points": t.get("pending_points"),
                 "by_part": t.get("by_part"), "quiz_revision": att.get("quiz_revision"),
@@ -1681,7 +1719,7 @@ def index(root=EPFL_ROOT):
             "minutes": estimate_minutes(quiz), "note_status": note_status(quiz),
             "concepts": quiz.get("concepts") or [], "themes": theme_labels(quiz), "keywords": keywords_of(quiz),
             "part_summary": part_summary(quiz), "error": "; ".join(errors[:3]) if errors else None,
-            "attempts": attempts,
+            "time_s": time_total, "attempts": attempts,
         })
     out = sorted(courses.values(), key=lambda c: (c.get("semester") or "~", c["name"]))
     for c in out:
@@ -1778,3 +1816,4 @@ def find_course(root, slug):
         return {"key": key, "id": match[1], "name": name, "semester": match[0], "dir": course_dir,
                 "quizzes_dir": quizzes_dir}
     return None
+
