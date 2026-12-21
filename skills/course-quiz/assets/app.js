@@ -978,7 +978,9 @@ function questionInput(q, a, setAns, L, hints = 0) {
 
 const GRADE_POLL_MS = 1200;
 const gradingActive = (job) => ["queued", "running"].includes(job?.state);
-const gradeSig = (g) => JSON.stringify([g?.result, g?.claude?.criteria, g?.claude?.feedback]);
+/* Signature d'une note : la carte n'est remplacée que si elle change. `partial` (demi-points) y est : une note qui
+   n'arrive que sous forme de crédit partiel doit aussi rafraîchir la carte. */
+const gradeSig = (g) => JSON.stringify([g?.result, g?.claude?.criteria, g?.claude?.partial, g?.claude?.feedback]);
 
 function renderAttempt(app, data, view) {
   clearTimeout(renderAttempt._poll);
@@ -1007,7 +1009,8 @@ function renderAttempt(app, data, view) {
   /* réponses rédigées pas encore notées par Claude */
   const waiting = () => questions.filter((q) => (st.data.attempt.grading[q.id]?.result?.pending || 0) > 0);
 
-  const makeCard = (q) => resultCard(q, st.data.attempt, L, { hints: hints[q.id], themeLink: themeLink(q), job: st.job });
+  const makeCard = (q) => resultCard(q, st.data.attempt, L, { hints: hints[q.id], themeLink: themeLink(q), job: st.job,
+    contentStyle: quiz.content_style });
 
   const nodes = [...view.head(st.job), scoreBox, view.note || null, status,
     data.quiz_changed ? el("p", { class: "notice warn" }, `The quiz has changed since this attempt${
@@ -1216,9 +1219,105 @@ function toggleDrawer(e) {
   t.setAttribute("aria-expanded", String(open));
 }
 
+// ------------------------------------------------------------------ carte de correction : fonctions pures
+
+/** QCM corrigé : une ligne par option, dans l'ordre du quiz. Pur.
+    verdict : "hit" cochée et juste · "wrong" cochée et fausse · "miss" juste mais non cochée · "ok" fausse et non cochée
+    (bien laissée vide : neutre). `correct` = l'option est une bonne réponse (l'étiquette Vrai / Faux de la carte). */
+function optionRows(q, answer) {
+  if (!q || (q.type !== "single" && q.type !== "multi")) return [];
+  const a = answer || {};
+  const picked = new Set(q.type === "single" ? (a.choice ? [a.choice] : []) : Array.isArray(a.choices) ? a.choices : []);
+  const key = new Set([].concat(q.answer?.correct ?? []));
+  return (q.options || []).map((o) => {
+    const chosen = picked.has(o.id);
+    const correct = key.has(o.id);
+    return { id: o.id, text: o.text, chosen, correct, verdict: chosen ? (correct ? "hit" : "wrong") : correct ? "miss" : "ok" };
+  });
+}
+
+/** Texte lu par un lecteur d'écran pour une ligne de QCM (la couleur ne suffit pas). Pur. */
+function optionSrText(row) {
+  return `${row.chosen ? "chosen" : "not chosen"}, ${row.correct ? "correct" : "incorrect"}${row.verdict === "miss" ? " (missed)" : ""}`;
+}
+
+/** Crédit partiel valide : un nombre dans ]0,1[, sinon null. */
+const partialCredit = (v) => (typeof v === "number" && v > 0 && v < 1 ? v : null);
+const isPlainObject = (o) => !!o && typeof o === "object" && !Array.isArray(o);
+
+/** Crédit de chaque critère d'un barème ({id: 0..1}) ; null tant que rien n'est noté. Pur.
+    g = couches de la question. Sources, dans l'ordre : claude.criteria (critères pleins) + claude.partial (demi-points,
+    contrat §1 : {id: 0.5}), sinon self.criteria (anciennes tentatives, jamais de partial), sinon result.rubric_credit.
+    Un critère à la fois plein et partiel compte pour plein ; un partial hors de ]0,1[ est ignoré (0). */
+function rubricCredits(g, rubric) {
+  const ids = (rubric || []).map((r) => r.id);
+  const claude = g?.claude || {};
+  const own = (o, k) => (isPlainObject(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+  let full = null;
+  let partial = null;
+  if (Array.isArray(claude.criteria)) { full = new Set(claude.criteria); partial = claude.partial; }
+  else if (g?.result?.rubric_by === "self" && Array.isArray(g?.self?.criteria)) full = new Set(g.self.criteria);
+  if (full) return Object.fromEntries(ids.map((id) => [id, full.has(id) ? 1 : partialCredit(own(partial, id)) ?? 0]));
+  const rc = g?.result?.rubric_credit;
+  if (isPlainObject(rc) && Object.values(rc).every((v) => typeof v === "number" && v >= 0 && v <= 1)) {
+    return Object.fromEntries(ids.map((id) => [id, own(rc, id) ?? 0]));
+  }
+  return null;
+}
+
+/** Lignes de critères d'une réponse rédigée. Pur.
+    mark : "ok" (✓ plein) · "half" (½ partiel) · "ko" (✗ 0) · "na" (○ pas encore noté) ; pts = « 2 pts », « 1 / 2 pts »
+    (partiel) ou « 0 / 2 pts » (raté). Sans `partial`, le résultat est celui d'avant les demi-points. */
+function rubricRows(g, rubric) {
+  const credits = rubricCredits(g, rubric);
+  return (rubric || []).map((r) => {
+    const points = Number(r.points) || 0;
+    const credit = credits ? credits[r.id] ?? 0 : null;
+    const mark = credit === null ? "na" : credit >= 1 ? "ok" : credit > 0 ? "half" : "ko";
+    const earned = credit === null ? null : Math.round(points * credit * 100) / 100;
+    return { id: r.id, criterion: r.criterion, points, credit, mark, earned,
+      glyph: { ok: "✓", ko: "✗", na: "○" }[mark] || (credit === 0.5 ? "½" : "◐"),
+      pts: mark === "ok" || mark === "na" ? ptsLabel(points) : `${fmt(earned)} / ${ptsLabel(points)}` };
+  });
+}
+
+/** Où va le texte de correction d'une question à barème : "direct" (quiz content_style 2 : l'explication est la
+    correction complète, affichée sans tiroir) · "drawer" (ancien quiz : réponse modèle + explication repliées) · "none". Pur. */
+function correctionMode(q, contentStyle) {
+  const holder = (q?.type === "tf" ? q.answer?.justify : q?.answer) || {};
+  if (contentStyle === 2 && q?.explanation) return "direct";
+  return holder.model_answer || q?.explanation ? "drawer" : "none";
+}
+
+/** Lecture d'écran des marques ✓ ½ ✗ ○ (les glyphes seuls ne sont pas fiables). */
+const TICK_LABEL = { ok: "correct", half: "half credit", ko: "incorrect", na: "not graded yet" };
+
+/** QCM en correction : TOUTES les options avec ta réponse (case ou radio en lecture seule), l'étiquette Vrai / Faux
+    (= l'option est une bonne réponse ou non), la couleur du résultat et le retour de l'option, sans tiroir. */
+function optionList(q, a, L) {
+  const fb = q.option_feedback || {};
+  const rows = optionRows(q, a);
+  const mine = q.type === "single" ? (a.choice ? 1 : 0) : (a.choices || []).length;
+  const list = el("div", { class: `opt-list ${q.type === "single" ? "radio" : "check"}`, role: "list", "aria-label": "Options and correction" },
+    rows.map((r) => el("div", { class: `opt-row opt-${r.verdict}`, role: "listitem" },
+      el("span", { class: "sr-only" }, `${optionSrText(r)}. `),
+      el("span", { class: "opt-box", "aria-hidden": "true" }),
+      el("div", { class: "opt-body" },
+        el("div", { class: "opt-text" }, el("b", {}, `${r.id}) `), el("span", { class: "md", html: mdInline(r.text) })),
+        fb[r.id] ? el("div", { class: "opt-fb md", html: mdInline(fb[r.id]) }) : null),
+      el("span", { class: "opt-side", "aria-hidden": "true" },
+        r.verdict === "miss" ? el("span", { class: "opt-tag" }, "missed") : null,
+        el("span", { class: `opt-truth ${r.correct ? "t" : "f"}` }, r.correct ? L.t : L.f)))));
+  return el("div", { class: "a a-opts" }, el("div", { class: "l" }, "Your answer"),
+    mine ? null : el("div", { class: "muted" }, "No answer."), list,
+    el("p", { class: "opt-legend" }, el("b", {}, L.t), " = a correct option · ", el("b", {}, L.f), " = not a correct option"));
+}
+
 /* Carte d'une question corrigée : ta réponse, puis la correction en deux segments. Barre violette : le texte écrit
    par Claude (retour, ou attente pendant la correction). Barre sauge : la correction fixe (verdict attendu, barème
-   ✓/✗, bonne réponse, explication ; réponse modèle repliée). Les points sont en haut à droite. opts : {hints, themeLink, job}. */
+   ✓ / ½ / ✗, explication ; réponse modèle repliée sur les anciens quiz). QCM : toutes les options, avec ta réponse,
+   Vrai / Faux et le retour de chaque option (optionList). Les points sont en haut à droite.
+   opts : {hints, themeLink, job, contentStyle} ; contentStyle = quiz.content_style (2 : l'explication est la correction complète). */
 function resultCard(q, attempt, L, opts = {}) {
   const a = attempt.answers[q.id] || {};
   const g = attempt.grading[q.id] || {};
@@ -1241,24 +1340,21 @@ function resultCard(q, attempt, L, opts = {}) {
   if (q.context) card.append(mdEl(q.context, "md ctx"));
   card.append(mdEl(q.prompt, "md q"));
 
-  const optLine = (id) => {
-    const o = (q.options || []).find((x) => x.id === id);
-    return el("span", {}, el("b", {}, `${id}) `), o ? el("span", { class: "md", html: mdInline(o.text) }) : null);
-  };
   const none = (txt = "No answer.") => el("div", { class: "muted" }, txt);
 
-  // ta réponse
-  const yours = el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"));
-  const chosen = q.type === "single" ? (a.choice ? [a.choice] : []) : q.type === "multi" ? a.choices || [] : [];
-  if (q.type === "single" || q.type === "multi") yours.append(...(chosen.length ? chosen.map((id) => el("div", {}, optLine(id))) : [none()]));
-  else if (q.type === "tf") {
-    yours.append(typeof a.value === "boolean" ? el("div", {}, el("b", {}, a.value ? L.t : L.f)) : none());
-    // quiz complet (correction) : la justification attendue est décrite dans answer.justify
-    const just = String(a.text || "").trim();
-    if ((q.justify || ans.justify) && (just || typeof a.value === "boolean")) yours.append(just ? el("div", { class: "user-text" }, a.text) : none("No justification."));
-  } else if (q.type === "numeric") yours.append(a.raw ? el("div", {}, `${a.raw}${q.unit ? ` ${q.unit}` : ""}`) : none());
-  else if (q.type === "open") yours.append(String(a.text || "").trim() ? el("div", { class: "user-text" }, a.text) : none("No answer (0 pts)."));
-  card.append(yours);
+  // ta réponse (QCM : la liste complète des options tient lieu de réponse)
+  if (q.type === "single" || q.type === "multi") card.append(optionList(q, a, L));
+  else {
+    const yours = el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"));
+    if (q.type === "tf") {
+      yours.append(typeof a.value === "boolean" ? el("div", {}, el("b", {}, a.value ? L.t : L.f)) : none());
+      // quiz complet (correction) : la justification attendue est décrite dans answer.justify
+      const just = String(a.text || "").trim();
+      if ((q.justify || ans.justify) && (just || typeof a.value === "boolean")) yours.append(just ? el("div", { class: "user-text" }, a.text) : none("No justification."));
+    } else if (q.type === "numeric") yours.append(a.raw ? el("div", {}, `${a.raw}${q.unit ? ` ${q.unit}` : ""}`) : none());
+    else if (q.type === "open") yours.append(String(a.text || "").trim() ? el("div", { class: "user-text" }, a.text) : none("No answer (0 pts)."));
+    card.append(yours);
+  }
 
   const corr = el("div", { class: "corr" });
   const text = String(a.text || "").trim();
@@ -1274,8 +1370,9 @@ function resultCard(q, attempt, L, opts = {}) {
 
   // barre sauge : la correction fixe
   const fix = el("div", { class: "sg sg-fix" });
-  const line = (mark, content, pts = null) => el("div", { class: `k${mark === "ko" ? " miss" : ""}${mark === "na" ? " todo" : ""}` },
-    el("span", { class: `tick ${mark}` }, { ok: "✓", ko: "✗", na: "○" }[mark]), content, pts ? el("span", { class: "cp" }, pts) : null);
+  const line = (mark, content, pts = null, glyph = null) => el("div", { class: `k${mark === "ko" ? " miss" : ""}${mark === "na" ? " todo" : ""}${mark === "half" ? " half" : ""}` },
+    el("span", { class: `tick ${mark}`, role: "img", "aria-label": TICK_LABEL[mark] }, glyph || { ok: "✓", ko: "✗", na: "○" }[mark]),
+    content, pts ? el("span", { class: "cp" }, pts) : null);
   const lines = [];
   if (q.type === "tf") {
     const ok = typeof a.value === "boolean" && a.value === ans.value;
@@ -1284,24 +1381,12 @@ function resultCard(q, attempt, L, opts = {}) {
       vp ? `${ok ? "" : "0 / "}${ptsLabel(vp)}` : null));
   }
   if (rubric.length) {
-    const crit = Array.isArray(claude.criteria) ? new Set(claude.criteria)
-      : res.rubric_by === "self" && Array.isArray(g.self?.criteria) ? new Set(g.self.criteria) : null;
     if (res.rubric_by === "cap") lines.push(el("p", { class: "cap-note" }, "Wrong verdict: the justification earns no points."));
     else if (text) {
-      for (const r of rubric) {
-        const m = crit ? (crit.has(r.id) ? "ok" : "ko") : "na";
-        lines.push(line(m, el("span", { class: "md", html: mdInline(r.criterion) }), `${m === "ko" ? "0 / " : ""}${ptsLabel(r.points)}`));
-      }
+      for (const r of rubricRows(g, rubric)) lines.push(line(r.mark, el("span", { class: "md", html: mdInline(r.criterion) }), r.pts, r.glyph));
     }
   }
-  if (q.type === "single" || q.type === "multi") {
-    const correct = q.type === "single" ? [ans.correct] : ans.correct || [];
-    const fb = q.option_feedback || {};
-    if (ratio < 0.999) lines.push(...correct.map((id) => line("ok", optLine(id))));
-    for (const id of chosen) {
-      if (!correct.includes(id) && fb[id]) lines.push(line("ko", el("span", {}, el("b", {}, `${id}) `), el("span", { class: "md", html: mdInline(fb[id]) }))));
-    }
-  } else if (q.type === "numeric") {
+  if (q.type === "numeric") {
     const ok = g.auto?.correct;
     const tol = ans.tolerance ? ` ± ${fmt(ans.tolerance)}${ans.relative ? " × |value|" : ""}` : "";
     lines.push(line(ok ? "ok" : "ko", el("span", {}, "Expected: ", el("b", {}, `${fmt(ans.value)}${tol}${ans.unit ? ` ${ans.unit}` : ""}`))));
@@ -1311,17 +1396,16 @@ function resultCard(q, attempt, L, opts = {}) {
 
   const holder = (q.type === "tf" ? ans.justify : ans) || {};
   if (rubric.length) {
-    // réponse modèle et explication : repliées
-    const inner = [holder.model_answer ? mdEl(holder.model_answer, "md model") : null, q.explanation ? mdEl(q.explanation, "md expl") : null].filter(Boolean);
-    if (inner.length) fix.append(drawer(holder.model_answer ? "Model answer" : "Explanation", ...inner));
-  } else {
-    if (q.explanation) fix.append(mdEl(q.explanation, "md expl"));
-    if (q.type === "single" || q.type === "multi") {
-      const others = Object.entries(q.option_feedback || {}).filter(([id]) => !chosen.includes(id));
-      if (others.length) fix.append(drawer("Why the other options are wrong",
-        el("ul", { class: "oth" }, others.map(([id, v]) => el("li", {}, el("b", {}, `${id}) `), el("span", { html: mdInline(v) }))))));
+    const mode = correctionMode(q, opts.contentStyle);
+    if (mode === "direct") {
+      // content_style 2 : l'explication est la correction complète (tous les critères, tous les points de la réponse modèle)
+      fix.append(el("div", { class: "sg-label" }, "Correction"), mdEl(q.explanation, "md expl"));
+    } else if (mode === "drawer") {
+      // ancien quiz : réponse modèle et explication, repliées
+      const inner = [holder.model_answer ? mdEl(holder.model_answer, "md model") : null, q.explanation ? mdEl(q.explanation, "md expl") : null].filter(Boolean);
+      fix.append(drawer(holder.model_answer ? "Model answer" : "Explanation", ...inner));
     }
-  }
+  } else if (q.explanation) fix.append(mdEl(q.explanation, "md expl"));
   if (fix.childNodes.length) corr.append(fix);
   card.append(corr);
 
@@ -1473,5 +1557,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 }
 if (typeof module !== "undefined") {
   module.exports = { md, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
-    nextPart, weekNum, safeRetour, query, answeredIds, isAnswered };
+    nextPart, weekNum, safeRetour, query, answeredIds, isAnswered,
+    gradeSig, optionRows, optionSrText, rubricCredits, rubricRows, correctionMode, resultCard };
 }
