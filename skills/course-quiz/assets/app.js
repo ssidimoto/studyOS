@@ -169,7 +169,7 @@ const ql = (quiz) => QL[quiz.language] || QL.en;
    Pages : "index" {} · "course" {slug} · "themes" {slug, theme_id} · "take" {quiz_id, part} (formulaire d'une
    partie) · "results" {attempt_id} (partie déjà faite sur /q/<id>/<partie>, ou tentative précise sur /a/<id>).
    Réservés (émis par d'autres modules) : "hint:used" {quiz_id, part, qid} (chat.js) · "chat:open" {context, prompt?}.
-   Points d'accroche de la fondation (schema.md, « Points d'accroche (fondation) ») : "take:update" {quiz, part,
+   Points d'accroche de la fondation (schema.md, « Points d'accroche de l'interface ») : "take:update" {quiz, part,
    questions, answered:Set<qid>, draft} (affichage du formulaire, puis à chaque réponse enregistrée : léger et
    idempotent) · "results:update" {attempt, quiz, questions, job} (affichage de la correction, après chaque carte
    rafraîchie et chaque relevé de la correction par Claude). Pages `take` et `attempt` : div.qlayout > div.qmain +
@@ -511,6 +511,10 @@ async function setArchived(slug, on) {
    pas supprimé : DELETE /api/quizzes/<id> déplace son dossier dans <cours>/quizzes/.trash/ (restaurable à la main, ou
    par `quiz.py trash-restore`). Le menu passe par CQ.ui.contextMenu (un seul écouteur contextmenu global). */
 const TRASH_NOTE = "It will be moved to quizzes/.trash/ and can be restored by moving the folder back.";
+/* Un cours n'existe pour l'application que tant qu'il a un quiz (stats.py, /api/index) : supprimer le dernier le fait
+   disparaître, avec sa page et sa cheat sheet (cheatsheet.md reste sur le disque, intacte). */
+const LAST_QUIZ_NOTE = "This is the last quiz of this course: the course, its cheat sheet included, disappears from the app until the quiz is restored. The cheat sheet file itself stays on disk.";
+const isLastQuiz = (course) => ((course && course.quizzes) || []).length <= 1;
 
 /** La page affichée est-elle une page de ce quiz (formulaire, ou correction d'une de ses tentatives) ? Pur. */
 function pageIsQuiz(page, quizId) {
@@ -536,6 +540,7 @@ async function deleteQuiz(id) {
     body: [el("p", {}, el("b", {}, q.title || q.label)),
       el("p", {}, n ? `It has ${n} attempt${n === 1 ? "" : "s"}, which move with it.` : "It has no attempts yet."),
       el("p", {}, TRASH_NOTE),
+      ...(isLastQuiz(course) ? [el("p", {}, LAST_QUIZ_NOTE)] : []),
       ...(unsent ? [el("p", {}, "Answers saved in this browser but not sent are discarded.")] : [])],
     confirmLabel: "Move to trash", cancelLabel: "Cancel", danger: true,
   });
@@ -669,9 +674,12 @@ async function viewHome(app) {
 
 // ------------------------------------------------------------------ page de cours (/c/<slug>) et thématiques
 
+/** En-tête d'un cours : TABLEAU de nœuds sans valeur vide (la bannière « archivé » et le bouton d'archivage sont
+    facultatifs). Un module qui l'étale dans replaceChildren(...) ne doit jamais recevoir de null : replaceChildren le
+    convertit en texte « null » (el() les filtre, pas replaceChildren). */
 function courseHead(c, tab) {
   const done = (c.quizzes || []).reduce((s, q) => s + partsDone(q), 0);
-  const archived = NAV.archived.has(c.slug);
+  const archived = !!NAV && NAV.archived.has(c.slug);
   const m = c.mastery || {};
   return [
     back("/", "Home"),
@@ -691,7 +699,7 @@ function courseHead(c, tab) {
       el("a", { class: tab === "quiz" ? "on" : "", href: courseUrl(c.slug), "aria-current": tab === "quiz" ? "page" : null }, "Quizzes"),
       el("a", { class: tab === "themes" ? "on" : "", href: themesUrl(c.slug), "aria-current": tab === "themes" ? "page" : null }, "Themes"),
       el("a", { class: tab === "cheatsheet" ? "on" : "", href: cheatsheetUrl(c.slug), "aria-current": tab === "cheatsheet" ? "page" : null }, "Cheat sheet")),
-  ];
+  ].filter(Boolean);
 }
 
 /* Page /c/<slug>/cheatsheet quand aucun module ne l'a enregistrée (cheatsheet.js absent ou en erreur). */
@@ -1750,5 +1758,6 @@ if (typeof module !== "undefined") {
   module.exports = { md, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
     nextPart, weekNum, safeRetour, query, answeredIds, isAnswered,
     gradeSig, optionRows, optionSrText, rubricCredits, rubricRows, correctionMode, resultCard,
-    createActiveClock, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, spentLabel, SPENT_MIN_S, pageIsQuiz, TICK_CAP_MS };
+    createActiveClock, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, spentLabel, SPENT_MIN_S, pageIsQuiz, TICK_CAP_MS,
+    courseHead, isLastQuiz, LAST_QUIZ_NOTE };
 }

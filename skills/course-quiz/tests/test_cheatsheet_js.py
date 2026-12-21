@@ -57,6 +57,24 @@ assert.strictEqual(md(E("section", { class: "qq type-single", id: "A2" }, head, 
   "Tech question about momentum.");
 assert.strictEqual(md(E("div", { class: "q-head" }, E("b", {}, "B3"), E("small", {}, "open · 2 pts")), "kept"), "kept");   // sélection partielle : en-tête coupé
 
+// ---- carte de correction d'un QCM : le texte réservé aux lecteurs d'écran et la légende des pastilles Vrai / Faux (aria-hidden,
+// donc absentes) ne sont pas du contenu : ils partaient à Claude (« not chosen, incorrect. », « True = a correct option … »)
+const optRow = (id, text, sr, truth) => E("div", { class: "opt-row opt-ok", role: "listitem" }, E("span", { class: "sr-only" }, `${sr}. `),
+  E("span", { class: "opt-box", "aria-hidden": "true" }), E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, `${id}) `), E("span", { class: "md" }, text))),
+  E("span", { class: "opt-side", "aria-hidden": "true" }, E("span", { class: "opt-truth t" }, truth)));
+assert.strictEqual(md(E("div", { class: "a a-opts" }, E("div", { class: "l" }, "Your answer"),
+  E("div", { class: "opt-list check", role: "list" }, optRow("a", "Alpha", "not chosen, incorrect", "False"), optRow("b", "Beta", "chosen, correct", "True")),
+  E("p", { class: "opt-legend" }, E("b", {}, "True"), " = a correct option · ", E("b", {}, "False"), " = not a correct option"))),
+  "Your answer\n\n**a)** Alpha\n\n**b)** Beta");
+assert.strictEqual(md(E("span", { class: "sr-only" }, "screen reader only"), "kept"), "kept");
+
+// ---- en-tête de cours : replaceChildren(...liste) écrit « null » pour un null (bannière « archivé » facultative de courseHead)
+const A = E("a", {}, "Home"), H1 = E("h1", {}, "T");
+assert.deepStrictEqual(cs.compact([A, null, H1, false, undefined, ""]), [A, H1]);
+assert.deepStrictEqual(cs.compact([]), []);
+assert.deepStrictEqual(cs.compact(null), []);
+assert.deepStrictEqual(cs.compact(undefined), []);
+
 // ---- listes
 assert.strictEqual(md(E("ul", {}, E("li", {}, "one"), E("li", {}, "two"))), "- one\n- two");
 assert.strictEqual(md(E("ol", {}, E("li", {}, "a"), E("li", {}, "b"))), "1. a\n2. b");
@@ -301,7 +319,7 @@ class TestCheatsheetJs(unittest.TestCase):
         res = node("-e", "const m = require(process.argv[1]); process.stdout.write(Object.keys(m).sort().join());",
                    str(ASSETS / "cheatsheet.js"))
         self.assertEqual((res.returncode, res.stdout),
-                         (0, "MAX_TEXT,doneMessage,listHtml,locate,rangeMarkdown,selectionToMarkdown,sheetToHtml,slugify,texSource,withSource"), res.stderr)
+                         (0, "MAX_TEXT,compact,doneMessage,listHtml,locate,rangeMarkdown,selectionToMarkdown,sheetToHtml,slugify,texSource,withSource"), res.stderr)
 
     def test_selection_to_markdown(self):
         self.run_node(SELECTION)
@@ -394,7 +412,11 @@ process.stdout.write("ok");
         js = (ASSETS / "cheatsheet.js").read_text(encoding="utf-8")
         app = (ASSETS / "app.js").read_text(encoding="utf-8")
         self.assertIn("words, courseHead },", app)                              # CQ.h.courseHead : la vraie en-tête de cours (statistiques, archivage)
-        self.assertIn('CQ.h.courseHead(c, "cheatsheet")', js)
+        self.assertIn('compact(CQ.h.courseHead(c, "cheatsheet"))', js)          # jamais de null dans replaceChildren
+        self.assertIn("root.replaceChildren(...compact(courseHeader(c)), ...compact(body))", js)
+        self.assertIn("if (CQ.ui && CQ.ui.contextMenu) CQ.ui.contextMenu.register(provide);", js)    # ui.js absent : la page reste
+        self.assertIn("if (stopVisibility) stopVisibility();", js)              # un seul écouteur visibilitychange à la fois
+        self.assertIn("keptEdits.get(slug)", js)                                # le texte non enregistré survit à un redessin
         for needle in ("CQ.ui.contextMenu.register(provide)", 'CQ.register("cheatsheet"', "patchKatex();", 'label: "Add to cheat sheet"',
                        "onSelect: () => addToSheet(found, text)", "cur: { slug: parts[1] }", "CQ.chat.context()"):
             self.assertIn(needle, js)

@@ -8,7 +8,7 @@
      CQ.ui.contextMenu.register(provider) → fonction qui désinscrit
      CQ.ui.copy(text) → Promise<boolean>
    Aucun HTML brut : les textes passent par textContent, le corps d'une modale est un Node (ex. CQ.h.mdEl) ou du texte.
-   Contrat complet : schema.md, « Points d'accroche (fondation) ». Fonctions pures exportées pour les tests node. */
+   Contrat complet : schema.md, « Points d'accroche de l'interface ». Fonctions pures exportées pour les tests node. */
 
 (() => {                                       // une seule portée : les scripts classiques partagent leurs `const` de tête
 

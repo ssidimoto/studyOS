@@ -124,6 +124,9 @@ function element(n) {
   if (cls.has("sl-chip")) return joinKids(kidsOf(n));
   if (tag === "CODE" && cls.has("tex")) return textOf(n);   // repli sans KaTeX : le texte contient déjà ses $…$
   if (cls.has("q-head")) return "";                          // en-tête de carte (id, type, points, note) : du repérage, pas du contenu
+  // Texte réservé aux lecteurs d'écran (« chosen, incorrect. » devant chaque option d'un QCM corrigé) et légende des pastilles
+  // Vrai / Faux (aria-hidden, donc absentes de l'extrait : la légende n'expliquerait plus rien) : du bruit pour la feuille.
+  if (cls.has("sr-only") || cls.has("opt-legend")) return "";
   if (SKIP.has(tag) || attrOf(n, "hidden") !== null || attrOf(n, "aria-hidden") === "true") return "";
   if (/display\s*:\s*none/i.test(String(attrOf(n, "style") || ""))) return "";
   const inner = () => joinKids(kidsOf(n));
@@ -361,8 +364,12 @@ const escAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").
 const withSource = (html, src) => (typeof html === "string"
   ? html.replace('<span class="katex"', () => `<span class="katex" data-tex="${escAttr(src)}"`) : html);
 
+/** Liste de nœuds sans valeur vide (null, false, undefined, « »). replaceChildren(...liste) convertit un null en texte « null » :
+ *  l'en-tête de cours d'app.js (CQ.h.courseHead) contient des éléments facultatifs (bannière « archivé »…). */
+const compact = (list) => (Array.isArray(list) ? list.filter(Boolean) : []);
+
 if (typeof module !== "undefined") {
-  module.exports = { selectionToMarkdown, rangeMarkdown, sheetToHtml, listHtml, locate, doneMessage, withSource, slugify, texSource, MAX_TEXT };
+  module.exports = { selectionToMarkdown, rangeMarkdown, sheetToHtml, listHtml, locate, doneMessage, withSource, slugify, texSource, compact, MAX_TEXT };
 }
 if (typeof window === "undefined" || typeof document === "undefined" || !window.CQ) return;
 
@@ -432,6 +439,8 @@ function notify() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let refreshPage = null;                                       // posé par la page de la feuille : recharge son contenu
+let stopVisibility = null;                                    // retire l'écouteur visibilitychange de la page de la feuille affichée
+const keptEdits = new Map();                                  // slug → {base, draft} : texte en cours d'édition, jamais enregistré
 
 function changed(slug, revision) {
   CQ.emit("cheatsheet:update", { slug, revision });
@@ -548,7 +557,7 @@ function provide({ target, selection, selectionRange }) {
   }
   return [{ label: "Add to cheat sheet", hint: shorten(found.name), onSelect: () => addToSheet(found, text) }];
 }
-CQ.ui.contextMenu.register(provide);
+if (CQ.ui && CQ.ui.contextMenu) CQ.ui.contextMenu.register(provide);       // ui.js absent ou en erreur : la page de la feuille reste disponible
 
 // ---------------------------------------------------------------- page /c/<slug>/cheatsheet
 
@@ -556,7 +565,7 @@ const when = (iso) => (iso ? CQ.h.dateFr(iso) : "—");
 
 /** En-tête de cours : celui de la page du cours si app.js l'expose (CQ.h.courseHead), sinon un en-tête équivalent. */
 function courseHeader(c) {
-  if (typeof CQ.h.courseHead === "function") return CQ.h.courseHead(c, "cheatsheet");
+  if (typeof CQ.h.courseHead === "function") return compact(CQ.h.courseHead(c, "cheatsheet"));
   const pill = (href, label, on) => el("a", { class: on ? "on" : "", href, "aria-current": on ? "page" : null }, label);
   return [
     el("a", { class: "back", href: "/" }, "← Home"),
@@ -578,7 +587,12 @@ async function viewSheet(app, ctx) {
     return;
   }
   document.title = `Cheat sheet — ${c.name}`;
-  const S = { data: null, editing: false, base: 0, draft: "", conflict: null, busy: false, error: null };
+  const S = { data: null, editing: false, base: 0, draft: "", conflict: null, busy: false, error: null, restored: false };
+  // La page est redessinée par l'archivage du cours (setArchived → route()) ou par CQ.nav.reroute() : le texte déjà saisi mais pas
+  // enregistré revient dans l'éditeur, avec la révision sur laquelle il était fondé (une feuille changée entre-temps → 409 à
+  // l'enregistrement, et l'éditeur propose de garder ou d'écraser : rien ne se perd en silence).
+  const kept = keptEdits.get(slug);
+  if (kept) Object.assign(S, { editing: true, base: kept.base, draft: kept.draft, restored: true });
   const root = el("div", { class: "page cs-page" });
   app.replaceChildren(root);
   let timer = 0;
@@ -600,10 +614,15 @@ async function viewSheet(app, ctx) {
     if (S.data && S.data.pending > 0) timer = setTimeout(() => { if (alive()) load({ quiet: true }); }, 2000);   // suit les ajouts en cours
   }
   refreshPage = (s) => { if (s === slug && alive()) load({ quiet: true }); };
-  document.addEventListener("visibilitychange", function again() {
-    if (!alive()) { document.removeEventListener("visibilitychange", again); return; }
+  // Un seul écouteur à la fois : viewSheet est rappelé à chaque réaffichage de la page (archivage, CQ.nav.reroute), et
+  // l'ancien écouteur ne se serait retiré qu'au prochain changement de visibilité.
+  if (stopVisibility) stopVisibility();
+  const onVisible = () => {
+    if (!alive()) { document.removeEventListener("visibilitychange", onVisible); return; }
     if (!document.hidden && !S.editing) load({ quiet: true });
-  });
+  };
+  stopVisibility = () => document.removeEventListener("visibilitychange", onVisible);
+  document.addEventListener("visibilitychange", onVisible);
 
   const button = (label, onclick, opts = {}) => el("button", { type: "button", class: `btn small ${opts.solid ? "solid" : "ghost"}`,
     disabled: !!opts.disabled, title: opts.title || null, onclick }, label);
@@ -614,7 +633,8 @@ async function viewSheet(app, ctx) {
       const r = await call("PUT", apiUrl(slug), { markdown: S.draft, revision });
       if (r.status === 409) { S.conflict = r.data; return; }
       if (!r.ok) throw new Error(errorOf(r));
-      S.data = r.data; S.editing = false; S.conflict = null; S.error = null;
+      S.data = r.data; S.editing = false; S.conflict = null; S.error = null; S.restored = false;
+      keptEdits.delete(slug);
       toast("Cheat sheet saved.");
     } catch (err) {
       S.error = err.message;
@@ -647,27 +667,30 @@ async function viewSheet(app, ctx) {
     }
   }
 
-  const copyMarkdown = async (text) => toast((await CQ.ui.copy(text)) ? "Markdown copied." : "Copy failed.", false);
+  const copyMarkdown = async (text) => toast((CQ.ui && CQ.ui.copy && (await CQ.ui.copy(text))) ? "Markdown copied." : "Copy failed.", false);
 
   function editor() {
     const area = el("textarea", { class: "cs-edit", spellcheck: "false", "aria-label": "Cheat sheet (Markdown)", rows: "24" });
     area.value = S.draft;
-    area.addEventListener("input", () => { S.draft = area.value; });
+    area.addEventListener("input", () => { S.draft = area.value; keptEdits.set(slug, { base: S.base, draft: S.draft }); });
     area.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); save(S.conflict ? S.conflict.revision : S.base); } });
     const parts = [];
+    if (S.restored && !S.conflict) {
+      parts.push(el("div", { class: "cs-alert", role: "status" }, "Restored your unsaved edit. Save it, or cancel to drop it."));
+    }
     if (S.conflict) {
       parts.push(el("div", { class: "cs-alert", role: "alert" },
         el("b", {}, "The cheat sheet changed elsewhere since you opened it."),
         " An addition may have finished, or it was edited in another tab. Your text is kept below.",
         el("div", { class: "cs-alert-acts" },
           button("Overwrite with my version", () => save(S.conflict.revision), { solid: true, disabled: S.busy }),
-          button("Discard mine, show the latest", () => { S.data = S.conflict; S.editing = false; S.conflict = null; draw(); }, { disabled: S.busy }),
+          button("Discard mine, show the latest", () => { S.data = S.conflict; S.editing = false; S.conflict = null; S.restored = false; keptEdits.delete(slug); draw(); }, { disabled: S.busy }),
           button("Copy my text", () => copyMarkdown(S.draft)))));
     }
     parts.push(area,
       el("div", { class: "cs-edit-acts" },
         button("Save", () => save(S.conflict ? S.conflict.revision : S.base), { solid: true, disabled: S.busy || !!S.conflict, title: "Ctrl+Enter" }),
-        button("Cancel", () => { S.editing = false; S.conflict = null; draw(); }, { disabled: S.busy }),
+        button("Cancel", () => { S.editing = false; S.conflict = null; S.restored = false; keptEdits.delete(slug); draw(); }, { disabled: S.busy }),
         el("span", { class: "muted" }, "Markdown: ## headings, - bullets, $…$ formulas. The previous version stays available with “Undo last change”.")));
     return parts;
   }
@@ -707,7 +730,7 @@ async function viewSheet(app, ctx) {
             : "Restores the version before the last addition or edit" })),
         viewer(d.markdown));
     }
-    root.replaceChildren(...courseHeader(c), ...body);
+    root.replaceChildren(...compact(courseHeader(c)), ...compact(body));
   }
 
   draw();

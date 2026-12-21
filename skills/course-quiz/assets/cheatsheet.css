@@ -77,7 +77,7 @@
 
 /* ---------------------------------------------------------------- impression : la feuille seule, sur deux colonnes */
 @media print {
-  .cs-tools, .cs-toc, .cs-notes, .cs-edit-acts, .cs-alert, .lede { display: none !important; }
+  .cs-tools, .cs-toc, .cs-notes, .cs-edit-acts, .cs-alert, .cs-page .lede { display: none !important; }
   .cs-page { max-width: none; padding: 0; }
   .cs-wrap { display: block; }
   .cs-doc { column-count: 2; column-gap: 1.4rem; font-size: 10pt; line-height: 1.4; }
