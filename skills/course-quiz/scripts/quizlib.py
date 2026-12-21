@@ -999,7 +999,8 @@ LINT_FIGURE_RULES = (
                                        r"(?:the|this)\s+(?:[\w-]+\s+){0,3}(?:figure|chart|diagram)\b", re.I)),
     ("figure sans données", re.compile(rf"\b(?:sur|dans)\s+(?:la|le|cette|ce)\s+{_FIG_FR}\b", re.I)),
 )
-_DATA = re.compile(r"^\s*\|.*\|.*$|```", re.MULTILINE)   # ligne de tableau Markdown ou bloc de code
+# « données » d'un énoncé : ligne de tableau Markdown, ligne de relations (A → B, flèche Unicode ou ->) ou bloc de code
+_DATA = re.compile(r"^\s*\|.*\|.*$|^.*(?:→|⇒|↔|->).*$|```", re.MULTILINE)
 
 
 def _question_texts(q):
@@ -1123,8 +1124,10 @@ def validate(quiz, quiz_path=None, check_note=True, lint=False):
     if not isinstance(quiz.get("errata", []), list):
         errors.append("errata doit être une liste")
     if quiz.get("content_style") is not None and not (type(quiz["content_style"]) is int and quiz["content_style"] in CONTENT_STYLES):
-        errors.append(f"content_style doit valoir {CONTENT_STYLE} (explication complète, aucune image des slides) "
-                      f"ou 1 (ancien format), ou être absent ; reçu {quiz['content_style']!r}")
+        # erreur seulement pour la CLI (lint=True) : sur le chemin serveur une valeur inconnue (« 2 » en chaîne, un futur 3)
+        # donnerait un 422 et rendrait le quiz injouable ; il est alors traité comme un ancien quiz
+        (errors if lint else warnings).append(f"content_style doit valoir {CONTENT_STYLE} (explication complète, aucune image des "
+                                              f"slides) ou 1 (ancien format), ou être absent ; reçu {quiz['content_style']!r}")
 
     concepts = quiz.get("concepts")
     concept_ids = set()

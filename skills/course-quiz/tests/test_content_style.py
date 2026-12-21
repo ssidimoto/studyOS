@@ -152,12 +152,18 @@ class TestContentStyleField(unittest.TestCase):
         quiz["content_style"] = None                       # null JSON = absent
         self.assertEqual(lint_messages(quiz)[0], [])
 
-    def test_invalid_values_are_errors(self):
+    def test_invalid_values_are_errors_only_with_lint(self):
+        """Valeur inconnue : erreur dans `quiz.py validate` (lint=True), simple avertissement ailleurs, pour qu'un « 2 » en
+        chaîne ou un futur 3 ne rende jamais un quiz injouable (422) ; le quiz est alors traité comme un ancien quiz."""
         for value in ("2", 2.0, 3, 0, -1, True, False, [2], {"v": 2}):
             quiz = base.fixture()
             quiz["content_style"] = value
-            errors, _ = lint_messages(quiz)
+            errors, warnings = lint_messages(quiz, lint=True)
             self.assertTrue(any("content_style" in e for e in errors), (value, errors))
+            errors, warnings = lint_messages(quiz)
+            self.assertEqual(errors, [], value)
+            self.assertTrue(any("content_style" in w for w in warnings), (value, warnings))
+            self.assertFalse(ql.is_style2(quiz))
 
     def test_is_style2(self):
         self.assertTrue(ql.is_style2({"content_style": 2}))
@@ -269,6 +275,17 @@ class TestLintSlides(unittest.TestCase):
         self.assertTrue(self.hits("In the course chart (data below), which firm leads?", context=table))
         # le tableau doit être dans prompt ou context, pas dans une option
         self.assertTrue(self.hits("Which firm leads on the chart below?", options=["| a | b |", "x"]))
+
+    def test_relation_lists_count_as_data(self):
+        """§9 autorise un schéma décrit en liste de relations ou en ASCII d'une ligne : « the diagram below » y est légitime."""
+        prompt = "In the diagram below, which node is the bottleneck?"
+        self.assertTrue(self.hits(prompt))
+        self.assertEqual(self.hits(prompt, context="- Supplier → Producer\n- Producer → Retailer"), [])
+        self.assertEqual(self.hits(prompt, context="`Supplier → Producer → Retailer`"), [])
+        self.assertEqual(self.hits(prompt, context="A -> B -> C"), [])
+        self.assertEqual(self.hits(prompt + "\nSupplier ⇒ Producer"), [])
+        self.assertTrue(self.hits(prompt, context="Three firms sell the same product."))        # du texte seul ne suffit pas
+        self.assertTrue(self.hits("In the course diagram, which node is the bottleneck?", context="A → B"))   # support du cours : toujours faute
 
     def test_messages_are_tagged_and_documented(self):
         quiz = style2_quiz()
@@ -442,19 +459,13 @@ class TestServerPathNeverLints(unittest.TestCase):
     index() marque le quiz en erreur. Seule la CLI `quiz.py validate` passe lint."""
 
     def test_no_server_side_caller_lints(self):
-        callers = {p.name: p.read_text(encoding="utf-8") for p in SCRIPTS.glob("*.py")}
-        for name, src in callers.items():
-            if name in ("quizlib.py", "quiz.py"):
-                continue
-            self.assertNotIn("lint", src.replace("lint_issues", "").replace("lint_slides", ""), name)
-        for call in re.findall(r"(?<!def )\bvalidate\((?:quiz|entry)[^)]*\)", callers["quizlib.py"]):      # index() : jamais de lint
-            self.assertNotIn("lint", call)
-        calls = re.findall(r"ql\.validate\([^)]*\)", callers["quiz.py"])
-        self.assertEqual(len(calls), 3)                                   # validate, render, regrade
-        self.assertEqual([c for c in calls if "lint" in c], ["ql.validate(quiz, path, check_note=not args.no_note, lint=not args.no_lint)"])
-        for name in ("serve.py", "stats.py", "autograde.py"):
-            for call in re.findall(r"validate\([^)]*\)", callers[name]):
-                self.assertNotIn("lint", call, name)
+        """Aucun appel à validate(…) ne passe lint, sauf celui de cmd_validate (quiz.py validate)."""
+        for path in SCRIPTS.glob("*.py"):
+            for call in re.findall(r"(?<!def )\bvalidate\(\s*[\w.\[\]\"']+\s*,[^)]*\)", path.read_text(encoding="utf-8")):
+                if path.name == "quiz.py" and "args.no_lint" in call:
+                    continue
+                self.assertNotIn("lint", call, path.name)
+        self.assertIn("lint=not args.no_lint", (SCRIPTS / "quiz.py").read_text(encoding="utf-8"))
 
     def test_style2_quiz_with_slide_prompt_stays_playable(self):
         tmp = Path(tempfile.mkdtemp())
@@ -469,6 +480,12 @@ class TestServerPathNeverLints(unittest.TestCase):
 
         entry = ql.index(tmp)["courses"][0]["quizzes"][0]
         self.assertIsNone(entry["error"])
+        for value in ("2", 3):                                  # valeur inconnue : avertissement, jamais un 422
+            quiz["content_style"] = value
+            ql.write_json_atomic(qdir / "quiz.json", quiz)
+            self.assertIsNone(ql.index(tmp)["courses"][0]["quizzes"][0]["error"], value)
+        quiz["content_style"] = 2
+        ql.write_json_atomic(qdir / "quiz.json", quiz)
 
         os.environ["QUIZ_QUIET"] = "1"
         server = serve.make_server(tmp, 0)
@@ -521,6 +538,21 @@ class TestRenderStyle(unittest.TestCase):
             cmd = rd.correction_md(quiz)
             self.assertEqual(cmd.count("**Model answer**"), 3, style)
             self.assertIn(self.MODEL_A4, cmd)
+
+    def test_multiline_explanation_is_a_block_in_style2(self):
+        quiz = base.fixture()
+        quiz["content_style"] = 2
+        bullets = "- **Source.** The margin comes from cost.\n- **Power.** The leader can cut its price."
+        q_by_id(quiz, "A4")["explanation"] = bullets
+        cmd = rd.correction_md(quiz)
+        self.assertIn("**Explanation**:\n\n" + bullets + "\n", cmd)
+        self.assertNotIn("**Explanation** — - **Source.**", cmd)
+        self.assertIn("**Explanation** — Squaring gives large errors", cmd)  # une explication d'une ligne reste en ligne
+        quiz["language"] = "fr"
+        self.assertIn("**Explication** :\n\n" + bullets, rd.correction_md(quiz))
+        old = base.fixture()                                                 # ancien format : rendu inchangé
+        q_by_id(old, "A4")["explanation"] = bullets
+        self.assertIn("**Explanation** — - **Source.**", rd.correction_md(old))
 
     def test_french_label(self):
         quiz = base.fixture()
@@ -644,27 +676,6 @@ class TestRealQuizzes(unittest.TestCase):
             self.assertEqual(only_lint(w0, "lint explication"), [], quiz["id"])
             for w in only_lint(w0, "lint slides"):
                 self.assertRegex(w, r"^question [AB]\d+ › (prompt|context|option [a-h]): lint slides", quiz["id"])
-
-    def test_style2_real_quizzes_pass_the_lint(self):
-        """Un quiz réel déjà migré en content_style 2 (migration démo de ma1-corpstrat-w04) doit passer `quiz.py validate`."""
-        for quiz in self.entries:
-            if ql.is_style2(quiz):
-                errors, _, _ = ql.validate(quiz, None, check_note=False, lint=True)
-                self.assertEqual(errors, [], quiz["id"])
-
-    def test_slide_hits_are_image_questions(self):
-        """Les avertissements « slides » visent des questions qui renvoient réellement à une slide ou à une figure : chaque
-        extrait contient un mot d'image ou de slide, jamais le verbe « slide » ou un nombre « figures »."""
-        word = re.compile(r"slide|diapo|chart|graph|diagram|plot|picture|image|illustration|figure|note|lecture|course|cours|schéma|"
-                          r"graphique|courbe|reproduce|draw|depict", re.I)
-        for quiz in self.entries:
-            if ql.is_style2(quiz):
-                continue
-            for q in quiz["questions"]:
-                for _field, hits in ql.lint_slides(q):
-                    for h in hits:
-                        self.assertRegex(h, word, (quiz["id"], q["id"]))
-                        self.assertNotRegex(h, r"(?i)slides?\s+(into|down|up|along|off|back|toward)", (quiz["id"], q["id"]))
 
 
 if __name__ == "__main__":

@@ -237,7 +237,11 @@ def correction_md(quiz):
             if q["type"] in ("single", "multi"):
                 correct = {ans["correct"]} if q["type"] == "single" else set(ans["correct"])
                 out += [f"- {'✅' if o['id'] in correct else '❌'} **{o['id']})** {o['text']}" for o in q["options"]] + [""]
-            out += [f"**{T['explanation']}** — {q['explanation'].strip()}", ""]
+            explanation = q["explanation"].strip()
+            if ql.is_style2(quiz) and "\n" in explanation:     # correction complète en puces : un bloc, pas collé au tiret
+                out += [f"**{T['explanation']}**{T['c']}", "", explanation, ""]
+            else:
+                out += [f"**{T['explanation']}** — {explanation}", ""]
             fb = q.get("option_feedback") or {}
             if fb:
                 out += [f"**{T['why_wrong']}**{T['c']}", ""]

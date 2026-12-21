@@ -209,7 +209,7 @@ L'étudiant ne voit ni les slides ni les figures de la note, et décrire une ima
 **Autorisé :**
 
 - un **cas décrit par nous**, avec ses données dans le `context` : tableau Markdown, valeurs, scénario fictif décrit en texte, signalé *Fictional case* ; si la note donne des chiffres réels, on les recopie sans dire d'où ils viennent ;
-- un **schéma décrit en texte**, en tableau ou en liste de relations (`A → B`, légende) : tout ce qu'il faut pour répondre y est écrit ; ni image, ni bloc de code (la page ne les affiche pas) ;
+- un **schéma décrit en texte**, en tableau, en liste de relations (`A → B`, légende) ou en ASCII d'une seule ligne en code inline (`A → B → C`) : tout ce qu'il faut pour répondre y est écrit ; ni image, ni bloc de code multiligne (la page n'affiche pas les blocs de code) ;
 - une **formule** et des chiffres.
 
 **Démarche pour une figure de la note qui porte une idée :**
@@ -256,7 +256,7 @@ Tout nouveau quiz porte `"content_style": 2` (écrit par `skeleton`). La page de
 `explanation` (une puce par critère, chaque idée avec son pourquoi) :
 
 > - **Source of the margin.** All firms sell at €100, so the leader's €40 margin (against €20, €10 and €2) comes from its lower unit cost (€60), not from a price premium.
-> - **Pricing power.** If the leader cut its price to €85 it would still earn €25 per unit, while Rivals 2 and 3 (costs €90 and €98) would sell at a loss: it can start and win a price war that rivals cannot follow.
+> - **Pricing power.** If the leader cut its price to €75 it would still earn €15 per unit, while all three rivals (costs €80 to €98) would sell at a loss: it can start and win a price war that rivals cannot follow.
 > - **Durability.** A cost level that comes from structure (scale, learning, process) cannot be matched by a promotion or a price cut, so the advantage persists and discourages entrants. It is a position, not a one-off margin.
 
 **`single` et `multi`.** L'`explanation` justifie la bonne réponse avec le raisonnement (§4) ; chaque distracteur a son `option_feedback`. Pas de répétition entre les deux.
