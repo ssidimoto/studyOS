@@ -1330,7 +1330,8 @@ function resultCard(q, attempt, L, opts = {}) {
   if (heads.length || opts.themeLink) {
     card.append(el("p", { class: "src" },
       opts.themeLink ? el("span", {}, "Theme: ", opts.themeLink) : null,
-      heads.length ? el("span", {}, `Reread: ${heads.join("; ")}${ref.pages ? ` (${ref.pages})` : ""}`) : null));
+      // .reread : repli texte, remplacé par des pastilles cliquables vers les slides par slides.js (hook results:card)
+      heads.length ? el("span", { class: "reread" }, `Reread: ${heads.join("; ")}${ref.pages ? ` (${ref.pages})` : ""}`) : null));
   }
   return card;
 }
