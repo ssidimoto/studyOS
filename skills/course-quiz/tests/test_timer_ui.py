@@ -177,11 +177,31 @@ process.stdout.write("ok");
 """
 
 
+PAGE_NODE = r"""
+const assert = require("assert");
+const { pageIsQuiz } = require(process.argv[1]);
+// page d'un quiz (redirection après suppression)
+assert.strictEqual(pageIsQuiz({ name: "take", ctx: { quiz_id: "q1", part: "core" } }, "q1"), true);
+assert.strictEqual(pageIsQuiz({ name: "results", ctx: { attempt_id: "q1@20260101-000000" } }, "q1"), true);
+assert.strictEqual(pageIsQuiz({ name: "results", ctx: { attempt_id: "q10@20260101-000000" } }, "q1"), false);
+assert.strictEqual(pageIsQuiz({ name: "take", ctx: { quiz_id: "q2" } }, "q1"), false);
+assert.strictEqual(pageIsQuiz({ name: "course", ctx: { slug: "q1" } }, "q1"), false);
+assert.strictEqual(pageIsQuiz(null, "q1"), false);
+process.stdout.write("ok");
+"""
+
 
 @unittest.skipUnless(NODE, "node absent")
 class TestActiveClockNode(unittest.TestCase):
     def test_clock_and_helpers(self):
         res = subprocess.run([NODE, "-e", CLOCK_NODE, str(APP_JS)], capture_output=True, text=True, timeout=60)
+        self.assertEqual((res.returncode, res.stdout), (0, "ok"), res.stderr)
+
+
+@unittest.skipUnless(NODE, "node absent")
+class TestQuizPageNode(unittest.TestCase):
+    def test_page_is_quiz(self):
+        res = subprocess.run([NODE, "-e", PAGE_NODE, str(APP_JS)], capture_output=True, text=True, timeout=60)
         self.assertEqual((res.returncode, res.stdout), (0, "ok"), res.stderr)
 
 
@@ -199,6 +219,20 @@ class TestActiveTimeWiring(unittest.TestCase):
             self.assertNotIn("TIME_PREFIX", re.search(pattern, self.SRC, re.S).group(0))
         # plus de chrono mur-à-mur dans le formulaire
         self.assertNotIn("Date.now() - new Date(draft.started_at)", self.SRC)
+
+
+class TestTrashWiring(unittest.TestCase):
+    """Contrôles de texte sur app.js (le comportement réel est vérifié dans le navigateur)."""
+    SRC = APP_JS.read_text(encoding="utf-8")
+
+    def test_wiring(self):
+        for needle in ('api("DELETE", `/api/quizzes/', "CQ.ui.contextMenu.register(quizMenuItems)", "Move to trash",
+                       "Delete quiz…", "CQ.ui.confirm({", "danger: true", "forgetQuizLocal(id)", "CQ.nav.reload()",
+                       "It will be moved to quizzes/.trash/ and can be restored by moving the folder back.",
+                       'target.closest(".tk[data-quiz-id], .qitem[data-quiz-id]")'):
+            self.assertIn(needle, self.SRC)
+        # un seul écouteur contextmenu global (ui.js) : app.js n'en ajoute pas
+        self.assertNotIn('addEventListener("contextmenu"', self.SRC)
 
 
 if __name__ == "__main__":

@@ -497,6 +497,74 @@ async function setArchived(slug, on) {
   await route();
 }
 
+// ------------------------------------------------------------------ suppression d'un quiz (clic droit)
+
+/* Clic droit sur un billet (.tk) ou un quiz de la barre latérale (.qitem) → « Open » / « Delete quiz… ». Le quiz n'est
+   pas supprimé : DELETE /api/quizzes/<id> déplace son dossier dans <cours>/quizzes/.trash/ (restaurable à la main, ou
+   par `quiz.py trash-restore`). Le menu passe par CQ.ui.contextMenu (un seul écouteur contextmenu global). */
+const TRASH_NOTE = "It will be moved to quizzes/.trash/ and can be restored by moving the folder back.";
+
+/** La page affichée est-elle une page de ce quiz (formulaire, ou correction d'une de ses tentatives) ? Pur. */
+function pageIsQuiz(page, quizId) {
+  const ctx = (page && page.ctx) || {};
+  return ctx.quiz_id === quizId || (typeof ctx.attempt_id === "string" && ctx.attempt_id.startsWith(`${quizId}@`));
+}
+
+/** Oublie dans ce navigateur le brouillon (toutes révisions et parties) et le temps actif d'un quiz. */
+function forgetQuizLocal(id) {
+  for (const prefix of [`${DRAFT_PREFIX}${id}:`, `${TIME_PREFIX}${id}:`]) {
+    for (const key of store.keys(prefix)) store.del(key);
+  }
+}
+
+async function deleteQuiz(id) {
+  const found = NAV && NAV.byQuiz.get(id);
+  if (!found) return;
+  const [course, q] = found;
+  const n = Number(q.attempts) || 0;
+  const unsent = store.keys(`${DRAFT_PREFIX}${id}:`).length > 0 || store.keys(`${TIME_PREFIX}${id}:`).length > 0;
+  const sure = await CQ.ui.confirm({
+    title: "Move this quiz to the trash?",
+    body: [el("p", {}, el("b", {}, q.title || q.label)),
+      el("p", {}, n ? `It has ${n} attempt${n === 1 ? "" : "s"}, which move with it.` : "It has no attempts yet."),
+      el("p", {}, TRASH_NOTE),
+      ...(unsent ? [el("p", {}, "Answers saved in this browser but not sent are discarded.")] : [])],
+    confirmLabel: "Move to trash", cancelLabel: "Cancel", danger: true,
+  });
+  if (!sure) return;
+  try {
+    await api("DELETE", `/api/quizzes/${encodeURIComponent(id)}`);
+  } catch (err) {
+    toast(`Couldn't move the quiz to the trash: ${err.message}`, true);
+    return;
+  }
+  const here = pageIsQuiz(CQ.page, id);
+  if (takeState && takeState.quiz && takeState.quiz.id === id) takeState.discard();   // avant d'effacer : rien ne réécrit
+  forgetQuizLocal(id);
+  toast("Quiz moved to trash");
+  if (here) history.replaceState(null, "", courseUrl(course.slug));                  // la page du quiz n'existe plus
+  try {
+    await CQ.nav.reload();
+  } catch (_) {
+    location.href = courseUrl(course.slug);
+    return;
+  }
+  // un formulaire ou une correction d'un AUTRE quiz reste en place (son brouillon n'a pas à être redessiné)
+  if (here || !["take", "results"].includes(CQ.page && CQ.page.name)) await CQ.nav.reroute();
+}
+
+/** Fournisseur CQ.ui.contextMenu : items d'un billet ou d'un quiz de la barre latérale, sinon null. */
+function quizMenuItems({ target }) {
+  const node = target && target.closest ? target.closest(".tk[data-quiz-id], .qitem[data-quiz-id]") : null;
+  const found = node && NAV && NAV.byQuiz.get(node.getAttribute("data-quiz-id"));
+  if (!found) return null;
+  const q = found[1];
+  return [
+    { label: "Open", force: true, onSelect: () => { location.href = partUrl(q.id, nextPart(q)); } },
+    { label: "Delete quiz…", danger: true, force: true, onSelect: () => { deleteQuiz(q.id); } },
+  ];
+}
+
 // ------------------------------------------------------------------ billets de quiz (accueil, page de cours)
 
 function ticket(c, q, withCourse) {
@@ -1566,6 +1634,7 @@ async function route() {
 // ------------------------------------------------------------------ démarrage
 
 if (typeof window !== "undefined" && typeof document !== "undefined") {
+  window.addEventListener("DOMContentLoaded", () => { if (CQ.ui && CQ.ui.contextMenu) CQ.ui.contextMenu.register(quizMenuItems); });
   window.addEventListener("DOMContentLoaded", route);
   window.addEventListener("hashchange", jumpToHash);   // ancres d'une même page (#A15…)
   document.addEventListener("click", toggleDrawer);
@@ -1578,5 +1647,5 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 if (typeof module !== "undefined") {
   module.exports = { md, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
     nextPart, weekNum, safeRetour, query, answeredIds, isAnswered,
-    createActiveClock, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, TICK_CAP_MS };
+    createActiveClock, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, pageIsQuiz, TICK_CAP_MS };
 }
