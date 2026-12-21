@@ -2,7 +2,9 @@
 
 Couvre : champ `content_style` (skeleton, validate), lint « slides » et « explication » (erreurs seulement avec
 lint=True ET content_style 2, avertissements sinon, jamais d'erreur sur le chemin serveur), rendu sans « Model answer »,
-CLI `quiz.py validate`, durcissement de `check_label`, non-régression sur les quiz réels (copie, lecture seule).
+CLI `quiz.py validate`, durcissement de `check_label`, précision / rappel du lint « slides » sur le corpus étiqueté
+tests/fixtures/lint-slides-corpus.json, non-régression sur les quiz réels (lecture seule, ignorée seulement si la racine
+~/Documents/EPFL est absente).
 
     python3 -m unittest discover -s tests -p 'test_content_style.py'
 """
@@ -32,6 +34,21 @@ SCRIPTS = HERE.parent / "scripts"
 QUIZ_PY = SCRIPTS / "quiz.py"
 SLIDE_PROMPT = ("A bar chart on the slides compares a cost leader with potential competitors that all sell at the same price, "
                 "showing the costs and the margin per unit. What does the chart show about the cost leader?")
+CORPUS = json.loads((HERE / "fixtures" / "lint-slides-corpus.json").read_text(encoding="utf-8"))
+
+
+def corpus_question(entry):
+    """La question que le lint lit pour une entrée du corpus : t = énoncé, c = context, o = textes des options."""
+    q = {"id": "A1", "prompt": entry["t"]}
+    if entry.get("c"):
+        q["context"] = entry["c"]
+    if entry.get("o"):
+        q["options"] = [{"id": "abcdefgh"[i], "text": text} for i, text in enumerate(entry["o"])]
+    return q
+
+
+def corpus_flagged(entry):
+    return bool(ql.lint_slides(corpus_question(entry)))
 
 
 def q_by_id(quiz, qid):
@@ -177,147 +194,6 @@ class TestContentStyleField(unittest.TestCase):
 
 
 class TestLintSlides(unittest.TestCase):
-    POSITIVES = (
-        SLIDE_PROMPT,                                                             # w04 A5, la question à l'origine de la demande
-        "Which statements about the slides' examples of cost-advantage sources are correct? Select all that apply.",
-        "Which force is positive on the lecture slide?",
-        "According to the lecture slides, what is a core competence?",
-        "Slide 12 shows a cost curve. What does it imply?",
-        "As shown on the slides, the leader keeps a margin.",
-        "As shown in the figure, costs fall with volume.",
-        "as shown in the lecture, the market is a duopoly",
-        "How does the cost leader's position appear in the course chart?",          # w01-w07-terms A40
-        "In the course's figure, what are these two initiatives?",                  # w01-w11-weak A22
-        "In the course’s figure, what are these two initiatives?",                  # apostrophe typographique
-        "Statement: in Porter's generic value chain (the figure of the course), each support activity is attached to one primary one.",
-        "Based on the R output and figure in the course (life expectancy in years on GDP per capita), which intercept is right?",
-        "Which statements match the notes' picture of machine learning among neighbouring fields?",     # ml A3
-        "The note reproduces a chart of the average return on equity by industry. Which sector leads?",  # w02 A1
-        "The note plots US business bankruptcy filings from 2002 to 2011.",
-        "Four losses of the residual e, plotted in the notes: least squares, absolute…",
-        "In the SWOT figure, internal analysis and environmental assessment converge. On what?",        # w01-w07-terms A6
-        "Answer the CEO using the performance-curve figure (types of change) and Lewin's stages.",       # w11 B6
-        "On the figure, which firm has the lowest unit cost?",
-        "In the lecture figure, which curve is steeper?",
-        "The chart above shows three firms.",
-        "Based on the figure below, which firm is the cost leader?",
-        "La figure du cours montre la chaîne de valeur : quelle activité est de soutien ?",
-        "Sur la diapo 12, quelle force est positive ?",
-        "Dans les slides, quel exemple illustre la différenciation ?",
-        "Quelle courbe est tracée dans le graphique du cours ?",
-        "Que montre la figure ci-dessous ?",
-        "La figure du cours de la semaine 3 montre la chaîne de valeur : quelle activité est de soutien ?",
-        "Le schéma du cours de stratégie représente cinq forces : laquelle est ajoutée par Internet ?",
-        # « slides » nom suivi d'un mot de direction : ce n'est pas le verbe « to slide »
-        "Use the slides to answer: which force is strongest?",
-        "Compare the lecture slides to the notes.",
-        "According to the slides up to week 4, which force is positive?",
-        "On the slides to the left, the leader has a lower cost.",
-        "See the slides over the break, then answer.",
-        # figures et pages numérotées, position sur la page
-        "Which curve is shown on p. 12 of the lecture?",
-        "As shown on page 12, the leader keeps a margin.",
-        "Look at Figure 3 in the notes and say which model fits better.",
-        "In Figure 2, which firm has the largest margin?",
-        "In Fig. 2, which firm leads?",
-        "Which of the following does the graph on the left show?",
-        "Dans le graphique de droite, quelle entreprise gagne ?",
-        "Use the following figure to find the leader.",
-        "Using the performance figure and the cost curve, decide.",
-        "Prepare the slides for the exam.",
-        # renvois en minuscules, sans article, ou sans les mots « slide » / « Figure »
-        "As shown in figure 3, which firm leads?",
-        "See figure 3 for the data.",
-        "Which firm leads in figure 3?",
-        "Refer to figures 3 and 4 and say which firm leads.",
-        "The figure shown in lecture 3 displays a Lorenz curve. Which household is richest?",
-        "The graph presented in class shows the demand of a monopolist. What is the elasticity at the midpoint?",
-        "As seen in class, the firm sets its price above marginal cost.",
-        "As shown in notes, the firm sets its price above marginal cost.",
-        "As in the lecture, the firm sets its price above marginal cost.",
-        "Sur le schéma, quel acteur domine ?",
-        "Dans le diagramme, quelle force est la plus forte ?",
-        "Sur la figure, que représente l'axe horizontal ?",
-        "Dans le graphique, que représente l'axe horizontal ?",
-        # « slide » nom suivi d'un relatif, d'un numéro ou d'un sujet : jamais le verbe « to slide »
-        "Which conclusion does the summary slide that compares the two firms support?",
-        "Slide one shows a cost curve. What does it imply?",
-        "On the last slide the professor shows a cost curve. Which firm leads?",
-        "Each slide the professor shows is a figure of the course. Which one covers the Five Forces?",
-    )
-    NEGATIVES = (
-        "The iterates slide into the saddle point, so only the second weight moves.",       # verbe « to slide » (ml B9)
-        "As the price falls, the demand curve slides to the left. Why?",
-        "The firm's position slides down the learning curve.",
-        "FIAT's net profit returned to positive figures after 2013.",                       # « figures » = des chiffres
-        "The phase table is rounded; for 2017 the detailed figures are Lenovo 15.2 % and Apple 14.8 %.",
-        "Course figures, airlines 2013. Unit cost = total cost ÷ ASK.",
-        "Dell's curve is drawn against the dominant desktop players.",                      # « curve » nu : concept du cours
-        "Which description of that value curve is correct?",
-        "Step 2 draws the value curve of the new offer, to compare it with the industry's.",
-        "On the graph of f, which point is a minimum?",                                      # théorie des graphes / maths
-        "In the graph G, find the shortest path from u to v.",
-        "Draw a class diagram for the library system.",                                      # diagramme de classes UML
-        "The course describes five forces. Which one is added by the Internet?",
-        "The notes mention Porter's article. Which two forces does it rank first?",
-        "Which of these is an image benefit of helping patients?",
-        "A manager says the chart shows growth, so the market is attractive. What is wrong?",  # figure racontée, pas renvoi
-        "The table below shows three firms.",
-        "Using the notes, define a core competence.",
-        "Lecture notes are not the exam.",
-        "What conclusion does the note draw from it?",                                      # « draw a conclusion », pas un dessin
-        "The notes describe three generic strategies.",
-        # le VERBE « to figure (out) », après « use the … » (faux positif de la règle « use the 0-3 mots figure »)
-        "Use the data given to figure out which firm has the highest margin.",
-        "Use the formula to figure out the break-even quantity when fixed costs are 100 and the margin is 4.",
-        "Use the margin and then figure out the price.",
-        "Using the table to figure whether the firm should enter, compute the margin.",
-        "Use the three numbers below to chart out a plan.",
-        "Based on the numbers, you can figure it out.",
-        # produit ou scénario, pas un renvoi au cours
-        "Google Slides lets a team co-edit decks; which collaboration risk does this illustrate?",
-        "The consultant presents slides at the board meeting. Which bias is at work?",
-        "The consultant presents slides to the board.",
-        "The consultant prepared new slides for the client; which bias is at work?",
-        # « cours » de bourse ou de change, pas le cours magistral
-        "Le graphique du cours de l'action Tesla montre une baisse de 20 %. Quelle est la conséquence pour le coût du capital ?",
-        "La courbe du cours de change EUR/CHF a baissé : que devient le prix des importations ?",
-        "Le graphique du cours de bourse d'Apple, le graphique du cours des actions et la courbe du cours de l'or sont-ils liés ?",
-        "Le graphique du cours du dollar montre une hausse : quel effet sur les exportateurs ?",
-        # « p. », « page », « Fig » qui n'ont rien d'une référence
-        "A landing page 3 clicks from the homepage converts less. Why?",
-        "Round the figure 3.5 to the nearest integer.",
-        "Which fig is ripe? The fig 3 is.",
-        "Round the figure 3.5 to the nearest integer; in figure 3.5 the 5 is the last digit.",
-        "In the course of the project, the firm lost its main client. Which risk materialised?",
-        "In agency theory as presented in the lecture, between which parties does the conflict arise?",    # ma1-corpstrat-w09 A3
-        # « class » = classe de classification (cours de ML), pas la salle de cours
-        "As seen in class imbalance problems, accuracy is misleading. Which metric is better?",
-        "Solve it as in the class of convex functions: which loss has a unique minimum?",
-        "As in class-conditional densities, each class has its own mean. What does LDA assume?",
-        "The plot shown in class-conditional densities has two peaks.",
-        # le verbe « to slide » à l'impératif, à l'infinitif ou après un sujet pluriel
-        "To answer, slide the threshold left and watch the recall.",
-        "Then slide the threshold up and say what happens to the precision.",
-        "The filters slide the window across the image. How many positions are there?",
-        # le français « sur / dans la courbe / le schéma de … » : un concept ou un objet de la question, pas un renvoi
-        "Sur la courbe de demande, que se passe-t-il quand le prix baisse ?",
-        "Sur la courbe de Phillips, que se passe-t-il quand le chômage baisse ?",
-        "Dans le schéma de financement proposé par le CFO, quel risque domine ?",
-        "Dans l'illustration d'un jeu à deux joueurs que l'on construit, quel est l'équilibre de Nash ?",
-        # le VERBE « to slide » avec un complément d'objet, ou un manque de déterminant : pas un renvoi au support
-        "The convolution filter slides the window across the image. What is the output size?",
-        "Slide the threshold up: what happens to precision and recall?",
-        "The kernel slides the window by one pixel at each step. How many positions are there?",
-        "Slide a window of width 3 over the series and compute each average.",
-        "The curve slides smoothly to the left as costs fall. Why?",
-        # scénario : quelqu'un publie, partage ou envoie ses propres slides
-        "A professor uploads her lecture slides to Moodle. Which information asymmetry is reduced?",
-        "A consultant shares his slides with the client before the meeting. Which bias is at work?",
-        "The team sent our course slides to the printer.",
-        "The probability is approx. 5 times larger. Stop. 5 minutes later it is smaller.",
-    )
-
     @staticmethod
     def hits(prompt, context=None, options=None):
         q = {"id": "A1", "prompt": prompt}
@@ -327,13 +203,8 @@ class TestLintSlides(unittest.TestCase):
             q["options"] = [{"id": "abcdefgh"[i], "text": t} for i, t in enumerate(options)]
         return ql.lint_slides(q)
 
-    def test_positives(self):
-        for text in self.POSITIVES:
-            self.assertTrue(self.hits(text), text)
-
-    def test_negatives(self):
-        for text in self.NEGATIVES:
-            self.assertEqual(self.hits(text), [], text)
+    def test_slide_question_from_the_request_is_flagged(self):
+        self.assertTrue(self.hits(SLIDE_PROMPT))                        # w04 A5, la question à l'origine de la demande
 
     def test_fields_scanned_are_prompt_context_and_option_texts(self):
         self.assertEqual([f for f, _ in self.hits("Q?", context="The slides give the data.")], ["context"])
@@ -390,14 +261,23 @@ class TestLintSlides(unittest.TestCase):
         self.assertTrue(self.hits("Which of the following does the graph on the left show?"))
         self.assertEqual(self.hits("Which of the following does the graph on the left show?", context=table), [])
 
-    def test_plural_slides_noun_is_a_hit_but_the_verb_is_not(self):
-        """« slides » + to/up/over… : nom si un déterminant, une préposition ou un mot-source le précède, verbe sinon."""
-        self.assertTrue(self.hits("Use the slides to answer."))
-        self.assertTrue(self.hits("The firm's slides to the board are wrong."))
-        self.assertEqual(self.hits("The demand curve slides to the left."), [])
-        self.assertEqual(self.hits("Net income slides up to 4 % when costs rise."), [])
-        self.assertEqual(self.hits("Prices slide down to the floor price."), [])
-        self.assertTrue(self.hits("Slide 12 shows a cost curve."))                    # « Slide 12 » : nom, sans mot de direction
+    def test_slides_are_flagged_only_in_reference_shapes(self):
+        """« slide(s) » n'est signalé que dans une tournure qui le désigne comme un support : déterminant, support du cours,
+        numéro. Le verbe « to slide », la règle à calcul et les slides d'un scénario n'en sont pas."""
+        for text in ("Use the slides to answer.", "Slide 12 shows a cost curve.", "Which force is positive on the lecture slide?",
+                     "According to the professor's slides, which force is positive?", "Compare lecture slides to the notes.",
+                     "Slide one shows a cost curve. What does it imply?", "Sur la diapo 12, quelle force est positive ?",
+                     "Which slides from week 3 cover the five forces?"):
+            self.assertTrue(self.hits(text), text)
+        for text in ("The demand curve slides to the left.", "Net income slides up to 4 % when costs rise.",
+                     "Prices slide down to the floor price.", "The curve slides one step to the left.",
+                     "The curve slides 3 units to the right.", "The filter slides the window across the image.",
+                     "Which of the following is true about the slide rule and logarithms?",
+                     "The firm's slides claim 20 % growth. Which flaw does this reveal?",     # un scénario, pas le cours (la vérification adverse)
+                     "The CEO's slides show 20 % growth, but the notes to the accounts disclose a loss.",
+                     "The startup pitched investors with a 10-slide deck. Which signal does the founder send?",
+                     "Un consultant présente des diapos au conseil. Quel biais est à l'œuvre ?"):
+            self.assertEqual(self.hits(text), [], text)
 
     def test_slide_noun_before_an_object_is_still_a_hit(self):
         """« the slides the leader… » : le déterminant qui précède fait de « slides » un nom, pas un verbe suivi d'un complément."""
@@ -419,10 +299,80 @@ class TestLintSlides(unittest.TestCase):
         dans GET /api/quizzes/<id>, donc sur du texte de quiz que le serveur ne maîtrise pas. Bornes très larges (marge x20 à x100)."""
         import time
         for text in ("slides to the " * 5000, "\n" * 100000 + "x", "->" * 40000, "| a\n" * 20000, "on the figure " * 5000,
-                     ("slides" + " " * 50) * 1300, "in figure 3. " * 5000):
+                     ("slides" + " " * 50) * 1300, "in figure 3. " * 5000, "the figure we " * 5000, "the notes show a " * 5000,
+                     "description of the " * 5000, "A-B " * 20000, "x = 1 " * 20000, "- 1\n" * 20000, "la figure du " * 5000,
+                     "the chart shown " * 5000, "the a b c d chart " * 5000, "figure of " * 10000, "the " * 20000):
             t0 = time.monotonic()
             ql.lint_slides({"id": "A1", "prompt": text, "context": text})
             self.assertLess(time.monotonic() - t0, 5.0, text[:20])
+
+    def test_figure_nouns_need_a_link_to_a_course_source(self):
+        """Une figure et le support où elle se trouve, dans un sens ou dans l'autre ; le nom de figure seul ne suffit pas."""
+        for text in ("The chart shown in the first lecture compares costs. What does it show?",
+                     "The graph we saw in class showed a U-shaped curve. Which mechanism explains it?",
+                     "In the plot from the textbook, which curve is the supply?",
+                     "The figure from week 3 shows two lines. Which one is marginal cost?",
+                     "The chart that the professor showed us ranks firms by cost. Which one leads?",
+                     "The notes show a graph of the loss. Which minimum is global?",
+                     "Which graph from the lecture illustrates diminishing returns?",
+                     "D'après le tableau du cours, quelle option domine ?",
+                     "Le schéma vu en cours montre trois étapes. Laquelle est la plus coûteuse ?"):
+            self.assertTrue(self.hits(text), text)
+        for text in ("Which chart in the notes to the financial statements is a chart of accounts?",     # notion comptable
+                     "In the course of the project, the chart was redrawn.",
+                     "A chart of week 3 sales is drawn by the manager. Which trend does it show?",
+                     "The CEO showed the board a chart where margins fell by 3 points. What should the board ask first?",
+                     "In the course's table, which of these are tangible resources?",                    # le tableau d'un cours : une notion (quiz réels)
+                     "On the price × perceived value map used in the notes, where does a cost leader sit?",
+                     "Le graphique des notes d'examen montre une moyenne de 12. Quelle est la médiane ?"):
+            self.assertEqual(self.hits(text), [], text)
+
+    def test_figure_as_a_quantity_or_a_person_is_not_a_figure(self):
+        for text in ("Use the figure of 35 % as the margin and compute the profit.",
+                     "Using the figure 120 computed in the previous step, what is the ratio?",
+                     "Based on the figure above of 3 firms: A, B and C, which has the lowest cost?",       # « figure of 3 firms » : une quantité
+                     "The revenue figure for 2019 was 4.2 bn. What does a 10 % fall imply?",
+                     "Which of the following describes the ROC curve in a figure-of-merit sense?",
+                     "Taylor is a central figure of scientific management. Which claim is attributed to him?",
+                     "Which figure matters most for a lender: EBITDA or net income?",
+                     "Use the demand function to figure out the revenue-maximising price.",
+                     "Quelle figure de style est utilisée dans cette citation ?"):
+            self.assertEqual(self.hits(text), [], text)
+
+    def test_concept_charts_are_not_references(self):
+        """Gantt, Pareto, SWOT, UML… : des outils du cours. « In the SWOT figure » (nom propre + figure) reste un renvoi."""
+        for text in ("Which statement about the Gantt chart method is correct?",
+                     "Which of the following is a benefit of the Pareto chart in quality control?",
+                     "In the SWOT diagram of a firm, where do internal weaknesses go?",
+                     "Using the Gantt chart method, schedule the three tasks.",
+                     "Dans le diagramme UML, quelle relation indique une composition ?"):
+            self.assertEqual(self.hits(text), [], text)
+        self.assertTrue(self.hits("In the SWOT figure, internal analysis and environmental assessment converge. On what?"))
+
+    def test_page_numbers_are_integers(self):
+        self.assertEqual(self.hits("Consider p. 0.05 as the significance level. What do you conclude?"), [])
+        self.assertTrue(self.hits("Which curve is shown on p. 12?"))
+        self.assertTrue(self.hits("Sur la page 12 du polycopié, quelle courbe est tracée ?"))
+
+    def test_values_and_edge_lists_count_as_data(self):
+        """§9 autorise un tableau, des valeurs ou un scénario : « the chart below » est légitime si le context les donne."""
+        prompt = "Based on the chart below, which firm is the cost leader?"
+        self.assertTrue(self.hits(prompt))
+        self.assertTrue(self.hits(prompt, context="Three firms sell the same product."))          # du texte seul ne suffit pas
+        self.assertEqual(self.hits(prompt, context="Unit costs: A = 4, B = 6, C = 5."), [])
+        self.assertEqual(self.hits(prompt, context="- Firm A: unit cost 4\n- Firm B: unit cost 6"), [])
+        self.assertEqual(self.hits("Given the graph below, what is the degree of node A?", context="Edges: A–B, A–C, B–C"), [])
+        self.assertTrue(self.hits(prompt, context="Firm A is cheaper than firm B."))
+
+    def test_describe_the_curve_needs_a_cited_source(self):
+        """« Which description of the curve is correct? » seul peut viser un concept ; avec un support cité (« cited in the
+        lecture »), la courbe est celle du cours (ma1-corpstrat-w09 A7)."""
+        question = ("Barnett & Salomon (2012), cited in the lecture, plot performance effects against the level of CSR "
+                    "engagement. Which description of the curve is correct?")
+        self.assertTrue(self.hits(question))
+        self.assertEqual(self.hits("Which description of the curve is correct?"), [])
+        self.assertEqual(self.hits("Which description of the supply curve is correct?"), [])
+        self.assertEqual(self.hits(question, context="| Engagement | Effect |\n|---|---|\n| low | 1 |"), [])   # des données : une vraie question
 
     def test_lint_slides_is_memoised_and_returns_fresh_lists(self):
         q = {"id": "A1", "prompt": "Memo test: as shown on the slides, which firm leads? (unique text 5c1f)"}
@@ -452,6 +402,72 @@ class TestLintSlides(unittest.TestCase):
             self.assertEqual(ql.lint_issues(bad), [])
         self.assertEqual(ql.lint_slides("not a dict"), [])
         self.assertIsNone(ql.lint_explanation(None))
+
+
+class TestLintCorpus(unittest.TestCase):
+    """Précision et rappel du lint « slides » sur le corpus étiqueté tests/fixtures/lint-slides-corpus.json (fr + en,
+    à peu près moitié à signaler, moitié saines, dont les phrases de la vérification adverse, des extraits des quiz réels
+    et deux jeux écrits à l'avance). Un lint qui crie au loup pousse à couper --no-lint (qui coupe aussi la règle
+    d'explication) : la précision (aucun faux positif) compte plus que le rappel."""
+    MIN_RECALL = CORPUS["thresholds"]["recall"]
+    MIN_PRECISION = CORPUS["thresholds"]["precision"]
+
+    @classmethod
+    def groups(cls):
+        out = {}
+        for entry in CORPUS["entries"]:
+            out.setdefault(entry["src"].split(":")[0], []).append(entry)
+        return out
+
+    @staticmethod
+    def score(entries):
+        tp = sum(1 for e in entries if e["flag"] and corpus_flagged(e))
+        fn = [e for e in entries if e["flag"] and not corpus_flagged(e)]
+        fp = [e for e in entries if not e["flag"] and corpus_flagged(e)]
+        precision = tp / (tp + len(fp)) if tp + len(fp) else 1.0
+        recall = tp / (tp + len(fn)) if tp + len(fn) else 1.0
+        return precision, recall, fp, fn
+
+    def test_corpus_is_large_balanced_and_documented(self):
+        entries = CORPUS["entries"]
+        self.assertGreaterEqual(len(entries), 120)
+        flagged = sum(1 for e in entries if e["flag"])
+        self.assertTrue(0.4 <= flagged / len(entries) <= 0.6, (flagged, len(entries)))
+        self.assertEqual(set(self.groups()), set(CORPUS["groups"]))
+        for e in entries:
+            self.assertIsInstance(e["t"], str, e)
+            self.assertIsInstance(e["flag"], bool, e)
+        for e in entries:
+            if e.get("miss"):
+                self.assertTrue(e["flag"] and e.get("n"), e)                  # un faux négatif assumé est un positif expliqué
+        self.assertLessEqual(sum(1 for e in entries if e.get("miss")), 0.15 * flagged)
+        languages = {"fr": sum(1 for e in entries if re.search(r"[éèàçù]| (?:la|le|les|du|des|quel|quelle|sur|dans) ", e["t"])), "en": len(entries)}
+        self.assertGreaterEqual(languages["fr"], 30)
+
+    def test_no_false_positive_on_a_clean_sentence(self):
+        precision, _recall, fp, _fn = self.score(CORPUS["entries"])
+        self.assertEqual([e["t"] for e in fp], [])
+        self.assertGreaterEqual(precision, self.MIN_PRECISION)
+
+    def test_recall_overall_and_per_group(self):
+        _precision, recall, _fp, fn = self.score(CORPUS["entries"])
+        self.assertGreaterEqual(recall, self.MIN_RECALL, [e["t"] for e in fn])
+        for name, entries in self.groups().items():
+            precision, group_recall, fp, fn = self.score(entries)
+            self.assertEqual([e["t"] for e in fp], [], name)
+            self.assertGreaterEqual(group_recall, self.MIN_RECALL, (name, [e["t"] for e in fn]))
+
+    def test_every_documented_positive_is_still_flagged(self):
+        """Seuls les faux négatifs marqués `miss` (documentés dans schema.md « Limites connues ») peuvent ne pas être signalés."""
+        missed = [e["t"] for e in CORPUS["entries"] if e["flag"] and not e.get("miss") and not corpus_flagged(e)]
+        self.assertEqual(missed, [])
+
+    def test_real_image_questions_are_in_the_corpus(self):
+        """Les 17 questions des quiz réels qui renvoient à une slide ou à une figure sont des extraits du corpus (hermétique)."""
+        real = [e for e in CORPUS["entries"] if e["src"].startswith("real:") and e["flag"]]
+        self.assertEqual(len(real), 17)
+        self.assertTrue(all(corpus_flagged(e) for e in real))
+        self.assertIn("real:corpstrat-w09:A7", {e["src"] for e in real})                # le faux négatif de la version précédente
 
 
 class TestDocsMatchCode(unittest.TestCase):
@@ -822,50 +838,89 @@ class TestCliValidate(unittest.TestCase):
         self.assertEqual(run_cli("regrade", path).returncode, 0)
 
 
-class TestRealQuizzes(unittest.TestCase):
-    """Non-régression sur les quiz réels : les quiz.json de `ql.EPFL_ROOT` (QUIZ_ROOT, par défaut ~/Documents/EPFL) sont
-    LUS puis COPIÉS dans une racine temporaire ; la source n'est jamais modifiée. Seul test de ce fichier qui dépend des
-    données vivantes de l'utilisateur, donc NON hermétique : ignoré sauf si QUIZ_TEST_REAL_QUIZZES=1 (et s'il n'y a aucun
-    quiz sous la racine). Les autres tests utilisent tests/fixture-quiz.json.
+# Quiz réels de l'utilisateur (racine REAL_ROOT) : le test ne juge que ceux-là, pour qu'un quiz généré plus tard (qui peut
+# légitimement contenir un renvoi, signalé) ne casse pas la suite ; les questions « image » connues sont tolérées (elles
+# sont réécrites au fil des migrations : « flaggé ⊆ liste » reste vrai quand elles disparaissent).
+REAL_ROOT = Path(os.environ.get("QUIZ_TEST_REAL_ROOT", Path.home() / "Documents" / "EPFL"))
+REAL_KNOWN_QUIZZES = frozenset({
+    "ma1-corpstrat-w01", "ma1-corpstrat-w01-w07-terms", "ma1-corpstrat-w01-w11-weak", "ma1-corpstrat-w02", "ma1-corpstrat-w03",
+    "ma1-corpstrat-w04", "ma1-corpstrat-w07", "ma1-corpstrat-w08", "ma1-corpstrat-w08-w11-terms", "ma1-corpstrat-w09",
+    "ma1-corpstrat-w10", "ma1-corpstrat-w11", "ma1-econometrics-w01", "ma1-econometrics-w02", "ma1-econometrics-w03",
+    "ma1-ml-w01-w02"})
+REAL_IMAGE_QUESTIONS = frozenset({
+    ("ma1-corpstrat-w01-w07-terms", "A6"), ("ma1-corpstrat-w01-w07-terms", "A40"), ("ma1-corpstrat-w01-w07-terms", "B4"),
+    ("ma1-corpstrat-w01-w11-weak", "A22"), ("ma1-corpstrat-w02", "A1"), ("ma1-corpstrat-w03", "A10"),
+    ("ma1-corpstrat-w04", "A4"), ("ma1-corpstrat-w04", "A5"), ("ma1-corpstrat-w04", "B2"), ("ma1-corpstrat-w09", "A7"),
+    ("ma1-corpstrat-w11", "A8"), ("ma1-corpstrat-w11", "A12"), ("ma1-corpstrat-w11", "B4"), ("ma1-corpstrat-w11", "B6"),
+    ("ma1-ml-w01-w02", "A3"), ("ma1-ml-w01-w02", "B11"), ("ma1-econometrics-w03", "A6")})
 
-        QUIZ_TEST_REAL_QUIZZES=1 python3 -m unittest tests.test_content_style.TestRealQuizzes"""
+
+def tree_snapshot(root):
+    """[(chemin relatif, taille, mtime_ns)] des quiz.json de `root` (ceux que ce test lit) et, pour chaque dossier de quiz, la
+    liste de ses fichiers (un fichier créé, un cache par exemple, serait vu) : rien de cela n'est modifié par le test."""
+    out = []
+    for path in sorted(set(root.glob("*/quizzes/*/quiz.json")) | set(root.glob("*/*/quizzes/*/quiz.json"))):
+        st = path.stat()
+        out.append((str(path.relative_to(root)), st.st_size, st.st_mtime_ns, sorted(p.name for p in path.parent.iterdir())))
+    return out
+
+
+class TestRealQuizzes(unittest.TestCase):
+    """Non-régression sur les quiz réels : les quiz.json de REAL_ROOT (QUIZ_TEST_REAL_ROOT, par défaut ~/Documents/EPFL)
+    sont LUS en place (`ql.scan`) et jamais écrits : un test compare les fichiers avant et après. Données vivantes de
+    l'utilisateur, donc non hermétique : ignoré seulement si la racine ou ses quiz sont absents. Les phrases « image » de ces quiz sont aussi dans le corpus hermétique (groupe `real`)."""
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = Path(tempfile.mkdtemp())
-        cls.entries = []
-        if os.environ.get("QUIZ_TEST_REAL_QUIZZES") != "1":
+        cls.entries, cls.before = [], []
+        if not REAL_ROOT.is_dir():
             return
-        for entry in ql.scan(ql.EPFL_ROOT):
-            if entry["quiz"] is None:
-                continue
-            target = cls.tmp / entry["path"].relative_to(ql.EPFL_ROOT)
-            target.parent.mkdir(parents=True)
-            shutil.copy2(entry["path"], target)
-            cls.entries.append(ql.load_json(target))
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, True)
+        cls.before = tree_snapshot(REAL_ROOT)
+        cls.entries = [e for e in ql.scan(REAL_ROOT) if e["quiz"] is not None]
 
     def setUp(self):
-        if os.environ.get("QUIZ_TEST_REAL_QUIZZES") != "1":
-            self.skipTest("non hermétique : lit les quiz réels de ql.EPFL_ROOT ; QUIZ_TEST_REAL_QUIZZES=1 pour l'exécuter")
         if not self.entries:
-            self.skipTest("aucun quiz réel sous ql.EPFL_ROOT")
+            self.skipTest("quiz réels absents (racine %s) : non hermétique, ignoré" % REAL_ROOT)
+
+    def known(self):
+        return [e["quiz"] for e in self.entries if e["quiz"].get("id") in REAL_KNOWN_QUIZZES]
 
     def test_existing_labels_stay_valid(self):
-        labels = {p.parent.name for pattern in ("*/quizzes/*/quiz.json", "*/*/quizzes/*/quiz.json") for p in self.tmp.glob(pattern)}
-        self.assertTrue(labels)
-        for label in labels:
-            self.assertEqual(ql.check_label(label), label)
-        for quiz in self.entries:
-            self.assertEqual(ql.check_label(quiz["scope"]["label"]), quiz["scope"]["label"])
+        for entry in self.entries:
+            self.assertEqual(ql.check_label(entry["path"].parent.name), entry["path"].parent.name)
+            self.assertEqual(ql.check_label(entry["quiz"]["scope"]["label"]), entry["quiz"]["scope"]["label"])
+
+    def test_lint_flags_only_known_image_questions(self):
+        """Aucun faux positif sur les quiz connus : une question signalée est l'une des 17 questions « image » identifiées
+        à la main. (La liste ne sert qu'en sens unique : une question réécrite sort de la liste sans casser le test.)"""
+        quizzes = self.known()
+        if not quizzes:
+            self.skipTest("aucun des quiz réels connus sous %s" % REAL_ROOT)
+        questions = [(quiz["id"], q) for quiz in quizzes for q in quiz.get("questions") or []]
+        flagged = {(qid, q["id"]) for qid, q in questions if ql.lint_slides(q)}
+        self.assertEqual(sorted(flagged - REAL_IMAGE_QUESTIONS), [], "faux positifs du lint slides sur des questions réelles")
+
+    def test_known_quizzes_keep_their_image_questions_detected(self):
+        """Tant qu'une des 17 questions « image » n'est pas réécrite, le lint la signale (rappel sur le réel) ; une question
+        réécrite (absente de la liste, sans renvoi) ne compte pas."""
+        quizzes = self.known()
+        if not quizzes:
+            self.skipTest("aucun des quiz réels connus sous %s" % REAL_ROOT)
+        known_prompts = {(e["src"].split(":", 1)[1]): e for e in CORPUS["entries"] if e["src"].startswith("real:") and e["flag"]}
+        undetected = []
+        for quiz in quizzes:
+            for q in quiz.get("questions") or []:
+                key = "%s:%s" % (quiz["id"][4:], q["id"])
+                entry = known_prompts.get(key)
+                if entry and q.get("prompt") == entry["t"] and not ql.lint_slides(q):      # la question n'a pas changé
+                    undetected.append(key)
+        self.assertEqual(undetected, [])
 
     def test_lint_adds_no_error_to_unflagged_quizzes(self):
         """Sans content_style 2, lint=True et lint=False donnent les mêmes erreurs (donc aucune nouvelle erreur), et la règle
         d'explication ne produit aucun avertissement."""
-        for quiz in self.entries:
+        for entry in self.entries:
+            quiz = entry["quiz"]
             if ql.is_style2(quiz):
                 continue
             e0, w0, _ = ql.validate(quiz, None, check_note=False)
@@ -875,6 +930,9 @@ class TestRealQuizzes(unittest.TestCase):
             self.assertEqual(only_lint(w0, "lint explication"), [], quiz["id"])
             for w in only_lint(w0, "lint slides"):
                 self.assertRegex(w, r"^question [AB]\d+ › (prompt|context|option [a-h]): lint slides", quiz["id"])
+
+    def test_nothing_was_written_under_the_real_root(self):
+        self.assertEqual(tree_snapshot(REAL_ROOT), self.before)
 
 
 if __name__ == "__main__":

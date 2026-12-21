@@ -974,88 +974,163 @@ def _check_themes(quiz, concept_ids, errors, warnings):
 EXPLANATION_RATIO = 0.7        # explication < 70 % des mots de la réponse modèle → trop courte
 EXPLANATION_MIN_WORDS = 12     # en dessous, une réponse modèle est trop courte pour que le ratio ait un sens
 
-_FIG = r"(?:figure|(?:chart|graph|diagram|plot|picture|illustration|image)s?)"   # « figures » seul = des chiffres
-_SRC = r"(?:course|lecture|notes?)"                                               # pas « class » (class diagram UML)
-_SHOWN = r"shown|seen|illustrated|depicted|drawn|plotted"      # verbes visuels : « as presented in the lecture » n'est PAS un renvoi à une figure
-# « class » = aussi une classe de classification (« as seen in class imbalance problems », « as in the class of convex functions ») :
-# dans « as shown in … » / « as in … » il ne compte que suivi d'une ponctuation (« as seen in class, … ») ; derrière un nom de figure
-# (« the graph presented in class ») seuls « class of » et « class-… » sont écartés
-_COURSE_NOUN = r"course\b(?!\s+of\b)|lecture\b|notes?\b"
-_IN_COURSE = rf"(?:(?:the|this|our)\s+)?(?:{_COURSE_NOUN}|class\b(?=\s*(?:[,.;:)!?]|$)))"
-_IN_COURSE_FIG = rf"(?:(?:the|this|our)\s+)?(?:{_COURSE_NOUN}|class\b(?!-|\s+of\b))"
-_FIG_FR = r"(?:figure|graphique|schéma|courbe|image|illustration)s?"
-# « sur / dans la … » : seuls les noms qui désignent d'abord une figure (pas « courbe », concept du cours comme « curve » en anglais,
-# ni « image » / « illustration »), et jamais suivis de « de / du / des / d' » (« dans le schéma de financement proposé par le CFO »,
-# « sur la figure de coûts ci-dessous » restent hors d'atteinte : faux négatif préféré au faux positif, le test à l'aveugle suit)
-_FIG_FR_SUR = r"(?:figure|graphique|schéma|diagramme)(?!\s+(?:(?:de|du|des)\b|d['’]))"
+# Principe : le lint ne signale que des TOURNURES DE RENVOI (« the chart in the lecture », « on the slides », « Figure 3 »),
+# jamais un mot isolé : « figure » (un chiffre, un personnage), « chart » / « diagram » (Gantt, Pareto, UML), « slide » (le verbe
+# « to slide », la règle à calcul), « course » (cours de bourse, « of course »), « notes » (billets, notes de frais) ont tous un
+# autre sens. Ce qui reste ambigu est écarté plutôt que deviné : un faux positif pousse à couper le lint (--no-lint), qui coupe
+# aussi la règle d'explication ; un faux négatif est repris par le test à l'aveugle de l'étape 7 de SKILL.md.
+# Le corpus étiqueté tests/fixtures/lint-slides-corpus.json fixe les seuils (précision 100 %, rappel >= 85 %).
+
+# --- briques anglaises
+# « figure » sans le sens « chiffre » : « figure of 35 % », « the figure 120 », « figure for 2018 », « figure above of 3 firms »
+# (une quantité) ; « figure-of-merit », « figure of speech », « figure skater » ; « figures » (pluriel) n'en fait pas partie.
+_FIGW = (r"figure\b(?!-|\s+(?:of\s+(?:merit|speech)|skat\w*)"
+         r"|\s+(?:(?:above|below|given|shown|quoted)\s+)?(?:(?:of|for|at|in|from)\s+)?[€$£]?\d)")
+# « graph » (théorie des graphes, réseaux) et « image » (traitement d'image) comme notions : « the course graph algorithms »
+_GRAPH = (r"graph(?!s?\s+(?:theory|algorithms?|databases?|neural|networks?|structures?|models?|embeddings?|analysis|mining|kernels?"
+          r"|clustering|partitioning|search|traversal|problems?|isomorphism|colou?rings?)\b)")
+_IMAGE = (r"image(?!s?\s+(?:processing|classification|classifiers?|recognition|segmentation|data(?:sets?)?|augmentation|captioning|generation"
+          r"|retrieval|analysis|nets?|patch(?:es)?|pixels?|features?|encoders?|filters?)\b)")
+# nom d'une image (« chart of accounts » est une notion comptable)
+_FIG = rf"(?:{_FIGW}|(?:chart(?!s?\s+of\s+accounts)|{_GRAPH}|diagram|plot|picture|illustration|{_IMAGE})s?\b)"
+_FIG3 = rf"(?:{_FIGW}|(?:chart(?!s?\s+of\s+accounts)|diagram|plot)s?\b)"     # sans graph (théorie des graphes), picture, image, illustration (sens figuré)
+_FIG4 = rf"(?:{_FIGW}|(?:chart(?!s?\s+of\s+accounts)|{_GRAPH}|diagram|plot)s?\b)"     # + graph, sauf théorie des graphes
+_SHOWN = r"(?:shown|seen|illustrated|depicted|drawn|plotted|displayed|pictured|sketched)"   # verbes visuels : « as presented in the lecture » n'est PAS un renvoi
+_ORD = r"(?:first|second|third|fourth|fifth|last|previous|next|opening|final|\d+(?:st|nd|rd|th))"
+_UNIT = r"(?:week|lecture|chapter|session|section|module|unit|lesson)\s*\d+(?:\.\d+)?"      # « week 3 », « lecture 4 », « section 3.2 »
+# Les supports : « course of » (« in the course of… ») n'en est pas un, ni « lecture hall » ; « class » (aussi une classe de
+# classification : « as seen in class imbalance problems ») n'est un support que dans les tournures ci-dessous ; « notes » n'en est
+# pas un quand ce sont des notes comptables (« the notes to the financial statements », « notes payable »).
+_COURSE_NOUN = (r"course\b(?!\s+(?:of|ratings?|evaluations?|fees?|credits?|schedule|enrol\w*|registration|prices?)\b)"
+                r"|lecture\b(?!\s+(?:hall|theat(?:re|er)|room|attendance|schedule|recordings?|evaluations?|ratings?)\b)"
+                r"|notes?\b(?!\s+(?:of\b|to\s+the\s+(?:financial|accounts?|statements?|balance)|payable\b|receivable\b))"
+                r"|text\s?book\b|handout\b|reader\b|syllabus\b")
+_THE = r"(?:the|this|our|my)"
+_SRC = rf"{_THE}\s+(?:{_ORD}\s+)?(?:{_COURSE_NOUN})"                                    # the lecture, the first lecture, our notes
+_SRC_AS = rf"(?:(?:{_THE}\s+)?(?:{_ORD}\s+)?(?:{_COURSE_NOUN}|class\b(?=\s*(?:[,.;:)!?]|$))))"     # « as seen in class, … » : « class » seulement avant une ponctuation
+_SRC_FIG = rf"(?:(?:{_THE}\s+)?(?:{_ORD}\s+)?(?:{_COURSE_NOUN}|class\b(?!-|\s+of\b))|{_UNIT})"      # « the graph presented in class » ; « class of » et « class-… » écartés
+_SRC_TEACHER = r"(?:professor|prof|lecturer|teacher|instructor|TA)"
+
+# --- briques françaises
+_FIG_FR = r"(?:figure|graphique|sch[ée]ma|courbe|image|illustration)s?"
+_FIG_FR3 = r"(?:figure|graphique|sch[ée]ma|diagramme|tableau|image|illustration)s?"        # + diagramme, tableau ; sans courbe (concept du cours) sauf « la courbe du cours »
+_DET_FR = r"(?:(?:la|le|les|cette|ce|cet|ces|du|des|au|aux|de\s+la)\s+|[ld]['’])"
+# « cours » = aussi cours de bourse ou de change (« le graphique du cours de l'action ») : « cours de / du / des / d' » suivi d'un
+# terme financier n'est pas un renvoi ; « la figure du cours de la semaine 3 » ou « du cours de stratégie » en reste un
+_COURS_FR = (r"cours\b(?!\s+(?:de|du|des|d['’])\s*(?:l['’]|la\s+|le\s+|les\s+|une?\s+|cette\s+)?(?:actions?|bourse|change|cl[ôo]ture|ouverture|euro"
+             r"|dollar|franc|or|p[ée]trole|titres?|baril|devises?|monnaie|bitcoin|crypto\w*|eau)\b)")
+_SRC_FR = (rf"(?:{_COURS_FR}|polycopi[ée]|notes\s+de\s+cours|lecture\b|support\b|pr[ée]sentation\b|manuel\b|(?:la\s+)?semaine\s*\d+|(?:le\s+)?chapitre\s*\d+)")
+# « sur / dans la … » : seuls les noms qui désignent d'abord une figure (pas « courbe », concept du cours comme « curve » en
+# anglais, ni « image » / « illustration »), jamais suivis de « de / du / des / d' » (« dans le schéma de financement proposé par
+# le CFO ») ni d'un sigle ou d'un nom propre (« dans le diagramme UML », « le schéma Porter »)
+_FIG_FR_SUR = r"(?:figure|graphique|sch[ée]ma|diagramme)(?!\s+(?:(?:de|du|des)\b|d['’])|(?-i:\s+[A-Z]))"
 # « figure out », « chart out » sont des verbes (« use the data to figure out… »), pas le nom d'une figure : refusés après le nom,
 # et un « to » (ou un auxiliaire) dans la fenêtre « use the … figure » signale l'infinitif, jamais un groupe nominal
 _NOT_VERB = r"(?!(?:\s+(?:it|this|that|them))?\s+out\b(?!\s+of\b))"
 _NOUN_WINDOW = r"(?:(?!(?:to|then|can|could|will|would|should|must|may|might)\b)[\w-]+\s+){0,3}"
-# Règles toujours fautives : la question renvoie à un support que l'élève n'a pas. (Le mot « slide(s) » seul est traité à part
-# par _slide_spans : il faut distinguer le nom du verbe « to slide ».)
+
+# --- le mot « slide(s) » : un renvoi seulement dans une tournure qui le désigne comme un support (déterminant, support du cours,
+# numéro), jamais le mot nu : « the curve slides to the left », « the filter slides the window », « slide rule », « The firm's
+# slides claim… », « a 10-slide deck », « Google Slides » n'en sont pas
+_SLIDE = r"(?:slides?|diapos?|diapositives?)"
+_DET_SLIDE = r"(?:the|these|those|this|our|my|each|every|la|le|les|ces|cette|mes|nos|vos)"
+_SLIDE_ADJ = (r"(?:first|second|third|fourth|fifth|last|next|previous|final|opening|closing|summary|title|overview|recap|introductory|relevant"
+              r"|corresponding|following|\d+(?:st|nd|rd|th)|lecture|course|class|week\s*\d+"
+              r"|premi[èe]re|deuxi[èe]me|troisi[èe]me|derni[èe]re|prochaine|pr[ée]c[ée]dente|suivante)")
+_NUMBER_WORD = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+
 LINT_SLIDE_RULES = (
-    ("figure du cours", re.compile(rf"\b{_SRC}(?:['’]s?)?\s+{_FIG}\b", re.I)),                  # course chart, course's figure, notes' picture
-    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:of|in|from|on)\s+(?:the|this|our)\s+(?:course|lecture|notes?)\b", re.I)),
-    # « as shown in the lecture », « as seen in class », « as presented in notes » (article facultatif ; « in the course of… » n'en est pas)
-    ("figure du cours", re.compile(rf"\bas\s+(?:{_SHOWN})\s+(?:on|in|during)\s+{_IN_COURSE}", re.I)),
-    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:{_SHOWN}|presented|displayed|given|used|discussed)\s+(?:on|in|during)\s+{_IN_COURSE_FIG}", re.I)),   # the graph presented in class
-    ("figure du cours", re.compile(rf"\bas\s+in\s+{_IN_COURSE}", re.I)),                                                       # as in the lecture, …
-    ("figure du cours", re.compile(r"\b(?:the|this)\s+(?:notes?|lecture|course)\s+(?:reproduces?|plots?|plotted|depicts?)\b"
+    # slides
+    ("slide", re.compile(rf"\b{_DET_SLIDE}\s+(?:{_SLIDE_ADJ}\s+){{0,2}}{_SLIDE}\b(?!\s+rules?\b)", re.I)),           # on the slides, the last slide, this slide, la diapo
+    ("slide", re.compile(rf"\b(?:course|lecture|class|notes?|textbook|reader|{_SRC_TEACHER}|week\s*\d+)(?:['’]s?)?\s+{_SLIDE}\b", re.I)),   # lecture slides, the professor's slides
+    ("slide", re.compile(rf"\b{_SLIDE}\s+\d+(?:\s*[-–—]\s*\d+)?\b(?!\s*(?:%|units?|steps?|pixels?|px|positions?|places?|points?|times|cm|mm|rows?|columns?|samples?|frames?|ms|s\b))", re.I)),   # Slide 12, slides 3-5, diapo 3 (« slides 3 units to the left » est le verbe)
+    ("slide", re.compile(rf"\b{_SLIDE}\s+{_NUMBER_WORD}\s+(?:shows?|presents?|lists?|says?|displays?|gives?|plots?|depicts?|illustrates?|compares?|explains?|describes?|states?|contains?)\b", re.I)),   # Slide one shows…
+    ("slide", re.compile(rf"\b{_SLIDE}\s+(?:of|from|for|in)\s+(?:{_SRC}|{_UNIT})", re.I)),                               # slides from week 3, slides of the course
+    ("slide", re.compile(r"\bslide\s+data\b", re.I)),                                                                    # « slide data » (question-design.md §9)
+    # une figure et le support où elle se trouve
+    ("figure du cours", re.compile(rf"\b(?:course|lecture|notes?|text\s?book|handout|reader|syllabus)(?:['’]s?)?\s+{_FIG}", re.I)),          # course chart, course's figure, notes' picture
+    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:of|in|from|on)\s+{_SRC}", re.I)),                                    # the figure of the course, a graph from the textbook
+    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:in|from|on)\s+{_UNIT}", re.I)),                                      # the figure from week 3, the chart in lecture 4
+    ("figure du cours", re.compile(rf"\b(?:in|during|from|on)\s+{_SRC}\s*[,:]\s*(?:the|a|an|this)\s+(?:[\w-]+\s+){{0,2}}{_FIG4}", re.I)),   # In the lecture, the graph of … shows
+    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:(?:of|for|about)\s+(?:the|a|an|this|that)\s+(?:[\w-]+\s+){{0,3}})?(?:(?:is|are|was|were)\s+)?(?:{_SHOWN}|presented|given|used|discussed|covered|studied|reviewed"
+                                   rf"|reproduced|included|printed)\s+(?:on|in|during|at)\s+{_SRC_FIG}", re.I)),                # the chart shown in the first lecture, the graph presented in class
+    ("figure du cours", re.compile(rf"\b(?:the|this|that|these|those|our)\s+(?:[\w-]+\s+){{0,3}}{_FIG}\s+(?:(?:that|which)\s+)?"
+                                   rf"(?:we|the\s+{_SRC_TEACHER}|our\s+{_SRC_TEACHER})\s+(?:(?:have|had|already|all)\s+)?"
+                                   r"(?:saw|seen|showed|drew|drawn|discussed|studied|covered|reviewed|looked\s+at|went\s+through)\b", re.I)),   # the graph we saw in class, the chart the professor showed
+    ("figure du cours", re.compile(rf"\bthe\s+{_SRC_TEACHER}\s+(?:showed|drew|presented|displayed|sketched|put\s+up)\s+(?:us\s+)?(?:a|an|the|this)\s+(?:[\w-]+\s+){{0,2}}{_FIG}", re.I)),    # the professor drew a picture of … on the board
+    # « as shown in the lecture », « as seen in class, … », « as displayed in the notes » ; « in the course of… » n'en est pas
+    ("figure du cours", re.compile(rf"\bas\s+{_SHOWN}\s+(?:on|in|during)\s+(?:{_SRC_AS}|{_UNIT})", re.I)),
+    ("figure du cours", re.compile(rf"\bas\s+in\s+{_SRC_AS}(?=\s*(?:[,.;:)!?]|$))", re.I)),                              # as in the lecture, …  (« as in the notes' vaccine example » est un exemple)
+    ("figure du cours", re.compile(r"\b(?:the|this)\s+(?:notes?|lecture|course|text\s?book|reader|handout)\s+(?:reproduces?|plots?|plotted|depicts?)\b"
                                    r"|\b(?:plotted|drawn|depicted|reproduced)\s+in\s+the\s+(?:notes?|lecture|course)\b", re.I)),
-    # « cours » = aussi cours de bourse ou de change (« le graphique du cours de l'action », « du cours de change EUR/CHF ») :
-    # « cours de / du / des / d' » suivi d'un terme financier n'est pas un renvoi ; « la figure du cours de la semaine 3 »
-    # ou « du cours de stratégie » en reste un
-    ("figure du cours", re.compile(rf"\b(?:la|le|les|cette|ce)\s+{_FIG_FR}\s+(?:du|de la|des)\s+(?:cours(?!\s+(?:de|du|des|d['’])\s*"
-                                   r"(?:l['’]|la\s+|le\s+|les\s+)?(?:actions?|bourse|change|cl[ôo]ture|ouverture|euro|dollar|franc|or|p[ée]trole"
-                                   r"|titres?|baril|devises?|monnaie|bitcoin|crypto\w*)\b)"
-                                   r"|polycopié|notes?|lecture|support|présentation)\b", re.I)),
-    # figure ou page numérotée : « Figure 3 », « Fig. 2 », « p. 12 », « on page 12 » (Fig en majuscule : « fig » = fruit)
-    # et en minuscules derrière une préposition de renvoi (« as shown in figure 3 », « see figure 3 ») ; « the figure 3.5 » (un nombre) non
-    ("figure numérotée", re.compile(r"(?-i:\bFig(?:ure)?s?\b\.?)\s*\d|\bfig\.\s*\d"
-                                    r"|\b(?:in|see|on|from|at|cf\.?|refer(?:ring)?\s+to)\s+(?:the\s+)?figures?\s+\d+\b(?![.,]\d)", re.I)),
-    ("page du cours", re.compile(r"\bpp?\.\s*\d|\b(?:on|at|see|from|sur|voir|à)\s+pages?\s+\d", re.I)),
+    ("figure du cours", re.compile(r"\b(?:the|this)\s+(?:notes?|lecture|course|text\s?book|reader|handout)\s+(?:shows?|displays?|presents?|illustrates?"
+                                   r"|draws?|includes?|contains?|gives?|provides?)\s+(?:(?:a|an|the|this|two|three|four|five|several|some)\s+)?"
+                                   rf"(?:[\w-]+\s+){{0,2}}(?:{_FIG3}|graph(?=\s+(?:of|showing|plotting)\b))", re.I)),        # the notes show a graph of the loss
+    # français : « la figure du cours », « d'après le tableau du cours », « le schéma vu en cours », « comme vu en cours »
+    ("figure du cours", re.compile(rf"\b{_DET_FR}(?:{_FIG_FR3}|courbes?)\s+(?:du|de\s+la|des|de\s+l['’])\s*{_SRC_FR}", re.I)),
+    ("figure du cours", re.compile(rf"\b{_DET_FR}{_FIG_FR3}\s+(?:(?:que\s+)?(?:nous|on|vous)\s+(?:avons|avez|a)\s+)?"
+                                   r"(?:vu|vue|vus|vues|pr[ée]sent[ée]e?s?|montr[ée]e?s?|[ée]tudi[ée]e?s?|dessin[ée]e?s?|affich[ée]e?s?)\s+"
+                                   r"(?:(?:en|au)\s+cours\b(?!\s+(?:de|du|des|d['’]))|(?:pendant|durant|dans)\s+le\s+cours\b|en\s+(?:amphi|td|s[ée]ance|classe)\b)", re.I)),
+    ("figure du cours", re.compile(r"\bcomme\s+(?:vu|montr[ée]|illustr[ée]|dessin[ée]|affich[ée])e?s?\s+(?:en\s+cours\b(?!\s+(?:de|d['’]))"
+                                   r"|(?:dans|sur)\s+(?:le|la|les)\s+(?:cours|polycopi[ée]|support|notes\s+de\s+cours)\b)", re.I)),
+    # figure ou page numérotée : « Figure 3 », « Fig. 2 », « p. 12 », « on page 12 » (Fig en majuscule : « fig » = fruit) et en
+    # minuscules derrière une préposition de renvoi (« as shown in figure 3 », « see figure 3 ») ; « the figure 3.5 » (un nombre) non
+    ("figure numérotée", re.compile(r"(?-i:\bFig(?:ure)?s?\b\.?)\s*(?!\d{3})\d|\bfig\.\s*\d"
+                                    r"|\b(?:in|see|on|from|at|cf\.?|refer(?:ring)?\s+to|sur|dans|voir|à)\s+(?:(?:the|la)\s+)?figures?\s+\d+\b(?![.,]\d)"
+                                    r"|\b(?:la|cette)\s+figure\s+\d+\b(?![.,]\d)", re.I)),
+    # « p. 12 », « pp. 12–14 » (jamais « p. 0.05 », une probabilité), « on page 12 », « sur la page 12 »
+    ("page du cours", re.compile(r"\bpp?\.\s*\d+(?![.,]\d)|\b(?:on|at|see|from|in|sur|voir|à|dans)\s+(?:(?:the|la)\s+)?pages?\s+\d", re.I)),
 )
 # Règles qui ne s'appliquent qu'en l'absence de données dans l'énoncé (tableau Markdown ou ligne de relations dans prompt/context) :
 # « the chart below » est légitime si le tableau est là.
 LINT_FIGURE_RULES = (
-    ("figure sans données", re.compile(r"\bon\s+the\s+(?:figure|chart|diagram)\b", re.I)),
+    ("figure sans données", re.compile(rf"\b(?:in|on|from)\s+(?:the|this)\s+(?:{_FIGW}|(?:chart|diagram|plot)\b)(?!\s+(?:of|for|in)\b)", re.I)),   # on the figure, in the chart,
     ("figure sans données", re.compile(r"\bas\s+(?:shown|seen|illustrated|depicted|drawn|plotted)\s+(?:on|in)\s+(?:the|this|our)\s+"
                                        r"(?:figure|chart|graph|diagram|plot)\b", re.I)),
-    ("figure sans données", re.compile(r"\b(?:the|this|following)\s+(?:figure|chart|graph|diagram|plot|picture|image)\s+(?:above|below)\b", re.I)),
+    # « the chart below », « the following SWOT diagram below », « the cost curve above » (jusqu'à 2 mots entre l'article et le nom)
+    ("figure sans données", re.compile(rf"\b(?:the|this|following)\s+(?:[\w-]+\s+){{0,2}}(?:{_FIG}|curve)\s+(?:above|below)\b", re.I)),
+    ("figure sans données", re.compile(rf"\b(?:the|this|following)\s+(?:[\w-]+\s+){{0,2}}(?:{_FIG}|curve)\s+(?:shown|displayed|depicted|illustrated"
+                                       r"|drawn|plotted|given|presented)\s*(?:here|above|below|opposite|alongside|[,.;:?!)]|$)", re.I)),
+    ("figure sans données", re.compile(rf"\b(?:the|this)\s+following\s+{_FIG3}(?=\s*[,.:;?!)]|\s+(?:shows?|displays?|illustrates?|depicts?|represents?"
+                                       r"|presents?|to|and|or|for|is|are)\b)", re.I)),                                   # Consider the following chart:  (jamais « the following chart types »)
     ("figure sans données", re.compile(rf"\b(?:la|le|cette|ce)\s+{_FIG_FR}\s+ci-(?:dessus|dessous)\b", re.I)),
-    ("figure sans données", re.compile(r"\b(?:in|on|from|of)\s+the\s+(?-i:(?:[A-Z][\w&'’-]*\s+){1,3})(?:figure|chart|diagram)\b", re.I)),
+    # « In the SWOT figure » : nom propre + « figure » (jamais « chart » / « diagram » : « the Gantt chart », « the SWOT diagram of a firm »)
+    ("figure sans données", re.compile(rf"\b(?:in|on|from|of)\s+the\s+(?-i:(?:[A-Z][\w&'’-]*\s+){{1,3}}){_FIGW}", re.I)),
+    # « use the figure », « using the performance figure », « based on the chart » ; « the Gantt chart » (un outil) et le verbe
+    # « figure out » n'en sont pas
     ("figure sans données", re.compile(r"\b(?:using|use|apply|applying|reading|read|refer(?:ring)?\s+to|according\s+to|based\s+on|from)\s+"
-                                       rf"(?:the|this)\s+{_NOUN_WINDOW}(?:figure|chart|diagram)\b{_NOT_VERB}", re.I)),
+                                       rf"(?:the|this|following)\s+(?:{_NOUN_WINDOW}{_FIGW}{_NOT_VERB}|(?:chart|diagram)\b(?!\s+of\b))", re.I)),
     ("figure sans données", re.compile(rf"\b(?:sur|dans)\s+(?:la|le|cette|ce)\s+{_FIG_FR_SUR}", re.I)),
     # position sur la page : « the graph on the left », « le graphique de droite »
     ("figure sans données", re.compile(r"\b(?:figure|chart|graph|diagram|plot|picture|image)s?\s+(?:on|at|to)\s+the\s+"
                                        r"(?:left|right|top|bottom)\b"
                                        r"|\b(?:figure|graphique|schéma|diagramme|courbe|image)s?\s+(?:de|à)\s+(?:gauche|droite)\b", re.I)),
 )
-# « données » d'un énoncé : ligne de tableau Markdown ou ligne de relations (A → B, flèche Unicode ou ->). Un bloc de code
-# multiligne n'en est pas une (la page n'affiche pas les blocs de code, question-design.md § 9) : _FENCE les retire d'abord.
-_DATA = re.compile(r"^[ \t]*\|.*\|.*$|^.*(?:→|⇒|↔|->).*$", re.MULTILINE)       # [ \t] et non \s : \s traverse les \n (quadratique)
+# Une question « décrivez la courbe » sans la courbe : « which description of the curve », « best describes the plot », dès qu'un
+# support du cours est cité quelque part dans l'énoncé (« Barnett & Salomon, cited in the lecture, plot … against … ; which
+# description of the curve is correct ? »). Sans support cité, « the curve » peut être un concept (une courbe d'offre) : pas signalé.
+_DESCRIBE_FIG = re.compile(r"\b(?:descri(?:bes?|ption)|reading|interpretation)\s+(?:of\s+)?(?:the|this|that)\s+"
+                           r"(?:curve|graph|chart|plot|figure|diagram)\b(?!\s+(?:of|for)\b)", re.I)
+_SOURCE_MENTION = re.compile(rf"\b(?:the|this|our)\s+(?:lecture|course|notes?|text\s?book|reader|slides?)\b(?!\s+(?:of|hall)\b)"
+                             r"|\b(?:in|during)\s+(?:class|lecture)\b", re.I)
+# « données » d'un énoncé (question-design.md § 9 : tableau Markdown, valeurs, scénario) : ligne de tableau, ligne de relations
+# (A → B, flèche Unicode ou ->), puce numérotée ou chiffrée, au moins deux « étiquette = valeur » (« A = 4 », « Cost: 6 »)
+# ou deux arêtes « A–B ». Un bloc de code multiligne n'en est pas une (la page n'affiche pas les blocs de code, § 9) :
+# _FENCE les retire d'abord.
+_DATA = re.compile(r"^[ \t]*\|.*\|.*$|^.*(?:→|⇒|↔|->).*$|^[ \t]*(?:[-*•]|\d+[.)])[ \t].*\d", re.MULTILINE)   # [ \t] et non \s : \s traverse les \n (quadratique)
+_VALUES = re.compile(r"\b\w+\s*[=:]\s*[-−+]?[$€£]?\d")
+_EDGES = re.compile(r"\b[A-Za-z]\d*\s*[–—-]\s*[A-Za-z]\d*\b")
 _FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
-# Le mot « slide(s) » : un nom (renvoi à un support), sauf le verbe « to slide » (« the curve slides to the left »), reconnu (1) à
-# un mot de direction ou de manière qui suit, (2) à un complément d'objet (« the filter slides the window across the image »,
-# « Slide the threshold up ») quand rien ne le précède qui annonce un nom. « slides » au pluriel précédé d'un déterminant, d'une
-# préposition ou d'un mot-source (« the slides to answer », « lecture slides to the notes », « on the slides up to week 4 ») reste
-# un nom, même suivi d'un mot de direction ; et tout « slide(s) » précédé d'un tel mot reste un nom devant un complément
-# (« on the slides the leader has a lower cost »).
-_SLIDE_WORD = re.compile(r"\b(?:slides?|diapos?|diapositives?)\b", re.I)
-_SLIDE_MOTION = re.compile(r"\s+(?:into|toward|towards|down|up|along|off|back|across|past|over|out|apart|away|around|through|to"
-                           r"|left|right|forward|backwards?|sideways|upward|downward|smoothly|slowly|gradually|steadily|gently|freely)\b", re.I)
-# (« that » est un relatif : « the summary slide that compares… » ; « one » un numéro : « Slide one shows… » : aucun des deux ne l'annonce)
-_SLIDE_OBJECT = re.compile(r"\s+(?:the|an?|this|these|those|its|his|her|their|each|every|it|them|both|all|my|your|our)\b", re.I)
-# contexte d'un verbe « slide » au singulier + complément : impératif ou infinitif (début de texte ou de phrase, « to », un modal,
-# « then », « and »…) ou sujet pluriel (« the filters slide the window ») ; sinon c'est le nom (« on the last slide the professor shows… »)
-_SLIDE_VERB_CTX = re.compile(r"(?:[.!?:;,(\n]|\b(?:to|can|could|will|would|should|must|may|might|then|and|or|please|we|you|they|let)|\w{2,}s)\s*$", re.I)
-_NOUN_CUE = re.compile(r"(?:\b(?:the|this|a|an|these|those|our|your|my|his|her|its|their|some|any|all|no|each|every|several|many|few|more"
-                       r"|other|both|lecture|course|class|week|see|on|in|from|of|per|via|using|use)|\d|['’]s?)\s*$", re.I)
-_CUE_WINDOW = 40        # le déterminant est cherché dans les 40 caractères qui précèdent, pas dans tout le préfixe (coût linéaire)
+
+
+def _has_data(text):
+    text = _FENCE.sub("", text)
+    return bool(_DATA.search(text)) or len(_VALUES.findall(text)) >= 2 or len(_EDGES.findall(text)) >= 2
+
+
 # Mentions qui ne sont PAS un renvoi au cours : le nom propre « Google Slides » et le scénario où quelqu'un prépare ou présente
-# des slides (« The consultant presents slides at the board meeting ») ; masqués avant l'analyse (mêmes positions)
+# ses propres slides (« A professor uploads her lecture slides to Moodle ») ; masqués avant l'analyse (mêmes positions). Les
+# scénarios sans « lecture / course / class » devant « slides » ne sont pas des renvois par construction (voir _SLIDE).
 _NOT_COURSE = re.compile(r"\bGoogle\s+Slides?\b"
                          r"|\b(?:present(?:s|ed|ing)?|prepar(?:e|es|ed|ing)|creat(?:e|es|ed|ing)|build(?:s|ing)?|built"
                          r"|design(?:s|ed|ing)?|draft(?:s|ed|ing)?|upload(?:s|ed|ing)?|post(?:s|ed|ing)?|shar(?:e|es|ed|ing)"
@@ -1064,27 +1139,6 @@ _NOT_COURSE = re.compile(r"\bGoogle\s+Slides?\b"
                          r"\s+(?:(?:some|new|my|your|our|his|her|their|its|several|\d+)\s+)?"
                          r"(?:(?:lecture|course|class|conference|keynote|training|sales|pitch|marketing)\s+)?slides\b",
                          re.I)
-
-
-def _slide_spans(text):
-    """Positions des mots slide(s) / diapo(s) qui renvoient à un support (le nom), pas au verbe « to slide »."""
-    out = []
-    for m in _SLIDE_WORD.finditer(text):
-        word = m.group().lower()
-        motion = _SLIDE_MOTION.match(text, m.end())
-        obj = word.startswith("slide") and _SLIDE_OBJECT.match(text, m.end())
-        if motion or obj:
-            lo = max(0, m.start() - _CUE_WINDOW)
-            noun = _NOUN_CUE.search(text, lo, m.start())
-            # direction / manière : seul « slides » (pluriel) précédé d'un mot-source reste un nom ; complément d'objet : tout
-            # « slide(s) » précédé d'un mot-source reste un nom, « slide » au singulier est de plus un verbe seulement à l'impératif,
-            # à l'infinitif ou après un sujet pluriel, sinon c'est le nom (« on the last slide the professor shows… »), « slides » un verbe
-            if motion and not (word == "slides" and noun):
-                continue
-            if obj and not noun and (word == "slides" or m.start() == 0 or _SLIDE_VERB_CTX.search(text, lo, m.start())):
-                continue
-        out.append(m.span())
-    return out
 
 
 def _question_texts(q):
@@ -1109,16 +1163,20 @@ def _excerpt(text, start, end, pad=28):
 def _lint_texts(texts):
     """Cœur de lint_slides, mémoïsé : `texts` = ((champ, texte), …) d'UNE question (tuple, donc hachable). Renvoie
     ((champ, (extrait, …)), …). Le serveur recalcule validate() (donc le lint, dont il jette les avertissements) à chaque
-    index() : sans cache, les ~13 expressions rationnelles sur tous les textes doublaient le coût de index() ; avec lui,
+    index() : sans cache, la vingtaine d'expressions rationnelles sur tous les textes doublait le coût de index() ; avec lui,
     seule une question modifiée est réanalysée."""
-    has_data = any(_DATA.search(_FENCE.sub("", t)) for name, t in texts if name in ("prompt", "context"))
+    has_data = any(_has_data(t) for name, t in texts if name in ("prompt", "context"))
     rules = LINT_SLIDE_RULES + (() if has_data else LINT_FIGURE_RULES)
+    # mêmes positions après masquage : les extraits restent ceux du texte
+    masked = [(name, text, _NOT_COURSE.sub(lambda m: " " * len(m.group()), text)) for name, text in texts]
+    cited = not has_data and any(_SOURCE_MENTION.search(m) for name, _t, m in masked if name in ("prompt", "context"))
     found = []
-    for name, text in texts:
-        masked = _NOT_COURSE.sub(lambda m: " " * len(m.group()), text)       # mêmes positions : les extraits restent ceux du texte
-        spans = sorted(_slide_spans(masked) + [m.span() for _label, rx in rules for m in rx.finditer(masked)])
+    for name, text, mask in masked:
+        spans = [m.span() for _label, rx in rules for m in rx.finditer(mask)]
+        if cited:
+            spans += [m.span() for m in _DESCRIBE_FIG.finditer(mask)]
         merged = []
-        for a, b in spans:                                   # plusieurs règles sur le même passage : un seul extrait
+        for a, b in sorted(spans):                           # plusieurs règles sur le même passage : un seul extrait
             if merged and a < merged[-1][1]:
                 merged[-1][1] = max(merged[-1][1], b)
             else:
