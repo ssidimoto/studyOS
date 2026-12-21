@@ -113,8 +113,15 @@ assert.strictEqual(md(E("p", {}, "Is ", E("code", { class: "tex" }, "$\\beta$"),
 assert.strictEqual(md(E("p", { class: "src" }, E("span", {}, "Theme: ", E("a", {}, "Introduction to machine learning")), E("span", { class: "reread" }, "Reread: What machine learning is (p12)"))),
   "Theme: Introduction to machine learning\nReread: What machine learning is (p12)");
 assert.strictEqual(md(E("p", { class: "src" }, E("span", { class: "reread" }, "Reread: p3"))), "Reread: p3");                  // une seule ligne
-assert.strictEqual(md(E("p", { class: "src" }, E("span", {}, "Theme: ", E("a", {}, "T")), E("span", { class: "reread" }, "Reread: ", E("span", { class: "sl-p" }, "p10–13")))),
-  "Theme: T\nReread: p10–13");
+// Balisage RÉEL de slides.js (chipNode / decorate) : « Reread: » + des <button class="sl-chip"> (ignorés comme tout bouton avant : la
+// ligne partait en « Reread: » tout court dès que la bibliothèque de slides était là). Texte visible conservé, séparateur « · » compris.
+const chip = (head, pages, off) => E("button", { type: "button", class: `sl-chip${off ? " sl-off" : ""}`, title: "Lecture 1 › Optimization (p6–8) — open the slides" },
+  E("span", { class: "sl-ic", "aria-hidden": "true" }), head ? E("span", { class: "sl-t" }, head) : "",
+  head && pages ? E("span", { class: "sl-sep", "aria-hidden": "true" }, "·") : "", pages ? E("span", { class: "sl-p" }, pages) : "");
+const reread = E("span", { class: "reread", "data-slides": "1" }, "Reread: ", chip("Optimization", "p6–8"), " ", chip("", "p10–13", true), " ", E("span", { class: "sl-chip plain" }, "loss p14"));
+assert.strictEqual(md(reread), "Reread: Optimization · p6–8 p10–13 loss p14");
+assert.strictEqual(md(E("p", { class: "src" }, E("span", {}, "Theme: ", E("a", {}, "Gradient descent")), reread)),
+  "Theme: Gradient descent\nReread: Optimization · p6–8 p10–13 loss p14");
 assert.strictEqual(md(E("p", {}, "answer text"), E("p", { class: "src" }, E("span", {}, "Theme: T"), E("span", {}, "Reread: x (p1)"))),
   "answer text\n\nTheme: T\nReread: x (p1)");
 
@@ -334,6 +341,39 @@ assert.strictEqual(cs.rangeMarkdown(range(para, F(T("Sum: "), E("span", { class:
   "Sum:\n\n$$z$$\n\ndone");
 // 5. hors formule : le fragment cloné
 assert.strictEqual(cs.rangeMarkdown(range(para, F(T("just text")))), "just text");
+process.stdout.write("ok");
+""")
+
+    def test_source_line_selection_keeps_one_line_per_box(self):
+        """Glisser sur « Theme: … Reread: … » seulement : l'ancêtre commun est le `p.src`, cloneContents rend ses deux boîtes SANS lui et
+        elles se recollaient en une phrase (même perte d'enveloppe que pour `.katex-display`)."""
+        self.run_node(DOM + r"""
+const tree = (name, attrs, ...kids) => {
+  const n = E(name, attrs, ...kids);
+  n.parentElement = null;
+  n.closest = (sel) => {
+    const [tag, cls] = sel.startsWith(".") ? [null, sel.slice(1)] : sel.split(".");
+    for (let x = n; x; x = x.parentElement) {
+      const has = String((x.getAttribute && x.getAttribute("class")) || "").split(/\s+/).includes(cls);
+      if ((!tag || x.nodeName === tag.toUpperCase()) && has) return x;
+    }
+    return null;
+  };
+  for (const k of n.childNodes) k.parentElement = n;
+  return n;
+};
+const range = (anc, frag) => ({ commonAncestorContainer: anc, cloneContents: () => frag });
+const src = tree("p", { class: "src" }, tree("span", {}, "Theme: ", E("a", {}, "T")), tree("span", { class: "reread" }, "Reread: x (p1)"));
+// 1. l'ancêtre commun est le p.src : deux lignes
+assert.strictEqual(cs.rangeMarkdown(range(src, F(E("span", {}, "Theme: ", E("a", {}, "T")), E("span", { class: "reread" }, "Reread: x (p1)")))),
+  "Theme: T\nReread: x (p1)");
+// 2. sélection coupée (début de la 1re boîte, fin de la 2e) : toujours deux lignes
+assert.strictEqual(cs.rangeMarkdown(range(src, F(E("span", {}, "me: T"), E("span", { class: "reread" }, "Reread: x")))), "me: T\nReread: x");
+// 3. une seule boîte (l'ancêtre commun est le span) : une ligne, rien d'ajouté
+assert.strictEqual(cs.rangeMarkdown(range(src.childNodes[1], F(T("Reread: x (p1)")))), "Reread: x (p1)");
+// 4. le texte d'un autre paragraphe n'est pas touché
+const p = tree("p", {}, "plain ", E("b", {}, "bold"));
+assert.strictEqual(cs.rangeMarkdown(range(p, F(T("plain "), E("b", {}, "bold")))), "plain **bold**");
 process.stdout.write("ok");
 """)
 

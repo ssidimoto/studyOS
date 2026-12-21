@@ -118,13 +118,16 @@ function element(n) {
     return tex ? `$${tex}$` : katexText(n);
   }
   if (cls.has("katex-mathml")) return "";                    // MathML caché d'une formule coupée : la partie HTML suffit
+  // Pastilles de slides (slides.js remplace le texte « Reread: … » par des <button class="sl-chip"> : ignorés comme tout bouton,
+  // la ligne partait en « Reread: » tout court). Le texte visible de la pastille reste ; son séparateur aria-hidden aussi.
+  if (cls.has("sl-sep")) return " · ";
+  if (cls.has("sl-chip")) return joinKids(kidsOf(n));
   if (tag === "CODE" && cls.has("tex")) return textOf(n);   // repli sans KaTeX : le texte contient déjà ses $…$
   if (cls.has("q-head")) return "";                          // en-tête de carte (id, type, points, note) : du repérage, pas du contenu
   if (SKIP.has(tag) || attrOf(n, "hidden") !== null || attrOf(n, "aria-hidden") === "true") return "";
   if (/display\s*:\s*none/i.test(String(attrOf(n, "style") || ""))) return "";
   const inner = () => joinKids(kidsOf(n));
-  // source d'une carte de correction : « Theme: … » puis « Reread: … » sont deux lignes (deux boîtes à l'écran), pas une phrase
-  if (cls.has("src")) return `\n\n${kidsOf(n).map(walk).map((t) => t.trim()).filter(Boolean).join("\n")}\n\n`;
+  if (tag === "P" && cls.has("src")) return `\n\n${linesOf(kidsOf(n))}\n\n`;
   if (cls.has("math-display")) return `\n\n${inner().trim()}\n\n`;
   switch (tag) {
     case "BR": return "\n";
@@ -172,6 +175,12 @@ function joinKids(nodes) {
   return out;
 }
 
+/** Une ligne par boîte : la source d'une carte de correction (`p.src`) a « Theme: … » puis « Reread: … », deux boîtes à l'écran qui
+ *  ne forment pas une phrase. */
+function linesOf(nodes) {
+  return nodes.map(walk).map((t) => t.trim()).filter(Boolean).join("\n");
+}
+
 function walk(n) {
   if (!n) return "";
   switch (n.nodeType) {
@@ -186,13 +195,15 @@ function walk(n) {
  *  listes → puces, gras / italique / code conservés, formules KaTeX → `$…$` (`$$…$$` hors texte) lues dans l'annotation TeX
  *  ou data-tex, boutons, icônes et en-têtes de carte (.q-head) ignorés. Texte tronqué aux espaces ; "" si rien d'utile. Ne limite PAS la longueur. */
 function selectionToMarkdown(fragment) {
-  return walk(fragment)
-    .replace(/\u00a0/g, " ")
-    .replace(/[ \t]+$/gm, "")
-    .replace(/(?<=\S) {2,}(?=\S)/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  return tidy(walk(fragment));
 }
+
+const tidy = (text) => text
+  .replace(/\u00a0/g, " ")
+  .replace(/[ \t]+$/gm, "")
+  .replace(/(?<=\S) {2,}(?=\S)/g, " ")
+  .replace(/\n{3,}/g, "\n\n")
+  .trim();
 
 // ------------------------------------------------------------------ feuille → HTML
 
@@ -509,6 +520,9 @@ function rangeMarkdown(range) {
   if (display) return selectionToMarkdown(display);
   const inside = host && host.closest && host.closest(".katex");
   if (inside) return selectionToMarkdown(inside);
+  // Sélection qui ne couvre que la ligne source (« Theme: … Reread: … ») : l'ancêtre commun est le `p.src` lui-même, cloneContents rend ses
+  // deux boîtes SANS lui ; sans cette règle elles se recolleraient en une phrase.
+  if (host && host.nodeName === "P" && classesOf(host).has("src")) return tidy(linesOf(kidsOf(range.cloneContents())));
   const tex = host && host.closest && host.closest("code.tex");
   if (tex) return tex.textContent.trim();
   return selectionToMarkdown(range.cloneContents());
