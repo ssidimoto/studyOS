@@ -100,14 +100,16 @@ $Q skeleton "<dossier du cours>" "<note>" --week 2 --lang en \
 # note sans # Week : --lines 210-486 --as-week 2
 ```
 
-**Ce que produit la commande.** Elle choisit le dossier (`W02`, ou `W02-v2` si `W02` a déjà des tentatives) et écrit `quiz.json` avec les métadonnées, la source (dont `source.slides`, les decks de slides des semaines : les pages citées dans `source_ref.pages` sont des pages **de la note**, `page_offset` du manifest fait le reste), le hash, des listes `keywords` et `themes` vides et les titres des deux parties (Concept, Approfondir). Elle refuse d'écraser un `quiz.json` existant. Dans ce cas, **demander** à l'utilisateur : remplacer (`--force`, seulement s'il n'y a aucune tentative) ou créer une nouvelle version (`--label W02-v2`).
+**Ce que produit la commande.** Elle choisit le dossier (`W02`, ou `W02-v2` si `W02` a déjà des tentatives) et écrit `quiz.json` avec les métadonnées, la source, le hash, des listes `keywords` et `themes` vides et les titres des deux parties (Concept, Approfondir). Elle refuse d'écraser un `quiz.json` existant. Dans ce cas, **demander** à l'utilisateur : remplacer (`--force`, seulement s'il n'y a aucune tentative) ou créer une nouvelle version (`--label W02-v2`).
 
 **Remplir le squelette.** Lire le squelette, puis écrire le `quiz.json` complet avec Write, en suivant le plan de l'étape 4 :
 
-- ne pas toucher aux champs `id`, `course`, `scope` et `source` (`source.slides` : les decks de la bibliothèque de slides qui couvrent les semaines, écrit par `skeleton` ; vide si le cours n'en a pas) ;
+- ne pas toucher aux champs `id`, `course`, `scope` et `source` ;
 - remplir `keywords` et `themes` (chaque thème avec ses `concepts`) ;
 - ajouter `concepts`, `questions` (chacune avec son `theme`) et `coverage.skipped` ;
 - **doubler chaque backslash LaTeX** (`\\frac`, `\\nabla`, `\\theta`) et écrire les montants `\\$`.
+
+`source.slides` (dans `source`, écrit par `skeleton`) : les decks de la bibliothèque de slides qui couvrent les semaines du quiz, liste vide si le cours n'en a pas ; ne pas y toucher. Les pages citées dans `source_ref.pages` sont des pages **de la note** (`page_offset` du manifest fait le reste), jamais des pages de PDF.
 
 ### 6. Valider
 

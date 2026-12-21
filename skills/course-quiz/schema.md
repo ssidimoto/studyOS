@@ -187,23 +187,6 @@ Dans la formule `multi` : C = options correctes, W = options fausses, TP = corre
 - `self_graded` : plus aucun point en attente ;
 - `submitted` : sinon.
 
-## `review.json` (entrée de `quiz.py review-apply`)
-
-```json
-{"attempt_id": "…", "questions": {"<qid>": {"criteria": ["r1"], "override_auto": {"score": 1, "reason": "…"}, "feedback": "…"}},
- "summary": "…", "strengths": ["…"], "weak_concepts": [{"concept": "<concept id>", "why": "…", "reread": {"heading": "…", "pages": "…"}}],
- "next_steps": ["…"]}
-```
-
-**Refusée si :**
-
-- une question est hors du périmètre de la tentative (`parts`) ;
-- un critère n'existe pas dans le barème ;
-- une question à barème répondue **du périmètre** n'a pas de `criteria` (sauf `tf` plafonné) ;
-- un `override_auto` sort de `[0, portion automatique]` ou n'a pas de raison ;
-- un concept est inconnu ;
-- `summary` est vide.
-
 ## Slides du cours (`quizzes/slides/`)
 
 Dans la correction, la ligne « Reread » d'une question est cliquable : un clic ouvre, devant le quiz, les pages de slides où se trouve l'information. Les quiz sont faits à partir des notes Obsidian ; les slides, elles, ne sont pas au même endroit d'un cours à l'autre. Chaque cours a donc une **bibliothèque uniforme** : des **copies** des PDF, sous un nom régulier, avec un manifest.
@@ -211,7 +194,7 @@ Dans la correction, la ligne « Reread » d'une question est cliquable : un clic
 ```
 <cours>/quizzes/slides/
     manifest.json                  inventaire des decks (écrit par `quiz.py slides add`, ou à la main)
-    W02-industry.pdf               copies : `W<semaine>[<lettre>]-<slug>.pdf` (W03a/W03b si deux PDF pour la semaine)
+    W02-industry.pdf               copies : `W<semaine>[<lettre>]-<slug>.pdf` (`slides add` : pas de lettre pour le premier PDF d'une semaine, `b`, `c`… pour les suivants ; `--name W03a-…` pour choisir)
 ```
 
 **Implémentation de référence** : `scripts/slides.py` (module d'API chargé par `serve.py`, et bibliothèque de `quiz.py slides …`). Les PDF originaux ne sont jamais déplacés ni modifiés ; ni le contenu de la bibliothèque ni son manifest ne sont lus à travers un lien symbolique qui sortirait de la racine.
@@ -242,14 +225,18 @@ Dans la correction, la ligne « Reread » d'une question est cliquable : un clic
 | `source`, `sha256`, `verified`… | traçabilité (chemin d'origine, empreinte de la copie) ; ignorés par la page, conservés tels quels à la réécriture |
 | `missing` (racine) | `[{week, reason}]` : semaines sans slides ; retiré par `slides add` dès qu'un deck couvre la semaine |
 
-Un champ **obligatoire** invalide écarte le deck ; un champ facultatif invalide est ignoré. Dans les deux cas le problème est remonté dans `problems` de la réponse de l'API, sans faire échouer le reste. Manifest absent → `reason: "no_manifest"` ; illisible, ou pas un objet de `version` 1 → `reason: "invalid_manifest"` ; un deck dont le PDF manque ou sort du dossier est écarté avec un problème.
+Un champ **obligatoire** invalide écarte le deck ; un champ facultatif invalide est ignoré. Dans les deux cas le problème est remonté dans `problems` de la réponse de l'API, sans faire échouer le reste. Manifest absent → `reason: "no_manifest"` ; illisible, lien symbolique qui sort du dossier `slides/` (comme pour un PDF), ou pas un objet de `version` 1 → `reason: "invalid_manifest"` ; un deck dont le PDF manque ou sort du dossier est écarté avec un problème.
 
 ### Relier une question à des pages
 
 Le champ `source_ref` d'une question (`{heading: str | [str], pages}`, voir « Question ») porte la citation ; aucun champ n'est ajouté à la question. Le serveur la résout à la demande, sans rien écrire :
 
 1. **Semaine** : chaque `heading` (chemin « A › B », `⁄` lu comme `/`) est cherché dans la note du vault ; sa **position** dans la note donne la semaine (un titre qui existe dans plusieurs semaines : celles du quiz si possible). Sans titre retrouvé : les semaines du quiz (`scope.weeks`). Sans semaine du tout et avec des pages citées : les decks assez longs (`guess: true`).
-2. **Deck** : ceux dont `weeks` contient cette semaine. S'il y en a plusieurs : le préfixe explicite (`loss p11–13`), puis les `headings` du deck, puis les plages qui tiennent dans le deck, puis le deck sans `page_prefix` pour des pages sans préfixe. Un ex æquo reste ambigu (`ambiguous: true`) : l'interface propose un sélecteur de deck.
+2. **Deck** : ceux dont `weeks` contient cette semaine. S'il y en a plusieurs :
+   - un **préfixe explicite** désigne le deck qui le porte (`loss p11–13`) ;
+   - une **page sans préfixe est une page d'un deck sans `page_prefix`** dès qu'un tel deck est candidat : c'est la règle, pas un départage. En ML (semaine 2 sans préfixe, semaines 1, 3, 4 avec), `p10–14; loss p11–13` et `loss p11–13; p10–14` donnent le même résultat — le deck de la semaine 2 et le deck `loss` —, quels que soient les `headings` des decks ; un `;` remet le préfixe à zéro (le préfixe précédent ne sert que si aucun deck candidat n'en est dépourvu) ; des pages au-delà de ce deck sont écartées (`dropped`), jamais données à un deck à préfixe. Entre les decks restants : les plages qui tiennent dans le deck, puis les `headings` du deck, puis le préfixe précédent ;
+   - quand les **titres cités vivent dans des decks différents** (deux chapitres d'une même semaine, deux semaines) et que les pages n'ont pas de préfixe, rien ne dit où va chaque page : ces decks sont tous proposés (`ambiguous: true`) au lieu d'en choisir un seul en silence ;
+   - un ex æquo reste ambigu : l'interface propose un sélecteur de deck.
 3. **Pages** : `pages` est lu par `parse_pages` (`p3–5, p9`, `pp. 6-8`, `slides 4–6`, `loss p5, p11–14; p31–35` : un `;` ou un retour à la ligne sépare des groupes, un préfixe vaut jusqu'à la fin de son groupe) ; chaque plage est décalée de `page_offset` et bornée à `[1, pages]`. Une plage entièrement hors du deck est écartée (`dropped`). Les mêmes règles sont écrites en JS (`parsePages` de `assets/slides.js`) ; `tests/test_slides.py` vérifie que les deux implémentations donnent les mêmes résultats.
 
 **`source.slides`** (`quiz.json`, facultatif) : `quiz.py skeleton` y écrit la liste des `id` de decks de la bibliothèque qui couvrent les semaines du quiz (information seulement ; la résolution ci-dessus ne s'y fie pas, elle relit le manifest). `quiz.py validate` ajoute des **avertissements** (jamais d'erreur, et seulement si la bibliothèque existe) pour une page citée au-delà de la fin du deck résolu.
@@ -261,6 +248,8 @@ Le champ `source_ref` d'une question (`{heading: str | [str], pages}`, voir « Q
 | `/api/quizzes/<id>/slides` | `{available, decks, questions, reason?, message?, problems?}` (ci-dessous) ; 404 quiz inconnu |
 | `/api/quizzes/<id>/slides/<deck>.pdf` | le PDF (`application/pdf`, `Content-Disposition: inline`, `Range` : 200 / 206 / 416) ; `<deck>` = un `id` du manifest, jamais un chemin ; 404 deck inconnu ou fichier absent ; 413 au-delà de 250 Mo |
 | `/api/quizzes/<id>/slides/<deck>/pages/<n>.png[?dpi=N]` | la page PDF `n` (1-indexée) en PNG ; `dpi` borné à `[60, 200]` (défaut 110, non entier → 400) : l'image fait `dpi × 40/3` pixels de large (1467 px à 110, quelle que soit la taille de la page) ; 404 page hors de `[1, pages]` ; 503 `pdftoppm` absent ; 504 rendu > 30 s ; 500 rendu en échec |
+
+Chaque deck de la réponse de `/slides` porte `rev` (12 hexadécimaux dérivés de la date de modification et de la taille du PDF) : la page l'ajoute aux URL des pages (`…/pages/<n>.png?dpi=110&v=<rev>`), si bien qu'un deck remplacé (`slides add --force`) ne montre pas les pages que le navigateur garde une heure (`Cache-Control: private, max-age=3600`). Un PDF illisible donne un 500 au message constant (« could not read the PDF », jamais le chemin du système) ; une requête `Range` ne lit que sa plage.
 
 Les rendus passent par `pdftoppm` (arguments en liste, jamais de shell ; 3 rendus au plus à la fois) et sont mis en cache dans `<racine>/.course-quiz/slides-cache/<sha256 du PDF>/<n>-<dpi>.png` (écriture atomique ; élagué au-delà de `$QUIZ_SLIDES_CACHE_MB`, 1000 par défaut, les plus anciens d'abord). Le cache est hors des cours : il ne contient que des images reconstructibles.
 
@@ -285,10 +274,12 @@ Les rendus passent par `pdftoppm` (arguments en liste, jamais de shell ; 3 rendu
 
 | API (`window.CQ.slides`) | Rôle |
 |---|---|
-| `open({quiz, question, range?})` | ouvre la fenêtre ; `range` = `[a, b]` tel que cité dans la note (onglet à choisir) |
+| `open({quiz, question, range?, prefix?, explain?})` | ouvre la fenêtre ; `range` = `[a, b]` tel que cité dans la note et `prefix` = son préfixe de deck (`null` = aucun) : l'onglet du même groupe qui contient `range` s'ouvre en premier (les numéros de page recommencent à chaque deck en ML). Rend la modale `CQ.ui.modal`, ou **`false`** (directement ou dans une `Promise`) quand il n'y a rien à montrer — pas de bibliothèque, aucun deck, pages hors du deck — : l'appelant, comme « To review » de `navigator.js`, défile alors jusqu'à la carte. `explain: true` (clic sur une pastille) ouvre toujours une fenêtre qui dit pourquoi |
 | `canOpen(quiz)` | `true` si `/slides` a répondu `available` |
 | `load(quiz)` | `Promise` de la réponse de `/slides` (en cache) |
-| `chipsFor(question, info)` | pastilles `{label, head, pages, title, prefix, ranges, clickable}` de la question |
+| `chipsFor(question)` | pastilles `{label, head, pages, title, prefix, ranges, clickable}` de la question |
+
+Les pages sont chargées par `fetch` (une seule requête par page, dont la réponse sert l'image et, en cas d'échec, le message d'erreur du serveur ; Retry la relance) ; une page hors de la plage citée n'est estompée qu'une fois chargée.
 
 La classe `reread` (`<span class="reread">`) est le seul point de contact avec `app.js` : `slides.js` la remplace, sans elle la carte reste identique.
 
@@ -301,6 +292,23 @@ La classe `reread` (`<span class="reread">`) est le seul point de contact avec `
 | `slides add <cours> <pdf> --week N [--week M] [--kind] [--title] [--headings …] [--offset] [--prefix] [--name] [--force]` | copie le PDF sous `quizzes/slides/`, vérifie la copie (`sha256`), met à jour le manifest (atomique) ; refuse un PDF déjà présent |
 | `slides resolve <quiz.json> [--question ID] [--json]` | pages résolues pour chaque question du quiz (diagnostic) |
 | `locate <cours>` | ajoute la ligne « slides : » (decks, semaines sans slides) |
+
+## `review.json` (entrée de `quiz.py review-apply`)
+
+```json
+{"attempt_id": "…", "questions": {"<qid>": {"criteria": ["r1"], "override_auto": {"score": 1, "reason": "…"}, "feedback": "…"}},
+ "summary": "…", "strengths": ["…"], "weak_concepts": [{"concept": "<concept id>", "why": "…", "reread": {"heading": "…", "pages": "…"}}],
+ "next_steps": ["…"]}
+```
+
+**Refusée si :**
+
+- une question est hors du périmètre de la tentative (`parts`) ;
+- un critère n'existe pas dans le barème ;
+- une question à barème répondue **du périmètre** n'a pas de `criteria` (sauf `tf` plafonné) ;
+- un `override_auto` sort de `[0, portion automatique]` ou n'a pas de raison ;
+- un concept est inconnu ;
+- `summary` est vide.
 
 ## API du serveur (`scripts/serve.py`, 127.0.0.1)
 
