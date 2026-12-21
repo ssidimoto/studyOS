@@ -1460,6 +1460,72 @@ TWIN_EXOTIC = ["p３", "p٣", "p.\u00a026–32", "p10\u2009–\u200913", "\ufeff
                "p1\u30002", "loss\u00a0p5", "p３–５"]
 
 
+# DOM minimal pour exécuter slides.js sous node (fenêtre des slides, pastilles) : juste ce que le fichier utilise.
+FAKE_DOM_JS = r"""
+let ROOT;
+const camel = (k) => k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+class N {
+  constructor(tag) {
+    this.tag = tag; this.kids = []; this.parent = null; this.dataset = {}; this.attrs = {}; this.on = {}; this.cls = new Set();
+    this.scrollTop = 0; this.clientHeight = 100; this.style = { setProperty() {} };
+    this.classList = { add: (...c) => c.forEach((x) => this.cls.add(x)), remove: (...c) => c.forEach((x) => this.cls.delete(x)),
+                       contains: (c) => this.cls.has(c) };
+  }
+  get isConnected() { let n = this; while (n.parent) n = n.parent; return n === ROOT; }
+  get children() { return this.kids.filter((k) => k.tag !== "#text"); }
+  _nodes(list) { return list.flat().filter((k) => k != null && k !== false).map((k) => (typeof k === "object" ? k : Object.assign(new N("#text"), { text: String(k) }))); }
+  _drop(k) { const i = this.kids.indexOf(k); if (i >= 0) this.kids.splice(i, 1); k.parent = null; }
+  _put(list, at) { for (const k of list) if (k.parent) k.parent._drop(k); list.forEach((k) => (k.parent = this)); this.kids.splice(at < 0 ? this.kids.length : at, 0, ...list); }
+  append(...c) { this._put(this._nodes(c), -1); }
+  prepend(...c) { this._put(this._nodes(c), 0); }
+  replaceChildren(...c) { for (const k of [...this.kids]) this._drop(k); this.append(...c); }
+  remove() { if (this.parent) this.parent._drop(this); }
+  addEventListener(t, f) { (this.on[t] = this.on[t] || []).push(f); }
+  focus() {} scrollIntoView() {} getBoundingClientRect() { return { top: 0 }; }
+  matches(sel) {
+    const m = /^([a-z]*)((?:\.[\w-]+)*)(?:\[([\w-]+)\])?$/.exec(sel);
+    if (!m) throw new Error("selector not supported by the fake DOM: " + sel);
+    return (!m[1] || m[1] === this.tag) && m[2].split(".").filter(Boolean).every((c) => this.cls.has(c)) && (!m[3] || camel(m[3].replace(/^data-/, "")) in this.dataset);
+  }
+  querySelectorAll(sel) { const out = []; const walk = (n) => { for (const k of n.kids) { if (k.matches(sel)) out.push(k); walk(k); } }; walk(this); return out; }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  text() { return this.tag === "#text" ? this.text : this.kids.map((k) => (k.tag === "#text" ? k.text : k.text())).join(""); }
+}
+const el = (tag, attrs, ...kids) => {
+  const n = new N(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") String(v).split(/\s+/).filter(Boolean).forEach((c) => n.cls.add(c));
+    else if (k.startsWith("data-")) n.dataset[camel(k.slice(5))] = String(v);
+    else if (/^on[a-z]+$/.test(k)) n.addEventListener(k.slice(2), v);
+    else n[k] = v;
+  }
+  n.append(...kids);
+  return n;
+};
+const handlers = {};
+let info;
+const CQ = { on(ev, f) { handlers[ev] = f; }, h: { el, api: async () => info },
+  ui: { modal(o) {
+    const dialog = el("div", {}, el("h2", { class: "cq-modal-h" }, o.title)); dialog.append(o.body);
+    ROOT.append(dialog);
+    return { dialog, el: dialog, close() { dialog.remove(); if (o.onClose) o.onClose(); } };
+  } } };
+ROOT = new N("body");
+global.window = { CQ }; global.document = {};
+const live = new Set(); let created = 0, honor = true; const pending = [];
+URL.createObjectURL = () => { const u = "blob:" + (++created); live.add(u); return u; };
+URL.revokeObjectURL = (u) => live.delete(u);
+global.fetch = (url, opts) => new Promise((res, rej) => {
+  const rec = { url, res, aborted: false };
+  pending.push(rec);
+  if (opts && opts.signal) opts.signal.addEventListener("abort", () => { rec.aborted = true; if (honor) rej(Object.assign(new Error("aborted"), { name: "AbortError" })); });
+});
+const answer = (rec) => rec.res({ ok: true, blob: async () => ({}) });
+const tick = () => new Promise((r) => setTimeout(r, 5));
+require("./assets/slides.js");
+"""
+
+
 def run_node(script):
     p = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60, cwd=str(SKILL))
     if p.returncode != 0:
@@ -1525,21 +1591,24 @@ class TestSlidesJs(unittest.TestCase):
         buyers, three, prefixed, plain, nothing, empty, none_, unreadable, sorted_ = got
         self.assertEqual((buyers[0]["pages"], buyers[0]["prefix"], buyers[0]["ranges"], buyers[0]["clickable"]),
                          ("p10–11", None, [[10, 11]], True))
-        self.assertEqual(buyers[0]["head"], "Five Forces of Competition › Bargaining power of buyers")
+        # le titre est celui de la note, en entier (le texte « Reread: … » d'origine reste lisible : seule la mise en page coupe)
+        self.assertEqual(buyers[0]["head"], "The Five Forces of Competition › (1/5) Bargaining power of buyers")
         self.assertEqual(buyers[0]["label"], buyers[0]["head"] + " · p10–11")
         self.assertEqual(len(buyers), 1)
-        self.assertTrue(buyers[0]["label"].startswith("Five Forces of Competition › Bargaining power"))
+        self.assertTrue(buyers[0]["label"].startswith("The Five Forces of Competition › (1/5) Bargaining power"))
         self.assertTrue(buyers[0]["label"].endswith(" · p10–11"))
         self.assertIn("The Five Forces of Competition › (1/5) Bargaining power of buyers", buyers[0]["title"])
-        self.assertEqual([(c["label"], c["ranges"]) for c in three], [("Globalisation +2 · p6–9", [[6, 9]])])
+        self.assertEqual([(c["label"], c["ranges"]) for c in three],
+                         [("Globalisation; Sustainability; Complexity · p6–9", [[6, 9]])])
         self.assertEqual([(c["prefix"], c["pages"], c["ranges"]) for c in prefixed],
                          [(None, "p6–8, p38–39", [[6, 8], [38, 39]]), ("loss", "loss p11–13", [[11, 13]])])
-        self.assertTrue(all(c["label"].startswith("Optimization landscapes +1 · ") for c in prefixed))
+        self.assertTrue(all(c["label"].startswith("Optimization landscapes; Convexity · ") for c in prefixed))
         self.assertEqual(plain, [{"label": "Only a title", "head": "Only a title", "title": "Only a title", "pages": "", "prefix": None, "ranges": [],
                                   "clickable": False}])
         self.assertEqual([c["label"] for c in nothing], ["p3"])
         self.assertEqual((empty, none_), ([], []))
         self.assertFalse(unreadable[0]["clickable"])
+        self.assertEqual(unreadable[0]["label"], "x (unreadable)")                  # pages illisibles : le texte d'origine, pas perdu
         self.assertEqual(sorted_[0]["ranges"], [[10, 13], [20, 20]])
 
     def test_shorten_title(self):
@@ -1566,6 +1635,109 @@ class TestSlidesJs(unittest.TestCase):
           console.log(JSON.stringify([tabs.map(t=>t.label), m.tabForHint(tabs,[38,38]), m.tabForHint(tabs,[12,12]), m.tabForHint(tabs,null),
             m.tabForHint(tabs,[99,99]), m.tabForHint(tabs,[7,7],1), m.tabsFor(null), m.tabsFor({groups:[{ranges:[[3,3]]}]}).map(t=>t.label)]))""")
         self.assertEqual(got, [["p6–8", "p38–39", "loss p11–13"], 1, 2, 0, 0, 0, [], ["p3"]])
+
+    def test_leaving_a_range_tab_never_leaves_a_blob_url_behind(self):
+        """Les pages en vol d'un onglet quitté se résolvaient dans des figures détachées : leur URL d'objet n'était jamais libérée."""
+        for honor in ("true", "false"):                  # fetch qui respecte l'abandon, ou qui répond quand même
+            got = run_node(FAKE_DOM_JS + """
+              honor = %s;
+              info = {available: true, decks: [{id: 'd', title: 'D', kind: 'slides', pages: 30, weeks: [1], page_offset: 0, rev: 'abc'}],
+                questions: {A1: {decks: ['d'], ranges: [[3, 6], [8, 12]], groups: [{decks: ['d'], prefix: null, ranges: [[3, 6], [8, 12]]}]}}};
+              (async () => {
+                const q = { id: 'A1', source_ref: { heading: 'x', pages: 'p3–6, p8–12' } };
+                const modal = CQ.slides.open({ quiz: { id: 'z' }, question: q, explain: true });
+                await tick();
+                const first = pending.slice();                                               // p3…p6 : 4 requêtes
+                ROOT.querySelectorAll('.sl-tab')[1].on.click[0]();                           // onglet « p8–12 » : 5 requêtes
+                const second = pending.slice(first.length);
+                first.forEach(answer);                                                       // les anciennes répondent quand même
+                await tick();
+                const afterOld = created;
+                second.slice(0, 3).forEach(answer);
+                await tick();
+                const mid = [created, live.size];
+                ROOT.querySelectorAll('.sl-tab')[0].on.click[0]();                           // retour à « p3–6 » avant la fin des trois autres
+                const third = pending.slice(first.length + second.length);
+                second.slice(3).forEach(answer);                                             // réponses tardives de l'onglet quitté
+                await tick();
+                third.forEach(answer);
+                await tick();
+                const before = [created, live.size];
+                modal.close();                                                               // fermeture : tout est libéré
+                console.log(JSON.stringify({ n: [first.length, second.length, third.length], aborted: first.every((r) => r.aborted), afterOld, mid, before,
+                  after: live.size }));
+              })();""" % honor)
+            self.assertEqual(got["n"], [4, 5, 4], honor)
+            self.assertTrue(got["aborted"], honor)                  # l'onglet quitté abandonne ses requêtes
+            self.assertEqual(got["afterOld"], 0, honor)             # réponses tardives : aucune URL créée
+            self.assertEqual(got["mid"], [3, 3], honor)             # les trois pages de l'onglet courant
+            self.assertEqual(got["before"], [7, 4], honor)          # 3 + 4 pages de « p3–6 » ; les 3 de « p8–12 » libérées au changement d'onglet
+            self.assertEqual(got["after"], 0, honor)                # fermeture : plus aucune URL vivante
+
+    def test_a_closed_window_ignores_the_pages_still_in_flight(self):
+        got = run_node(FAKE_DOM_JS + """
+          honor = false;
+          info = {available: true, decks: [{id: 'd', title: 'D', kind: 'slides', pages: 30, weeks: [1], page_offset: 0}],
+            questions: {A1: {decks: ['d'], ranges: [[3, 6]], groups: [{decks: ['d'], prefix: null, ranges: [[3, 6]]}]}}};
+          (async () => {
+            const modal = CQ.slides.open({ quiz: { id: 'z' }, question: { id: 'A1', source_ref: { heading: 'x', pages: 'p3–6' } }, explain: true });
+            await tick();
+            const n = pending.length;
+            modal.close();
+            pending.forEach(answer);
+            await tick();
+            console.log(JSON.stringify({ n, created, live: live.size, aborted: pending.every((r) => r.aborted) }));
+          })();""")
+        self.assertEqual(got, {"n": 4, "created": 0, "live": 0, "aborted": True})
+
+    def test_pdf_link_carries_the_deck_rev(self):
+        """Les pages en PNG ont `&v=<rev>` ; le PDF (Cache-Control 5 min) doit l'avoir aussi après un `slides add --force`."""
+        got = run_node(FAKE_DOM_JS + """
+          (async () => {
+            const out = [];
+            for (const rev of ['abc', undefined]) {
+              info = {available: true, decks: [{id: 'd', title: 'D', kind: 'slides', pages: 30, weeks: [1], page_offset: 0, rev}],
+                questions: {A1: {decks: ['d'], ranges: [[3, 6]], groups: [{decks: ['d'], prefix: null, ranges: [[3, 6]]}]}}};
+              const modal = CQ.slides.open({ quiz: { id: 'z' + out.length }, question: { id: 'A1', source_ref: { heading: 'x', pages: 'p3–6' } }, explain: true });
+              await tick();
+              out.push([ROOT.querySelector('.sl-pdf').href, pending[pending.length - 1].url]);
+              modal.close();
+            }
+            console.log(JSON.stringify(out));
+          })();""")
+        self.assertEqual(got[0], ["/api/quizzes/z0/slides/d.pdf?v=abc#page=3", "/api/quizzes/z0/slides/d/pages/6.png?dpi=110&v=abc"])
+        self.assertEqual(got[1][0], "/api/quizzes/z1/slides/d.pdf#page=3")
+
+    def test_chips_keep_the_whole_heading_and_each_one_is_judged_on_its_own_pages(self):
+        got = run_node(FAKE_DOM_JS + """
+          info = {available: true, decks: [{id: 'a', title: 'A', kind: 'slides', pages: 30, weeks: [1], page_offset: 0},
+                                           {id: 'b', title: 'B', kind: 'slides', pages: 10, weeks: [1], page_offset: 0, page_prefix: 'loss'}],
+            questions: {A1: {decks: ['a', 'b'], ranges: [[6, 8]], groups: [{decks: ['a'], prefix: null, ranges: [[6, 8]]}]},     // « loss p40 » : hors du deck b
+                        A2: {decks: ['a'], ranges: [[6, 8]], groups: [{decks: ['a'], prefix: null, ranges: [[6, 8]]}, {decks: ['b'], prefix: 'loss', ranges: [[2, 3]]}]},
+                        A3: {decks: [], ranges: [], groups: [], reason: 'no_deck'}}};
+          (async () => {
+            const long = 'Industry attractiveness › Profitability differs across industries';
+            const decorate = async (q) => {
+              const holder = new N('span');
+              handlers['results:card']({ card: { querySelector: () => holder }, q, quiz: { id: 'z' } });
+              await tick();
+              return holder;
+            };
+            const view = (holder) => holder.kids.filter((k) => k.tag === 'button').map((b) => ({ off: b.cls.has('sl-off'),
+              head: (b.querySelector('.sl-t') || { text: () => null }).text(), pages: b.querySelector('.sl-p').text() }));
+            const one = await decorate({ id: 'A1', source_ref: { heading: long, pages: 'p6–8; loss p40' } });
+            const two = await decorate({ id: 'A2', source_ref: { heading: ['A', 'B'], pages: 'p6–8; loss p2–3' } });
+            const none = await decorate({ id: 'A3', source_ref: { heading: 'x', pages: 'p6–8' } });
+            const bare = await decorate({ id: 'A2', source_ref: { pages: 'p6–8' } });                                  // pages sans titre
+            console.log(JSON.stringify({ one: view(one), two: view(two), none: view(none), bare: view(bare), oneText: one.text(), bareText: bare.text() }));
+          })();""")
+        self.assertEqual(got["one"], [{"off": False, "head": "Industry attractiveness › Profitability differs across industries", "pages": "p6–8"},
+                                      {"off": True, "head": None, "pages": "loss p40"}])           # le titre une fois, en entier ; loss p40 pointillée
+        self.assertEqual([(c["off"], c["pages"]) for c in got["two"]], [(False, "p6–8"), (False, "loss p2–3")])
+        self.assertEqual(got["two"][0]["head"], "A; B")
+        self.assertEqual([c["off"] for c in got["none"]], [True])
+        self.assertEqual(got["bare"], [{"off": False, "head": None, "pages": "p6–8"}])
+        self.assertTrue(got["oneText"].startswith("Reread: Industry attractiveness › Profitability differs across industries"))
 
     def test_tab_for_hint_follows_the_group_of_the_chip_not_only_the_page_numbers(self):
         """ML : la numérotation recommence à chaque deck. `loss p7–8` ne doit pas ouvrir l'onglet `p6–8` d'un autre deck."""

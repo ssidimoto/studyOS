@@ -1327,11 +1327,12 @@ function resultCard(q, attempt, L, opts = {}) {
 
   const ref = q.source_ref || {};
   const heads = [].concat(ref.heading || []);
-  if (heads.length || opts.themeLink) {
+  if (heads.length || ref.pages || opts.themeLink) {
     card.append(el("p", { class: "src" },
       opts.themeLink ? el("span", {}, "Theme: ", opts.themeLink) : null,
-      // .reread : repli texte, remplacé par des pastilles cliquables vers les slides par slides.js (hook results:card)
-      heads.length ? el("span", { class: "reread" }, `Reread: ${heads.join("; ")}${ref.pages ? ` (${ref.pages})` : ""}`) : null));
+      // .reread : repli texte, remplacé par des pastilles cliquables vers les slides par slides.js (hook results:card) ;
+      // des pages sans titre (« Reread: p3–4 ») s'affichent aussi
+      heads.length || ref.pages ? el("span", { class: "reread" }, `Reread: ${heads.join("; ")}${ref.pages ? (heads.length ? ` (${ref.pages})` : ref.pages) : ""}`) : null));
   }
   return card;
 }

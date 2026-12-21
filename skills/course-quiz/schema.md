@@ -271,14 +271,15 @@ Les rendus passent par `pdftoppm` (arguments en liste, jamais de shell ; 3 rendu
 
 ### Page (`assets/slides.js`, `assets/slides.css`)
 
-`slides.js` s'accroche à `results:card` : il remplace le texte `.src .reread` de la carte par une pastille cliquable par groupe (`Titre › sous-titre · p3–7`, une pastille pointillée si la question n'a aucune page résolue), en n'appelant `/slides` qu'une fois par quiz et par page (cache de 5 minutes ; une erreur n'est pas mise en cache). Une pastille ouvre `CQ.ui.modal` : titre du deck (liste si ambigu), un onglet par plage, zoom `−` `+` `Fit` (touches `+`, `-`, `0`), « Page N / M », lien « Open PDF at page N », pages chargées à la demande, boutons « Show previous / next page » pour déborder de la plage citée.
+`slides.js` s'accroche à `results:card` : il remplace le texte `.src .reread` de la carte par une pastille cliquable par groupe de pages (`Reread: Titre › sous-titre · p3–7` : le titre est celui de la note, en entier — la mise en page l'ellipse seulement s'il dépasse la largeur de la carte, l'infobulle le donne entier — et n'est écrit que sur la première pastille ; une question qui ne cite que des pages, sans titre, a aussi sa ligne « Reread: p3–7 »), pointillée quand **ses propres** pages ne sont dans aucun deck (`loss p40` hors du deck `loss` reste pointillée même si `p6–8` est dans le sien), en n'appelant `/slides` qu'une fois par quiz et par page (cache de 5 minutes ; une erreur n'est pas mise en cache). Une pastille ouvre `CQ.ui.modal` : titre du deck (liste si ambigu), un onglet par plage, zoom `−` `+` `Fit` (touches `+`, `-`, `0`), « Page N / M », lien « Open PDF at page N » (`….pdf?v=<rev>#page=N` : la `rev` du deck, comme pour les pages en PNG, évite le PDF que le navigateur garde 5 minutes après un `slides add --force`), pages chargées à la demande (celles d'un onglet quitté sont abandonnées, aucune image ne reste en mémoire après la fermeture), boutons « Show previous / next page » pour déborder de la plage citée.
 
 | API (`window.CQ.slides`) | Rôle |
 |---|---|
 | `open({quiz, question, range?, prefix?, explain?})` | ouvre la fenêtre ; `range` = `[a, b]` tel que cité dans la note et `prefix` = son préfixe de deck (`null` = aucun) : l'onglet du même groupe qui contient `range` s'ouvre en premier (les numéros de page recommencent à chaque deck en ML). Rend la modale `CQ.ui.modal`, ou **`false`** (directement ou dans une `Promise`) quand il n'y a rien à montrer — pas de bibliothèque, aucun deck, pages hors du deck — : l'appelant, comme « To review » de `navigator.js`, défile alors jusqu'à la carte. `explain: true` (clic sur une pastille) ouvre toujours une fenêtre qui dit pourquoi |
 | `canOpen(quiz)` | `true` si `/slides` a répondu `available` |
 | `load(quiz)` | `Promise` de la réponse de `/slides` (en cache) |
-| `chipsFor(question)` | pastilles `{label, head, pages, title, prefix, ranges, clickable}` de la question |
+| `chipsFor(question)` | pastilles `{label, head, pages, title, prefix, ranges, clickable}` de la question ; `head` = les titres de la note, non raccourcis (`A; B`) |
+| `chipAvailable(chip, qi, decks)` | la pastille mène-t-elle à des pages ? (jugée sur son groupe de pages, pas sur celui de tête de la question) |
 
 Les pages sont chargées par `fetch` (une seule requête par page, dont la réponse sert l'image et, en cas d'échec, le message d'erreur du serveur ; Retry la relance) ; une page hors de la plage citée n'est estompée qu'une fois chargée.
 

@@ -92,22 +92,27 @@ function shortenTitle(heading, max = 28) {
   return parts.slice(-2).map(cut).join(" › ");
 }
 
-/** Pastilles de la source d'une question : [{label, title, pages, prefix, ranges, clickable}]. Une par groupe de pages
+/** Pastilles de la source d'une question : [{label, head, title, pages, prefix, ranges, clickable}]. Une par groupe de pages
  *  (préfixe de deck) : « Five Forces › Buyers · p10–13 ». Sans pages : une pastille de texte (clickable false). Sans
- *  titre ni pages : []. `head` = titre raccourci, `pages` = « p10–13, p20 » (le titre peut être coupé à l'affichage, pas
- *  les pages) ; `ranges` = plages citées dans la note ; `title` = texte complet (infobulle). */
+ *  titre ni pages : []. `head` = les titres tels que la note les cite (« A; B »), SANS raccourci : le texte « Reread: … »
+ *  d'origine reste lisible, et c'est la mise en page (CSS, ellipse) qui coupe s'il le faut ; `pages` = « p10–13, p20 » ;
+ *  `ranges` = plages citées dans la note ; `title` = texte complet (infobulle). */
 function chipsFor(question) {
   const ref = (question && question.source_ref) || {};
   const heads = [].concat(ref.heading || []).filter((x) => typeof x === "string" && x.trim());
-  const short = heads.length ? `${shortenTitle(heads[0])}${heads.length > 1 ? ` +${heads.length - 1}` : ""}` : "";
-  const full = heads.join("; ");
+  const short = heads.map((h) => h.trim()).join("; ");
+  const full = short;
   const groups = [];
   for (const e of parsePages(ref.pages)) {
     let g = groups.find((x) => (x.prefix || "").toLowerCase() === (e.prefix || "").toLowerCase());
     if (!g) groups.push(g = { prefix: e.prefix, ranges: [] });
     g.ranges.push([e.a, e.b]);
   }
-  if (!groups.length) return short ? [{ label: short, head: short, title: full, pages: "", prefix: null, ranges: [], clickable: false }] : [];
+  if (!groups.length) {                                      // aucune page lisible : le texte d'origine, pages illisibles comprises
+    const raw = typeof ref.pages === "string" ? ref.pages.trim() : "";
+    const text = [short, raw && (short ? `(${raw})` : raw)].filter(Boolean).join(" ");
+    return text ? [{ label: text, head: short, title: text, pages: "", prefix: null, ranges: [], clickable: false }] : [];
+  }
   return groups.map((g) => {
     const ranges = mergeRanges(g.ranges);
     const pages = fmtPages(ranges, g.prefix);
@@ -174,6 +179,21 @@ function viewable(info, question) {
   return !!(qi && qi.decks && qi.decks.length && tabsFor(qi).length);
 }
 
+/** La pastille mène-t-elle à des pages ? Jugée sur SON groupe de pages (préfixe de deck), pas sur celui de tête de la question :
+ *  `loss p40` hors du deck reste en pointillé même quand `reg p3` est dans le sien. Sans onglet de ce préfixe (pages sans
+ *  préfixe rangées avec un deck à préfixe, par exemple) : un onglet de n'importe quel groupe qui recoupe ses pages.
+ *  `decks` = ceux de la réponse de /slides (page_offset) ; qi = entrée de la question. */
+function chipAvailable(chip, qi, decks = []) {
+  if (!chip || !chip.clickable || !qi || !qi.decks || !qi.decks.length) return false;
+  const tabs = tabsFor(qi, decks);
+  const same = tabs.filter((t) => samePrefix(t.group && t.group.prefix, chip.prefix));
+  if (same.length) return true;
+  return tabs.some((t) => (chip.ranges || []).some(([a, b]) => {
+    const off = typeof t.offset === "number" ? t.offset : 0;
+    return t.range[0] <= b + off && t.range[1] >= a + off;
+  }));
+}
+
 /** Phrase expliquant pourquoi aucune slide n'est montrée (info = réponse complète, qi = entrée de la question ou null). */
 function unavailableText(info, qi) {
   if (!info || !info.available) return (info && info.message) || "No slides have been added for this course yet.";
@@ -187,7 +207,7 @@ function unavailableText(info, qi) {
 
 if (typeof module !== "undefined") {
   module.exports = { parsePages, fmtPages, mergeRanges, pdfPage, clipRange, shortenTitle, chipsFor, dpiFor, stepZoom,
-    tabsFor, tabForHint, viewable, unavailableText, ZOOMS };
+    tabsFor, tabForHint, viewable, chipAvailable, unavailableText, ZOOMS };
 }
 
 // ------------------------------------------------------------------ navigateur
@@ -226,12 +246,15 @@ function canOpen(quiz) {
 
 // ---------------------------------------------------------------- pastilles dans la correction
 
-function chipNode(chip, qi, onOpen) {
+/** Une pastille. `ok` : ses pages existent dans un deck (sinon pointillée). Le titre n'est écrit que sur la première
+ *  pastille d'une question (`showHead`) : « A; B · p6–8 »  « loss p11–13 » — le texte d'origine disait « A; B (p6–8; loss p11–13) »,
+ *  il ne répétait pas non plus le titre ; l'infobulle de chacune le donne en entier. */
+function chipNode(chip, ok, onOpen, showHead = true) {
   if (!chip.clickable) return el("span", { class: "sl-chip plain", title: chip.title }, chip.label);
-  const ok = !!(qi && qi.decks && qi.decks.length && (qi.ranges || []).length);
+  const head = showHead ? chip.head : "";
   return el("button", { type: "button", class: `sl-chip${ok ? "" : " sl-off"}`, title: `${chip.title} — ${ok ? "open the slides" : "slides not available"}`,
     onclick: () => onOpen(chip) }, el("span", { class: "sl-ic", "aria-hidden": "true" }),
-  chip.head ? el("span", { class: "sl-t" }, chip.head) : null, chip.head && chip.pages ? el("span", { class: "sl-sep", "aria-hidden": "true" }, "·") : null,
+  head ? el("span", { class: "sl-t" }, head) : null, head && chip.pages ? el("span", { class: "sl-sep", "aria-hidden": "true" }, "·") : null,
   chip.pages ? el("span", { class: "sl-p" }, chip.pages) : null);
 }
 
@@ -242,8 +265,8 @@ function decorate(card, q, quiz, info) {
   const chips = chipsFor(q);
   if (!chips.length) return;
   const qi = info.questions && info.questions[q.id];
-  holder.replaceChildren("Reread: ", ...chips.flatMap((c, i) => [i ? " " : "", chipNode(c, qi, (chip) =>
-    open({ quiz, question: q, range: chip.ranges[0], prefix: chip.prefix || null, explain: true }))]));
+  holder.replaceChildren("Reread: ", ...chips.flatMap((c, i) => [i ? " " : "", chipNode(c, chipAvailable(c, qi, info.decks), (chip) =>
+    open({ quiz, question: q, range: chip.ranges[0], prefix: chip.prefix || null, explain: true }), i === 0)]));
   holder.dataset.slides = "1";
 }
 
@@ -334,7 +357,8 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   const io = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
     for (const e of entries) if (e.isIntersecting) { io.unobserve(e.target); loadFigure(e.target); }
   }, { root: scroller, rootMargin: "700px 0px" }) : null;
-  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  let ctl = typeof AbortController === "function" ? new AbortController() : null;   // une par « génération » de pages (voir rebuild)
+  let disposed = false;
 
   function figure(n) {
     const inside = n >= st.cited[0] && n <= st.cited[1];
@@ -353,7 +377,8 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
     fig.dataset.req = "1";
     fig.classList.remove("err");
     fig.querySelector(".sl-err")?.remove();
-    fetch(pageUrl(n), { signal: ctl ? ctl.signal : undefined }).then(async (r) => {
+    const mine = ctl;
+    fetch(pageUrl(n), { signal: mine ? mine.signal : undefined }).then(async (r) => {
       if (!r.ok) {
         let why = `HTTP ${r.status}`;
         try { why = (await r.json()).error || why; } catch (_) { /* corps non JSON */ }
@@ -361,7 +386,9 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
       }
       return r.blob();
     }).then((blob) => {
-      if (fig.dataset.tok !== token) return;                  // une requête plus récente (zoom) a pris le relais
+      // une requête plus récente (zoom) a pris le relais, ou la page n'existe plus (autre onglet de plages, fenêtre fermée) :
+      // pas d'URL d'objet, personne ne la libérerait
+      if (fig.dataset.tok !== token || disposed || !fig.isConnected) return;
       showImage(fig, n, URL.createObjectURL(blob));
     }, (err) => {
       if (fig.dataset.tok !== token || (err && err.name === "AbortError")) return;
@@ -415,6 +442,7 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
     [st.lo, st.hi] = st.cited = rangeFor(tabInfo(), st.deck);
     st.page = st.lo;
     io?.disconnect();
+    if (ctl) { ctl.abort(); ctl = new AbortController(); }    // les pages de l'onglet précédent ne sont plus attendues
     releaseImages();
     pagesEl.replaceChildren(...Array.from({ length: st.hi - st.lo + 1 }, (_, i) => figure(st.lo + i)));
     applyZoom();
@@ -443,7 +471,8 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   function paintPager() {
     pager.textContent = `Page ${st.page} / ${st.deck.pages}`;
     pdfLink.textContent = `Open PDF at page ${st.page}`;
-    pdfLink.href = `${base(quiz)}/${encodeURIComponent(st.deck.id)}.pdf#page=${st.page}`;
+    // `?v=<rev>` comme les pages en PNG : un deck remplacé (`slides add --force`) ne ressort pas du cache du navigateur (5 min)
+    pdfLink.href = `${base(quiz)}/${encodeURIComponent(st.deck.id)}.pdf${st.deck.rev ? `?v=${encodeURIComponent(st.deck.rev)}` : ""}#page=${st.page}`;
   }
 
   function onScroll() {
@@ -480,7 +509,7 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   return {
     el: root,
     start() { rebuild(); scroller.focus({ preventScroll: true }); },
-    dispose() { io?.disconnect(); clearTimeout(onScroll.t); if (ctl) ctl.abort(); releaseImages(); },
+    dispose() { disposed = true; io?.disconnect(); clearTimeout(onScroll.t); if (ctl) ctl.abort(); releaseImages(); },
   };
 }
 
