@@ -11,11 +11,13 @@ import http.client
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -166,6 +168,12 @@ class TestParsePages(unittest.TestCase):
     def test_non_string_never_raises(self):
         for value in (None, 12, ["p1"], {"a": 1}, True):
             self.assertEqual(sl.parse_pages(value), [])
+
+    def test_only_ascii_digits_make_a_page_number(self):
+        """`\\d` de Python accepte « ３ » (et int() le convertit), pas celui de JS : slides.js lisait [] là où le serveur lisait p3."""
+        for text in ("p３", "p٣", "p３–５", "p1–５", "p9999９"):
+            self.assertEqual(sl.parse_pages(text), [], text)
+        self.assertEqual([(e["a"], e["b"]) for e in sl.parse_pages("p.\u00a026–32, p10\u2009–\u200913")], [(26, 32), (10, 13)])
 
     def test_carry_only_when_no_prefix(self):
         els = sl.parse_pages("loss p5, p11–14; p31–35; p40")
@@ -395,6 +403,86 @@ ML_DECKS = [
     {"id": "w03b-fit", "file": "W03b-fit.pdf", "weeks": [3], "pages": 10, "page_prefix": "fit", "headings": ["Overfitting"]},
     {"id": "w03d-reg", "file": "W03d-reg.pdf", "weeks": [3], "pages": 19, "page_prefix": "reg", "headings": ["Ridge"]},
 ]
+
+
+class TestNoteReading(unittest.TestCase):
+    """read_note_lines part à CHAQUE affichage de résultats : source.note peut désigner n'importe quel chemin absolu."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        sl._NOTES.clear()
+
+    def quiz(self, note, vault=None):
+        return {"source": {"note": str(note), "vault": vault}}
+
+    def test_regular_note_is_read_and_cached_by_mtime_and_size(self):
+        note = self.tmp / "n.md"
+        note.write_text("# Week 1\n## A\n", encoding="utf-8")
+        self.assertEqual(sl.read_note_lines(self.quiz(note)), ["# Week 1", "## A"])
+        note.write_text("# Week 1\n## A\n## B\n", encoding="utf-8")
+        self.assertEqual(sl.read_note_lines(self.quiz(note)), ["# Week 1", "## A", "## B"])
+        self.assertEqual(sl.read_note_lines({"source": {"note": "n.md", "vault": str(self.tmp)}}), ["# Week 1", "## A", "## B"])
+
+    def test_what_is_not_a_regular_file_is_never_read(self):
+        """Pas de lecture sans fin (/dev/zero : le serveur a grossi jusqu'au OOM), pas de thread bloqué (tube nommé)."""
+        fifo = self.tmp / "pipe.md"
+        os.mkfifo(fifo)
+        box = {}
+        t = threading.Thread(target=lambda: box.update(out=sl.read_note_lines(self.quiz(fifo))), daemon=True)
+        t.start()
+        t.join(3)
+        self.assertFalse(t.is_alive(), "lecture d'un tube nommé : le thread est bloqué")
+        self.assertIsNone(box.get("out", "pas fini"))
+        (self.tmp / "dir.md").mkdir()
+        self.assertIsNone(sl.read_note_lines(self.quiz(self.tmp / "dir.md")))
+        self.assertIsNone(sl.read_note_lines(self.quiz("/dev/null")))              # périphérique « caractère » inoffensif : [] avant, None maintenant
+        link = self.tmp / "link.md"
+        link.symlink_to("/dev/null")
+        self.assertIsNone(sl.read_note_lines(self.quiz(link)))
+        self.assertIsNone(sl.read_note_lines(self.quiz(self.tmp / "absent.md")))
+
+    def test_a_note_beyond_the_size_cap_is_ignored(self):
+        big = self.tmp / "big.md"
+        with open(big, "wb") as f:
+            f.truncate(sl.MAX_NOTE_BYTES + 1)                                     # fichier creux : rien n'est écrit sur le disque
+        self.assertIsNone(sl.read_note_lines(self.quiz(big)))
+        with open(big, "wb") as f:
+            f.truncate(sl.MAX_NOTE_BYTES)
+        self.assertIsNotNone(sl.read_note_lines(self.quiz(big)))
+        small = self.tmp / "small.md"                                             # la lecture est bornée aussi quand la taille annoncée ment
+        small.write_text("a" * 11, encoding="utf-8")
+        lying = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_size=3, st_mtime_ns=1)
+        with mock.patch.object(sl, "MAX_NOTE_BYTES", 10):
+            self.assertIsNone(sl.read_note_lines(self.quiz(small)))               # 11 octets annoncés
+            with mock.patch.object(sl.os, "fstat", return_value=lying):           # 3 octets annoncés, 11 lus
+                self.assertIsNone(sl.read_note_lines(self.quiz(small)))
+
+    def test_unreadable_or_undecodable_note_is_none(self):
+        bad = self.tmp / "bad.md"
+        bad.write_bytes(b"# \xff\xfe\n")
+        self.assertIsNone(sl.read_note_lines(self.quiz(bad)))
+
+    def test_malformed_source_shapes_give_none_never_an_exception(self):
+        for source in ("x", 5, [1], None, {}, {"note": 5}, {"note": ""}, {"note": "  "}, {"note": None}, {"note": ["a"]},
+                       {"note": "a\0b"}, {"note": "rel.md", "vault": 5}, {"note": "rel.md", "vault": ["x"]},
+                       {"note": "rel.md", "vault": "a\0b"}, {"note": "x" * 5000}):
+            self.assertIsNone(sl.read_note_lines({"source": source}), source)
+        self.assertIsNone(sl.read_note_lines({}))
+        self.assertIsNone(sl.read_note_lines(None))
+
+
+class TestMalformedShapes(unittest.TestCase):
+    def test_pure_functions_survive_every_shape(self):
+        decks, _ = sl.validate_manifest({"version": 1, "decks": DECKS_RAW})
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name, change in malformed_quizzes(Path("/nonexistent/note.md")).items():
+            quiz = {"id": "x", "questions": [], "scope": {"weeks": [1]}, **change}
+            out = sl.build_quiz_slides(quiz, decks["decks"], sl.read_note_lines(quiz))
+            self.assertIn("available", out, name)
+            sl.quiz_weeks(quiz, LINES)
+            self.assertIn("rows", sl.resolve_quiz(quiz, tmp))                       # chemin de quiz.py slides resolve / validate
 
 
 class TestResolveMixedPrefixes(unittest.TestCase):
@@ -647,6 +735,26 @@ class TestResolve(unittest.TestCase):
 QUIZ_ID = "ma1-test-w01"
 
 
+def malformed_quizzes(note_path):
+    """Variantes de quiz.json mal formées (édité à la main, vieux format, autre outil) : GET /slides ne doit jamais lever."""
+    ok = [{"id": "A1", "source_ref": {"heading": "Alpha detail", "pages": "p4"}}]
+    note = str(note_path)
+    return {
+        "questions=5": {"questions": 5}, "questions='x'": {"questions": "x"}, "questions={}": {"questions": {"A1": 1}},
+        "questions=null": {"questions": None},
+        "questions: junk": {"questions": [5, None, "x", [], [1], {"id": 3}, {"id": "q", "source_ref": 5}, {"id": "q", "source_ref": []},
+                                          {"id": "q", "source_ref": {"heading": 5, "pages": 7}},
+                                          {"id": "q", "source_ref": {"heading": [None, {}, 4], "pages": ["p1"]}}] + ok},
+        "source='x'": {"source": "x"}, "source=5": {"source": 5}, "source=[1]": {"source": [1]}, "source=null": {"source": None},
+        "note=5": {"source": {"note": 5}}, "note=['a']": {"source": {"note": ["a"]}}, "note with NUL": {"source": {"note": "a\u0000b"}},
+        "vault=5": {"source": {"note": "rel.md", "vault": 5}},
+        "selector='x', ranges=5": {"source": {"note": note, "selector": "x", "ranges": 5}},
+        "ranges: junk": {"source": {"note": note, "selector": {"weeks": "1"}, "ranges": [["a", "b"], 5, [1], [None, 2]]}},
+        "scope=[1]": {"scope": [1]}, "scope='x'": {"scope": "x"}, "scope.weeks='1'": {"scope": {"weeks": "1"}},
+        "scope.weeks: junk": {"scope": {"weeks": [None, "a", 2.5, True, [1]]}},
+    }
+
+
 def quiz_fixture(note_path):
     return {
         "schema_version": 1, "id": QUIZ_ID, "revision": 1, "errata": [], "title": "Test", "language": "en",
@@ -768,6 +876,54 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
         st, _, _ = self.get(f"/api/quizzes/{QUIZ_ID}/slides", headers={"Host": "evil.example"})
         self.assertEqual(st, 403)
 
+    def test_malformed_quiz_json_never_gives_a_500(self):
+        """« questions »: 5, « source »: "x", « note »: 5… répondaient 500 avec le texte de l'exception Python."""
+        quiz_dir = self.course / "quizzes" / "W08"
+        quiz_dir.mkdir()
+        self.addCleanup(shutil.rmtree, quiz_dir, True)
+        for name, change in malformed_quizzes(self.tmp / "note.md").items():
+            quiz = quiz_fixture(self.tmp / "note.md")
+            quiz.update(id="ma1-test-w08", scope={"label": "W08", "weeks": [1]})
+            quiz.update(change)
+            (quiz_dir / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
+            st, body, _ = self.get("/api/quizzes/ma1-test-w08/slides")
+            self.assertEqual(st, 200, f"{name} : {body}")
+            self.assertIsInstance(body["questions"], dict, name)
+            self.assertNotIn("Error", json.dumps(body), name)
+
+    def test_note_that_is_not_a_regular_file_is_not_read_by_the_endpoint(self):
+        quiz_dir = self.course / "quizzes" / "W08"
+        quiz_dir.mkdir()
+        self.addCleanup(shutil.rmtree, quiz_dir, True)
+        fifo = self.tmp / "pipe.md"
+        os.mkfifo(fifo)
+        self.addCleanup(fifo.unlink)
+        for note in (fifo, Path("/dev/null"), self.tmp):
+            quiz = quiz_fixture(note)
+            quiz.update(id="ma1-test-w08", scope={"label": "W08", "weeks": [1]})
+            (quiz_dir / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
+            st, body, _ = self.get("/api/quizzes/ma1-test-w08/slides")              # le client a 20 s : un tube nommé ferait échouer ici
+            self.assertEqual((st, body["available"]), (200, True), note)
+            self.assertEqual(body["questions"]["A1"]["decks"], ["w01-intro"], note)    # repli sur les semaines du quiz
+
+    def test_a_course_without_slides_folder_never_reads_a_predictable_tmp_path(self):
+        """Sans bibliothèque, load_manifest lisait <tmp>/course-quiz-no-such-dir/manifest.json, que tout utilisateur local peut écrire."""
+        planted = self.tmp / "fake-tmp"
+        (planted / "course-quiz-no-such-dir").mkdir(parents=True)
+        (planted / "course-quiz-no-such-dir" / "manifest.json").write_text(json.dumps({"version": 1, "decks": [
+            {"id": "x", "file": "x.pdf", "weeks": [1], "pages": 3}]}), encoding="utf-8")
+        other = self.root / "Ma1" / "Bare" / "quizzes" / "W01"
+        other.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.root / "Ma1" / "Bare", True)
+        quiz = quiz_fixture(self.tmp / "note.md")
+        quiz.update(id="ma1-bare-w01", course={"id": "bare", "name": "Bare", "semester": "Ma1", "dir": "Ma1/Bare"})
+        (other / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
+        with mock.patch.object(tempfile, "tempdir", str(planted)), mock.patch.object(sl, "load_manifest", wraps=sl.load_manifest) as spy:
+            st, body, _ = self.get("/api/quizzes/ma1-bare-w01/slides")
+            self.assertEqual((st, body["available"], body["reason"], body["questions"]), (200, False, "no_manifest", {}))
+            self.assertEqual(spy.call_count, 0)                                     # aucune lecture de manifest sans dossier slides
+            self.assertEqual(self.get("/api/quizzes/ma1-bare-w01/slides/x.pdf")[0], 404)
+
     def test_quiz_without_week_and_note(self):
         quiz_dir = self.course / "quizzes" / "W09"
         quiz_dir.mkdir()
@@ -847,6 +1003,13 @@ class TestSlidesPdfEndpoint(SlidesServerCase):
         self.assertEqual(r.getheader("Accept-Ranges"), "bytes")
         self.assertIn("W01-intro.pdf", r.getheader("Content-Disposition"))
         self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+
+    def test_the_rev_query_of_the_link_is_ignored_by_the_route(self):
+        """Le lien « Open PDF » porte `?v=<rev>` (cache du navigateur) : même réponse que sans."""
+        _, plain, _ = self.get(self.URL, parse=False)
+        st, body, r = self.get(self.URL + "?v=abc123", parse=False)
+        self.assertEqual((st, body), (200, plain))
+        self.assertEqual(r.getheader("Content-Type"), "application/pdf")
 
     def test_ranges(self):
         n = len(self.pdf1)
@@ -1292,6 +1455,11 @@ class TestCli(unittest.TestCase):
 
 # --------------------------------------------------------------------------- slides.js sous node
 
+# Citations « exotiques » : les deux implémentations doivent les lire pareil (chiffres pleine chasse, espaces insécables…)
+TWIN_EXOTIC = ["p３", "p٣", "p.\u00a026–32", "p10\u2009–\u200913", "\ufeffp3", "\x1cp3", "\x85p3", "p3\x85", "\u212a p3", "\u017flides 3",
+               "p1\u30002", "loss\u00a0p5", "p３–５"]
+
+
 def run_node(script):
     p = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60, cwd=str(SKILL))
     if p.returncode != 0:
@@ -1307,10 +1475,24 @@ class TestSlidesJs(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_parse_pages_is_the_twin_of_the_python_one(self):
-        texts = [c[0] for c in PARSE_CASES] + ["p5; ;p6", "pp 3,4", "loss  p5 ,  p9", "P7", "Reg P3–4, loss p2"]
+        texts = [c[0] for c in PARSE_CASES] + ["p5; ;p6", "pp 3,4", "loss  p5 ,  p9", "P7", "Reg P3–4, loss p2"] + TWIN_EXOTIC
         got = run_node(f"const m=require('./assets/slides.js');console.log(JSON.stringify({json.dumps(texts)}.map(t=>m.parsePages(t))))")
         for text, js in zip(texts, got):
             self.assertEqual(js, sl.parse_pages(text), text)
+
+    def test_parse_pages_twin_fuzz(self):
+        """Mêmes résultats en Python et en JS sur des chaînes tirées d'un alphabet hostile : chiffres non ASCII (« ３ », « ٣ »),
+        espaces que JS et Unicode ne comptent pas pareil (\\u00a0, \\u2009, \\ufeff, \\x1c, \\x85), lettres qui se replient en k / s
+        / i sous IGNORECASE (« K » kelvin, « ſ », « ı »)."""
+        import random
+        rng = random.Random(7)
+        alphabet = list("pP.,;() \n-–loss reg  ſK123456789０３٣") + ["pp", "page", "slides", "sl", "\u00a0", "\u2009", "\u2028", "\u3000",
+                    "\ufeff", "\x1c", "\x85", "\u212a", "\u017f", "\u0131", "\u2212", "—", "loss ", "ML "]
+        texts = ["".join(rng.choice(alphabet) for _ in range(rng.randint(1, 14))) for _ in range(4000)]
+        got = run_node(f"const m=require('./assets/slides.js');const t=JSON.parse({json.dumps(json.dumps(texts))});"
+                       "console.log(JSON.stringify(t.map(x=>m.parsePages(x))))")
+        diffs = [(t, sl.parse_pages(t), js) for t, js in zip(texts, got) if sl.parse_pages(t) != js]
+        self.assertEqual(diffs, [], diffs[:5])
 
     def test_non_strings(self):
         got = run_node("const m=require('./assets/slides.js');console.log(JSON.stringify([null,undefined,12,{},[]].map(m.parsePages)))")

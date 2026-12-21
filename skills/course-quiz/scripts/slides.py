@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,7 @@ DECK_FILE = re.compile(r"^[A-Za-z0-9._-]+\.pdf$")
 PREFIX_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,19}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_MANIFEST_BYTES = 2_000_000
+MAX_NOTE_BYTES = 5_000_000                  # la plus grosse note réelle fait 140 Ko ; au-delà : note ignorée (repli sur les semaines du quiz)
 MAX_PDF_BYTES = 250_000_000                 # au-delà : 413 (le PDF est lu en entier pour send_ranged)
 MAX_PAGES = 20_000
 MAX_OFFSET = 10_000
@@ -55,13 +57,24 @@ def _int(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
 
+def _list(x):
+    """`x` si c'est une liste, sinon [] : un quiz.json mal formé (`"questions": 5`) ne fait jamais lever le serveur."""
+    return x if isinstance(x, list) else []
+
+
 # --------------------------------------------------------------------------- pages citées (« p10–13, p20 »)
 
 _DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
 _PWORD = r"(?:pp|p|pages?|slides?|sl)"
+# Espaces : exactement ceux de JS (`\s` de RegExp et String.trim), pas ceux d'Unicode (qui comptent \x1c–\x1f et \x85 mais pas
+# \ufeff) : slides.js et ce module doivent lire les mêmes citations (test de parité, tests/test_slides.py).
+JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_WS = r"[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+# `[0-9]` et non `\d` (qui accepte « ３ » et que `int()` convertit) ; `(?a:…)` : « K » (kelvin) et « ſ » ne valent pas k / s
+# sous IGNORECASE, comme dans JS.
 PAGE_ELEM = re.compile(
-    rf"^(?:(?P<prefix>[A-Za-z][A-Za-z0-9_-]*)\s+)?(?:{_PWORD}\.?\s*)?(?P<a>\d{{1,5}})"
-    rf"(?:\s*[{_DASHES}]+\s*(?:{_PWORD}\.?\s*)?(?P<b>\d{{1,5}}))?$", re.IGNORECASE)
+    rf"^(?:(?P<prefix>(?a:[A-Za-z][A-Za-z0-9_-]*)){_WS}+)?(?:(?a:{_PWORD})\.?{_WS}*)?(?P<a>[0-9]{{1,5}})"
+    rf"(?:{_WS}*[{_DASHES}]+{_WS}*(?:(?a:{_PWORD})\.?{_WS}*)?(?P<b>[0-9]{{1,5}}))?$", re.IGNORECASE)
 PAGE_WORDS = {"p", "pp", "page", "pages", "slide", "slides", "sl"}
 
 
@@ -81,7 +94,7 @@ def parse_pages(text):
     for group in re.split(r"[;\n]", text):
         current = None
         for piece in group.split(","):
-            piece = re.sub(r"\([^)]*\)", " ", piece).strip().rstrip(".").strip()
+            piece = re.sub(r"\([^)]*\)", " ", piece).strip(JS_SPACE).rstrip(".").strip(JS_SPACE)
             m = PAGE_ELEM.match(piece)
             if not m:
                 continue
@@ -209,6 +222,10 @@ _MANIFESTS = {}                             # chemin → (mtime_ns, taille, rés
 _CACHE_GUARD = threading.Lock()
 
 
+NO_MANIFEST = {"ok": False, "manifest": None, "problems": [], "code": "no_manifest",
+               "message": "No slides library for this course yet."}
+
+
 def load_manifest(slides_dir):
     """Manifest de <slides_dir>/manifest.json → {ok, manifest, problems, code, message}. Ne lève jamais.
     `code` (si pas ok) : "no_manifest" (dossier ou fichier absent) | "invalid_manifest" (illisible, version inconnue…).
@@ -217,8 +234,7 @@ def load_manifest(slides_dir):
     try:
         st = path.stat()
     except OSError:
-        return {"ok": False, "manifest": None, "problems": [], "code": "no_manifest",
-                "message": "No slides library for this course yet."}
+        return dict(NO_MANIFEST, problems=[])
     key = str(path)
     try:                                              # comme les PDF (deck_file) : un lien symbolique sortant n'est pas lu
         inside = path.resolve().parent == Path(slides_dir).resolve()
@@ -532,7 +548,7 @@ def build_quiz_slides(quiz, decks, lines=None, problems=None):
     headings = parse_note(lines) if lines else []
     qweeks = quiz_weeks(quiz, lines)
     questions = {}
-    for q in quiz.get("questions") or []:
+    for q in _list(quiz.get("questions")):
         if not isinstance(q, dict) or not isinstance(q.get("id"), str) or not isinstance(q.get("source_ref"), dict):
             continue
         ref = q["source_ref"]
@@ -557,20 +573,54 @@ def build_quiz_slides(quiz, decks, lines=None, problems=None):
 _NOTES = {}                                 # chemin → (mtime_ns, taille, lignes)
 
 
+def note_path(quiz):
+    """Chemin de la note du quiz (vault + source.note) ou None. Un quiz.json mal formé (source qui n'est pas un objet,
+    note qui n'est pas un texte, vault numérique…) donne None au lieu de lever : ql.note_path_of fait `.get` et `Path()`
+    sur ce qu'il trouve."""
+    src = quiz.get("source") if isinstance(quiz, dict) else None
+    if not isinstance(src, dict) or not isinstance(src.get("note"), str) or not src["note"].strip():
+        return None
+    vault = src.get("vault")
+    try:
+        return ql.note_path_of({"source": {"note": src["note"], "vault": vault if isinstance(vault, str) else None}})
+    except (TypeError, ValueError, OSError):
+        return None
+
+
 def read_note_lines(quiz):
-    """Lignes de la note du quiz (vault + source.note) ou None. Mise en cache selon (mtime, taille)."""
-    path = ql.note_path_of(quiz)
-    if not path:
+    """Lignes de la note du quiz (vault + source.note) ou None. Mise en cache selon (mtime, taille).
+
+    Jamais d'autre chose qu'un fichier ordinaire de MAX_NOTE_BYTES au plus : source.note peut désigner n'importe quel chemin
+    absolu (`/dev/zero` se lit sans fin, un tube nommé bloque le thread qui répond), et cette route part à chaque page de
+    résultats. Ouverture sans blocage, vérification sur le descripteur (pas de course entre le contrôle et la lecture) et
+    lecture bornée (le fichier peut grossir entre-temps)."""
+    path = note_path(quiz)
+    if path is None:
         return None
     try:
-        st = path.stat()
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_NOTE_BYTES:
+            return None
         key = str(path)
         with _CACHE_GUARD:
             hit = _NOTES.get(key)
         if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
             return hit[2]
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            raw = f.read(MAX_NOTE_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_NOTE_BYTES:
+        return None
+    try:
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
         return None
     with _CACHE_GUARD:
         if len(_NOTES) > 32:
@@ -590,8 +640,8 @@ def course_slides(root, entry):
     """(résultat de load_manifest, decks utilisables, dossier slides) d'un quiz du scan. Dossier absent ou hors de la
     racine (lien symbolique sortant) : « no_manifest »."""
     sdir = slides_dir_of(root, entry)
-    if sdir is None or not sdir.is_dir():
-        return load_manifest(Path(tempfile.gettempdir()) / "course-quiz-no-such-dir"), [], None
+    if sdir is None or not sdir.is_dir():           # sans toucher au disque : jamais de chemin prévisible à lire
+        return dict(NO_MANIFEST, problems=[]), [], None
     loaded = load_manifest(sdir)
     if not loaded["ok"]:
         return loaded, [], sdir
@@ -652,7 +702,7 @@ def clamp_dpi(raw):
     """dpi demandé (str | int | None) → entier borné à [DPI_MIN, DPI_MAX] ; ValueError si ce n'est pas un entier."""
     if raw is None or raw == "":
         return DPI_DEFAULT
-    if not re.fullmatch(r"\d{1,5}", str(raw)):
+    if not re.fullmatch(r"[0-9]{1,5}", str(raw)):
         raise ValueError("dpi must be an integer")
     return max(DPI_MIN, min(DPI_MAX, int(raw)))
 
@@ -766,7 +816,7 @@ def handle(h, method, parts):
         return h.send(HTTPStatus.OK, quiz_slides(h.root, entry))
     if len(rest) == 1 and rest[0].endswith(".pdf"):
         return serve_pdf(h, entry, rest[0][:-4])
-    if len(rest) == 3 and rest[1] == "pages" and re.fullmatch(r"\d{1,5}\.png", rest[2]):
+    if len(rest) == 3 and rest[1] == "pages" and re.fullmatch(r"[0-9]{1,5}\.png", rest[2]):
         return serve_page(h, entry, rest[0], int(rest[2][:-4]))
     return h.error(HTTPStatus.NOT_FOUND, "not found")
 
@@ -1062,7 +1112,7 @@ def resolve_quiz(quiz, course_dir, only=None):
     headings = parse_note(lines) if lines else []
     qweeks = quiz_weeks(quiz, lines)
     rows = []
-    for q in quiz.get("questions") or []:
+    for q in _list(quiz.get("questions")):
         if not isinstance(q, dict) or (only and q.get("id") not in only):
             continue
         ref = q.get("source_ref") if isinstance(q.get("source_ref"), dict) else {}
