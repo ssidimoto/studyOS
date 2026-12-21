@@ -116,7 +116,7 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
   }
 
   /** Affiche un menu au point (x, y) de la fenêtre. item : {label, hint?, danger?, disabled?, separator?, onSelect()}.
-   *  Flèches / Début / Fin / Entrée / Espace / Échap / Tab ; fermé par un clic ailleurs, un défilement, un
+   *  ↓ ↑ / Début / Fin / Entrée / Espace / Échap / Tab ; fermé par un clic ailleurs, un défilement, un
    *  redimensionnement, la perte de focus de la fenêtre. opts : {label (aria-label), onClose}. */
   function menu(x, y, items, opts = {}) {
     closeMenu();
@@ -137,8 +137,8 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
     }
     root.style.visibility = "hidden";
     document.body.append(root);
-    const r = root.getBoundingClientRect();
-    const pos = placeMenu(x, y, r.width, r.height, window.innerWidth, window.innerHeight);
+    // offsetWidth / offsetHeight : taille de mise en page, que l'animation d'apparition (transform) ne fausse pas
+    const pos = placeMenu(x, y, root.offsetWidth, root.offsetHeight, window.innerWidth, window.innerHeight);
     root.style.left = `${pos.left}px`;
     root.style.top = `${pos.top}px`;
     if (pos.maxHeight) root.style.maxHeight = `${pos.maxHeight}px`;
@@ -194,7 +194,7 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onAway);
     window.addEventListener("blur", onAway);
-    (nodes[0] || root).focus({ preventScroll: true });
+    root.focus({ preventScroll: true });          // aucun item en surbrillance à l'ouverture : ↓ / ↑ choisissent le premier / dernier
     openMenu = handle;
     return handle;
   }
