@@ -9,7 +9,7 @@
 .qn[data-part="deep"] { --np: var(--deep); }
 .qn-head { position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; row-gap: 1px;
   background: var(--card); padding: 12px 0 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line2); }
-.qn-title { grid-column: 1; margin: 0; font: 700 10.5px/1.4 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+.qn-title { grid-column: 1; margin: 0; font: 700 10.5px/1.4 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--mut); }
 .qn-count { grid-column: 1; font: 700 20px/1.2 var(--serif); font-variant-numeric: tabular-nums; }
 .qn-sub { grid-column: 1; font-size: 12px; color: var(--mut); font-variant-numeric: tabular-nums; }
 .qn-toggle { display: none; grid-column: 2; grid-row: 1 / span 2; align-self: center; width: 32px; height: 32px; align-items: center; justify-content: center;
@@ -22,13 +22,12 @@
 .qn-bar i { display: block; height: 100%; width: 0; border-radius: 99px; background: var(--np); transition: width .25s ease; }
 .qn-results .qn-grids { margin-top: 12px; }
 .qn-group + .qn-group { margin-top: 14px; }
-.qn-h3 { margin: 0 0 8px; font: 700 10.5px/1.4 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
-.qn-group > .qn-h3 { color: var(--mut); }
+.qn-h3 { margin: 0 0 8px; font: 700 10.5px/1.4 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--mut); }
 .qn-grid { list-style: none; margin: -5px; padding: 5px; display: grid; grid-template-columns: repeat(auto-fill, minmax(30px, 1fr)); gap: 6px; }
 
 /* ---------------------------------------------------------------- teintes (variables --tc contour, --tb fond, --tt texte) */
 .qn [data-tone] { --tc: var(--faint); --tb: transparent; --tt: var(--mut); }
-.qn [data-tone="todo"] { --tc: var(--faint); --tb: var(--card); --tt: var(--ink); }
+.qn [data-tone="todo"] { --tc: var(--mut); --tb: var(--card); --tt: var(--ink); }      /* contour 3:1 au moins (WCAG 1.4.11) */
 .qn [data-tone="answered"] { --tc: var(--np); --tb: var(--np); --tt: var(--on-part); }
 .qn [data-tone="full"] { --tc: var(--good); --tb: var(--good); --tt: var(--on-ink); }
 .qn [data-tone="partial"] { --tc: var(--mid); --tb: var(--mid); --tt: var(--on-ink); }
@@ -56,9 +55,12 @@
 .qn-g { font-size: 11px; font-weight: 700; }
 .qn-pill[aria-current="location"] { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--ink); }
 .qn-hint { position: absolute; top: -6px; right: -5px; font-size: 10px; line-height: 1; padding: 1px; border-radius: 50%; background: var(--card); box-shadow: 0 0 0 1px var(--line); }
-.qn-pill.live { animation: qn-pulse 1.9s ease-in-out infinite; }       /* Claude corrige : douce pulsation */
-.qn-pill.now { animation-duration: 1.1s; }                              /* … et plus vive sur la question en cours */
-@keyframes qn-pulse { 50% { opacity: .55; } }
+.qn-pill.live::after { content: ""; position: absolute; inset: -4px; border: 2px solid var(--pending); border-radius: 9px; pointer-events: none;
+  opacity: 0; animation: qn-halo 1.9s ease-in-out infinite; }         /* Claude corrige : douce pulsation… */
+.qn-pill.now::after { animation-duration: 1.1s; }                       /* … et plus vive sur la question en cours */
+/* un halo (pseudo-élément) qui respire, jamais l'opacité de la pastille : le numéro et le glyphe restent lisibles (≥ 4,5:1)
+   à chaque instant, et l'anneau « question courante » (box-shadow) n'est pas écrasé par l'animation */
+@keyframes qn-halo { 50% { opacity: .65; } }
 
 /* ---------------------------------------------------------------- sous la grille */
 .qn-legend { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--mut); }
@@ -90,7 +92,10 @@
    (la liste s'ouvre en volet sous le bandeau). style.css cache .qnav sous 1100 px : on la réaffiche ici, et le tiroir de
    chat ouvert la masque de nouveau (règle plus bas, spécificité supérieure à celle de chat.css). */
 @media (max-width: 1100px) {
-  .qlayout:has(> .qnav:not(:empty)) { display: flex; flex-direction: column; gap: 0; }
+  /* align-items: stretch (style.css : start) : en colonne, `start` ferait de .qmain un élément « shrink-to-fit » qui prend la
+     largeur minimale de son contenu insécable (pastille de source, tableau, formule) et déborde de la fenêtre ou passe sous le tiroir */
+  .qlayout:has(> .qnav:not(:empty)) { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+  html:has(.qlayout > .qnav:not(:empty)) { scroll-padding-top: 76px; }     /* le bandeau collant (≈ 58 px) ne doit pas cacher l'élément qui reçoit le focus (WCAG 2.4.11) */
   .qlayout > .qnav:not(:empty) { display: block; order: -1; align-self: stretch; position: sticky; top: 8px; z-index: 12; margin-bottom: 14px; background: var(--paper); box-shadow: 0 0 0 8px var(--paper); }
   .qlayout:has(> .qnav:not(:empty)) :is(.qq, .ann) { scroll-margin-top: 76px; }
   .qn { position: relative; max-height: none; overflow: visible; padding: 0 12px; border-radius: 10px; }
@@ -108,7 +113,7 @@ body.chat-open .qlayout > .qnav { display: none; }                       /* tiro
 
 @media (prefers-reduced-motion: reduce) {
   .qn-pill, .qn-bar i, .qn-chev { transition: none; }
-  .qn-pill.live { animation: none; }
+  .qn-pill.live::after { animation: none; }
 }
 @media print {
   .qnav { display: none !important; }

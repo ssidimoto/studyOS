@@ -64,12 +64,19 @@ function shortHeading(h, max = 50) {
   return ellipsize(`…${SEP}${leaf}`, max);
 }
 
+/** Texte brut d'un titre (le TeX `$\sigma$` devient « σ ») : CQ.h.plainTeX d'app.js quand la page est là, sinon tel quel (tests node).
+ *  La liste « To review » raccourcit les titres : une coupure au milieu d'un `$…$` laisserait du TeX cassé. */
+const plain = (s) => {
+  const f = typeof window !== "undefined" && window.CQ && window.CQ.h && window.CQ.h.plainTeX;
+  return typeof f === "function" ? f(s) : s;
+};
+
 /** Où relire : {headings, pages, text, short} d'un source_ref ({heading: str | [str], pages}), ou null.
  *  Titres normalisés (⁄ → /, « > » → « › ») ; `pages` repris tel quel (« p10–11 », « intro p12–16 », « p4, p6 »). */
 function sourceOf(ref) {
   if (!ref || typeof ref !== "object") return null;
   const raw = ref.heading === undefined || ref.heading === null ? [] : [].concat(ref.heading);
-  const headings = raw.map((h) => String(h).replace(/\u2044/g, "/").replace(/\s+>\s+/g, SEP).replace(/\s+/g, " ").trim()).filter(Boolean);
+  const headings = raw.map(plain).map((h) => String(h).replace(/\u2044/g, "/").replace(/\s+>\s+/g, SEP).replace(/\s+/g, " ").trim()).filter(Boolean);
   const pages = ref.pages === undefined || ref.pages === null ? "" : String(ref.pages).replace(/\s+/g, " ").trim();
   if (!headings.length && !pages) return null;
   const where = headings.join("; ");
@@ -98,7 +105,8 @@ function navState(mode, questions, data = {}) {
     const part = q.part || null;
     const n = (ranks.get(part) || 0) + 1;
     ranks.set(part, n);
-    const hints = Math.max(0, Math.floor(num(hintMap && hintMap[q.id])));
+    const h = hintMap && hintMap[q.id];
+    const hints = Number.isInteger(h) && h > 0 ? h : 0;          // même critère que resultCard et le formulaire : un nombre entier d'indices > 0
     const source = results ? sourceOf(q.source_ref) : null;
     const pill = { id: q.id, n, part, source, hints, tone: "todo", glyph: "", label: "", score: 0, max: num(q.points), pending: 0,
       answered: false, live: false, now: false };
@@ -334,6 +342,23 @@ function build(aside, mode, payload, questions, pills, sig) {
     if (e.key === "Escape" && st.open) { closePanel(); st.toggle.focus(); }
   });
   aside.replaceChildren(st.root);
+  placeAside(aside);
+}
+
+/* Ordre du DOM = ordre visuel. Sous 1100 px le bandeau s'affiche AVANT les cartes (navigator.css, order: -1) : il les précède
+   aussi dans le DOM, sinon le clavier et les lecteurs d'écran n'atteignent son bouton qu'après tous les champs. Au-dessus, la
+   colonne est à droite des questions et reste après elles. */
+const narrow = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 1100px)") : null;
+function placeAside(aside) {
+  const lay = aside.parentElement;
+  const main = lay && Array.from(lay.children).find((c) => c.classList.contains("qmain"));
+  if (!main || !narrow) return;
+  if (narrow.matches) { if (aside.nextElementSibling !== main) lay.insertBefore(aside, main); }
+  else if (main.nextElementSibling !== aside) lay.insertBefore(aside, main.nextSibling);
+}
+if (narrow) {
+  const onWidth = () => { if (state && state.aside.isConnected) placeAside(state.aside); };
+  if (narrow.addEventListener) narrow.addEventListener("change", onWidth); else if (narrow.addListener) narrow.addListener(onWidth);
 }
 
 /* Met à jour en place ce qui a changé (aucune reconstruction : le focus clavier et le défilement sont conservés). */
@@ -387,7 +412,14 @@ function paintReview(items, pills) {
           el("span", { class: "qn-rh" }, r.heading || "No source reference"),
           el("span", { class: "qn-rp" }, `${r.glyph} ${r.points}${r.pages ? ` · ${r.pages}` : ""}`)))))));
   }
+  // le focus clavier sur une entrée survit à la mise à jour de la liste (une note qui arrive pendant la correction la redessine)
+  const focused = document.activeElement;
+  const refocus = focused && st.review.contains(focused) && focused.matches && focused.matches("button.qn-rv") ? focused.getAttribute("data-qid") : null;
   st.review.replaceChildren(...nodes);
+  if (refocus) {
+    const again = Array.from(st.review.querySelectorAll("button.qn-rv")).find((b) => b.getAttribute("data-qid") === refocus);
+    if (again) again.focus({ preventScroll: true });
+  }
 }
 
 // ------------------------------------------------------------------ clics

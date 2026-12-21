@@ -70,7 +70,7 @@ class TestNavigatorCss(unittest.TestCase):
         self.assertRegex(self.CSS, r"\n\.qn-toggle \{ display: none;")
 
     def test_reduced_motion_and_print(self):
-        self.assertRegex(self.CSS, r"@media \(prefers-reduced-motion: reduce\) \{[^@]*\.qn-pill\.live \{ animation: none; \}")
+        self.assertRegex(self.CSS, r"@media \(prefers-reduced-motion: reduce\) \{[^@]*\.qn-pill\.live::after \{ animation: none; \}")
         self.assertRegex(self.CSS, r"@media print \{\s*\.qnav \{ display: none !important; \}")
 
     def test_every_tone_has_a_color(self):
@@ -99,6 +99,49 @@ class TestNavigatorCss(unittest.TestCase):
         mixed = "#" + "".join(f"{round(int(amber[i:i + 2], 16) * pct / 100):02x}" for i in (1, 3, 5))
         hi, lo = sorted((lum(on_ink), lum(mixed)), reverse=True)
         self.assertGreaterEqual((hi + 0.05) / (lo + 0.05), 4.5, f"{pct} % d'ambre {amber} → {mixed}")
+
+    def test_narrow_layout_stretches_the_main_column(self):
+        """style.css pose `align-items: start` sur la grille ; la colonne du bandeau (≤ 1100 px) ne l'avait pas réinitialisé : .qmain devenait
+        « shrink-to-fit », prenait la largeur du plus long élément insécable (pastille de slides, tableau, formule) et débordait à
+        droite de l'écran, sous le tiroir de chat. En colonne, `stretch` borne .qmain à la largeur disponible."""
+        block = re.search(r"@media \(max-width: 1100px\) \{(.*?)\n\}\n", self.CSS, re.S).group(1)
+        rule = re.search(r"\.qlayout:has\(> \.qnav:not\(:empty\)\) \{([^}]*)\}", block).group(1)
+        self.assertIn("flex-direction: column", rule)
+        self.assertIn("align-items: stretch", rule)
+        self.assertRegex(block, r"scroll-padding-top: \d+px")      # le bandeau collant ne cache pas l'élément qui prend le focus
+
+    def test_pulse_does_not_fade_the_pill_itself(self):
+        """Avant : opacity 1 → .45 sur la pastille, donc son contour et son chiffre passaient sous le contraste minimal ; maintenant un halo
+        (pseudo-élément) pulse et la pastille garde une opacité de 1."""
+        self.assertRegex(self.CSS, r"\.qn-pill\.live::after \{[^}]*animation: qn-halo")
+        self.assertRegex(self.CSS, r"@keyframes qn-halo \{ 50% \{ opacity: \.65; \} \}")
+        self.assertNotRegex(self.CSS, r"@keyframes qn-pulse")
+        self.assertNotRegex(self.CSS, r"\.qn-pill\.live \{[^}]*animation:")
+
+    def test_secondary_text_keeps_aa_contrast_on_both_surfaces(self):
+        """Le gris secondaire clair (#7c7568) n'avait que 4,19:1 sur le papier et 3,91:1 sur les fonds `soft` : WCAG AA = 4,5:1 (texte < 18 px).
+        Tous les `--mut` doivent passer, en clair comme en sombre, sur --paper, --card et --soft."""
+        style = (ASSETS / "style.css").read_text(encoding="utf-8")
+        light = style[:style.index("@media (prefers-color-scheme: dark)")]
+        dark = style[style.index("@media (prefers-color-scheme: dark)"):]
+
+        def var(block, name):
+            return "#" + re.search(rf"--{name}:\s*#([0-9a-fA-F]{{6}})\b", block).group(1)
+
+        def lum(h):
+            lin = [(c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4) for c in (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))]
+            return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+        def ratio(a, b):
+            hi, lo = sorted((lum(a), lum(b)), reverse=True)
+            return (hi + 0.05) / (lo + 0.05)
+
+        for name, block in (("clair", light), ("sombre", dark)):
+            for surface in ("paper", "card", "soft"):
+                self.assertGreaterEqual(ratio(var(block, "mut"), var(block, surface)), 4.5, f"--mut sur --{surface} ({name})")
+        # les titres de section de la barre de questions utilisent --mut (ils étaient en --faint, 2,2:1)
+        self.assertRegex(self.CSS, r"\.qn-title[^{]*\{[^}]*color: var\(--mut\)")
+        self.assertRegex(self.CSS, r"\.qn-h3[^{]*\{[^}]*color: var\(--mut\)")
 
     def test_colors_come_from_the_house_variables(self):
         for var in ("--good", "--mid", "--bad", "--pending", "--core", "--deep"):
@@ -153,6 +196,10 @@ for (const type of ["single", "multi", "tf", "numeric", "open", "weird"]) {
   assert.strictEqual(navSummary("take", one).main, "0 / 1 answered");
   // hints bizarres ignorés
   assert.deepStrictEqual(navState("take", q1, { answered: new Set(), draft: { hints: { A1: "x", A2: -3 } } }).map((x) => x.hints), [0, 0]);
+  // … y compris non entiers : la carte (résultat / formulaire) n'affiche un 💡 que pour un entier > 0, la pastille doit dire pareil
+  assert.deepStrictEqual(navState("take", q1, { answered: new Set(), draft: { hints: { A1: 1.5, A2: Infinity } } }).map((x) => [x.hints, x.label]),
+    [[0, "A1 — not answered"], [0, "A2 — not answered"]]);
+  assert.deepStrictEqual(navState("results", q1, { attempt: { answers: {}, grading: {}, hints: { A1: 0.5, A2: 2 } } }).map((x) => x.hints), [0, 2]);
 }
 
 // ---- mode results : un cas de chaque teinte
@@ -424,6 +471,19 @@ class TestNavigatorPure(unittest.TestCase):
     def test_no_name_collision_with_the_other_scripts_and_events_without_dom(self):
         res = node("-e", VM_NODE, str(ASSETS))
         self.assertEqual((res.returncode, res.stdout), (0, "ok"), res.stderr)
+
+    def test_aside_is_before_the_content_in_the_dom_when_it_is_shown_above_it(self):
+        """Sous 1100 px la colonne passe au-dessus du contenu (CSS) : sans changer l'ordre du DOM, Tab traversait tout le formulaire
+        derrière le bandeau collant avant d'y arriver (6 arrêts sur 40 masqués). Le bandeau est donc placé AVANT .qmain à ce
+        gabarit et APRÈS au-dessus, et le suit quand la fenêtre change de taille."""
+        src = (ASSETS / "navigator.js").read_text(encoding="utf-8")
+        self.assertIn("function placeAside(", src)
+        self.assertIn('matchMedia("(max-width:1100px)")', src.replace(" ", ""))
+        self.assertIn("placeAside(aside)", src)
+        body = src[src.index("function placeAside("):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("lay.insertBefore(aside, main)", body)               # ≤ 1100 px : avant .qmain
+        self.assertIn("lay.insertBefore(aside, main.nextSibling)", body)   # au-dessus : après
 
     def test_node_check(self):
         res = node("--check", str(ASSETS / "navigator.js"))
