@@ -239,6 +239,11 @@ class TestLintSlides(unittest.TestCase):
         "Dans le diagramme, quelle force est la plus forte ?",
         "Sur la figure, que représente l'axe horizontal ?",
         "Dans le graphique, que représente l'axe horizontal ?",
+        # « slide » nom suivi d'un relatif, d'un numéro ou d'un sujet : jamais le verbe « to slide »
+        "Which conclusion does the summary slide that compares the two firms support?",
+        "Slide one shows a cost curve. What does it imply?",
+        "On the last slide the professor shows a cost curve. Which firm leads?",
+        "Each slide the professor shows is a figure of the course. Which one covers the Five Forces?",
     )
     NEGATIVES = (
         "The iterates slide into the saddle point, so only the second weight moves.",       # verbe « to slide » (ml B9)
@@ -286,6 +291,15 @@ class TestLintSlides(unittest.TestCase):
         "Round the figure 3.5 to the nearest integer; in figure 3.5 the 5 is the last digit.",
         "In the course of the project, the firm lost its main client. Which risk materialised?",
         "In agency theory as presented in the lecture, between which parties does the conflict arise?",    # ma1-corpstrat-w09 A3
+        # « class » = classe de classification (cours de ML), pas la salle de cours
+        "As seen in class imbalance problems, accuracy is misleading. Which metric is better?",
+        "Solve it as in the class of convex functions: which loss has a unique minimum?",
+        "As in class-conditional densities, each class has its own mean. What does LDA assume?",
+        "The plot shown in class-conditional densities has two peaks.",
+        # le verbe « to slide » à l'impératif, à l'infinitif ou après un sujet pluriel
+        "To answer, slide the threshold left and watch the recall.",
+        "Then slide the threshold up and say what happens to the precision.",
+        "The filters slide the window across the image. How many positions are there?",
         # le français « sur / dans la courbe / le schéma de … » : un concept ou un objet de la question, pas un renvoi
         "Sur la courbe de demande, que se passe-t-il quand le prix baisse ?",
         "Sur la courbe de Phillips, que se passe-t-il quand le chômage baisse ?",

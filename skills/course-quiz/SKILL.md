@@ -117,7 +117,7 @@ $Q validate "<dossier du quiz>/quiz.json"
 - les `source_ref`, qui doivent correspondre à un titre de la section ;
 - la couverture de chaque section À COUVRIR ;
 - les biais de la clé : position ou longueur de la bonne réponse, verdicts vrai/faux ;
-- le contenu d'un quiz `content_style: 2`, en **erreurs** (avertissements pour un ancien quiz) : renvoi à une slide ou à une figure du cours dans l'énoncé, le `context` ou les options (« on the slides », « the course chart »…) ; `explanation` de moins de 70 % des mots de la `model_answer`. Règles heuristiques : un faux positif vérifié à la main se rétrograde avec `validate --no-lint`, à signaler dans le rapport ;
+- le contenu d'un quiz `content_style: 2`, en **erreurs** (avertissements pour un ancien quiz) : renvoi à une slide ou à une figure du cours dans l'énoncé, le `context` ou les options (« on the slides », « the course chart »…) ; `explanation` de moins de 70 % des mots de la `model_answer` (cette dernière règle ne vaut que pour `content_style: 2` : aucun avertissement pour un ancien quiz). Règles heuristiques : un faux positif vérifié à la main se rétrograde avec `validate --no-lint`, à signaler dans le rapport ;
 - la part de la partie Approfondir dans le total ;
 - la compatibilité avec les tentatives existantes.
 

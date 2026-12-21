@@ -977,7 +977,12 @@ EXPLANATION_MIN_WORDS = 12     # en dessous, une réponse modèle est trop court
 _FIG = r"(?:figure|(?:chart|graph|diagram|plot|picture|illustration|image)s?)"   # « figures » seul = des chiffres
 _SRC = r"(?:course|lecture|notes?)"                                               # pas « class » (class diagram UML)
 _SHOWN = r"shown|seen|illustrated|depicted|drawn|plotted"      # verbes visuels : « as presented in the lecture » n'est PAS un renvoi à une figure
-_IN_COURSE = r"(?:(?:the|this|our)\s+)?(?:course\b(?!\s+of\b)|lecture\b|class\b|notes?\b)"
+# « class » = aussi une classe de classification (« as seen in class imbalance problems », « as in the class of convex functions ») :
+# dans « as shown in … » / « as in … » il ne compte que suivi d'une ponctuation (« as seen in class, … ») ; derrière un nom de figure
+# (« the graph presented in class ») seuls « class of » et « class-… » sont écartés
+_COURSE_NOUN = r"course\b(?!\s+of\b)|lecture\b|notes?\b"
+_IN_COURSE = rf"(?:(?:the|this|our)\s+)?(?:{_COURSE_NOUN}|class\b(?=\s*(?:[,.;:)!?]|$)))"
+_IN_COURSE_FIG = rf"(?:(?:the|this|our)\s+)?(?:{_COURSE_NOUN}|class\b(?!-|\s+of\b))"
 _FIG_FR = r"(?:figure|graphique|schéma|courbe|image|illustration)s?"
 # « sur / dans la … » : seuls les noms qui désignent d'abord une figure (pas « courbe », concept du cours comme « curve » en anglais,
 # ni « image » / « illustration »), et jamais suivis de « de / du / des / d' » (« dans le schéma de financement proposé par le CFO »,
@@ -994,7 +999,7 @@ LINT_SLIDE_RULES = (
     ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:of|in|from|on)\s+(?:the|this|our)\s+(?:course|lecture|notes?)\b", re.I)),
     # « as shown in the lecture », « as seen in class », « as presented in notes » (article facultatif ; « in the course of… » n'en est pas)
     ("figure du cours", re.compile(rf"\bas\s+(?:{_SHOWN})\s+(?:on|in|during)\s+{_IN_COURSE}", re.I)),
-    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:{_SHOWN}|presented|displayed|given|used|discussed)\s+(?:on|in|during)\s+{_IN_COURSE}", re.I)),   # the graph presented in class
+    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:{_SHOWN}|presented|displayed|given|used|discussed)\s+(?:on|in|during)\s+{_IN_COURSE_FIG}", re.I)),   # the graph presented in class
     ("figure du cours", re.compile(rf"\bas\s+in\s+{_IN_COURSE}", re.I)),                                                       # as in the lecture, …
     ("figure du cours", re.compile(r"\b(?:the|this)\s+(?:notes?|lecture|course)\s+(?:reproduces?|plots?|plotted|depicts?)\b"
                                    r"|\b(?:plotted|drawn|depicted|reproduced)\s+in\s+the\s+(?:notes?|lecture|course)\b", re.I)),
@@ -1041,7 +1046,11 @@ _FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
 _SLIDE_WORD = re.compile(r"\b(?:slides?|diapos?|diapositives?)\b", re.I)
 _SLIDE_MOTION = re.compile(r"\s+(?:into|toward|towards|down|up|along|off|back|across|past|over|out|apart|away|around|through|to"
                            r"|left|right|forward|backwards?|sideways|upward|downward|smoothly|slowly|gradually|steadily|gently|freely)\b", re.I)
-_SLIDE_OBJECT = re.compile(r"\s+(?:the|an?|this|that|these|those|its|his|her|their|each|every|it|them|one|both|all|my|your|our)\b", re.I)
+# (« that » est un relatif : « the summary slide that compares… » ; « one » un numéro : « Slide one shows… » : aucun des deux ne l'annonce)
+_SLIDE_OBJECT = re.compile(r"\s+(?:the|an?|this|these|those|its|his|her|their|each|every|it|them|both|all|my|your|our)\b", re.I)
+# contexte d'un verbe « slide » au singulier + complément : impératif ou infinitif (début de texte ou de phrase, « to », un modal,
+# « then », « and »…) ou sujet pluriel (« the filters slide the window ») ; sinon c'est le nom (« on the last slide the professor shows… »)
+_SLIDE_VERB_CTX = re.compile(r"(?:[.!?:;,(\n]|\b(?:to|can|could|will|would|should|must|may|might|then|and|or|please|we|you|they|let)|\w{2,}s)\s*$", re.I)
 _NOUN_CUE = re.compile(r"(?:\b(?:the|this|a|an|these|those|our|your|my|his|her|its|their|some|any|all|no|each|every|several|many|few|more"
                        r"|other|both|lecture|course|class|week|see|on|in|from|of|per|via|using|use)|\d|['’]s?)\s*$", re.I)
 _CUE_WINDOW = 40        # le déterminant est cherché dans les 40 caractères qui précèdent, pas dans tout le préfixe (coût linéaire)
@@ -1065,10 +1074,14 @@ def _slide_spans(text):
         motion = _SLIDE_MOTION.match(text, m.end())
         obj = word.startswith("slide") and _SLIDE_OBJECT.match(text, m.end())
         if motion or obj:
-            noun = _NOUN_CUE.search(text, max(0, m.start() - _CUE_WINDOW), m.start())
+            lo = max(0, m.start() - _CUE_WINDOW)
+            noun = _NOUN_CUE.search(text, lo, m.start())
             # direction / manière : seul « slides » (pluriel) précédé d'un mot-source reste un nom ; complément d'objet : tout
-            # « slide(s) » précédé d'un mot-source reste un nom, sinon c'est le verbe
-            if (motion and not (word == "slides" and noun)) or (obj and not noun):
+            # « slide(s) » précédé d'un mot-source reste un nom, « slide » au singulier est de plus un verbe seulement à l'impératif,
+            # à l'infinitif ou après un sujet pluriel, sinon c'est le nom (« on the last slide the professor shows… »), « slides » un verbe
+            if motion and not (word == "slides" and noun):
+                continue
+            if obj and not noun and (word == "slides" or m.start() == 0 or _SLIDE_VERB_CTX.search(text, lo, m.start())):
                 continue
         out.append(m.span())
     return out
