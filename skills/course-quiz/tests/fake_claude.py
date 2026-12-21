@@ -30,6 +30,8 @@ $FAKE_CLAUDE_GRADE :
   nodelta      aucun delta : tout le texte seulement dans `result`
   slow         premier bloc, touche $FAKE_CLAUDE_MARK, attend $FAKE_CLAUDE_SLEEP s (30), puis la suite
   paced        chaque bloc écrit lentement, $FAKE_CLAUDE_SLEEP s par bloc (démonstration de la page)
+  (tout mode) $FAKE_CLAUDE_PACE=<s> : même allure lente que « paced », combinable avec « half » (correction en direct
+               avec demi-points : la page remplace les cartes une à une)
   fail         message sur stderr et code de sortie 1
 """
 import json
@@ -172,8 +174,8 @@ def grade(prompt):
         time.sleep(float(os.environ.get("FAKE_CLAUDE_SLEEP", "30")))
         for b in blocks[1:]:
             stream(b)
-    elif mode == "paced":
-        pause = float(os.environ.get("FAKE_CLAUDE_SLEEP", "3"))
+    elif mode == "paced" or (os.environ.get("FAKE_CLAUDE_PACE") and mode not in ("garbage", "nodelta")):
+        pause = float(os.environ.get("FAKE_CLAUDE_PACE") or os.environ.get("FAKE_CLAUDE_SLEEP", "3"))
         time.sleep(pause / 2)
         for b in blocks:
             for i in range(0, len(b), 12):
