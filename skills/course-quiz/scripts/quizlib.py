@@ -5,6 +5,7 @@ Python standard uniquement.
 """
 import copy
 import difflib
+import functools
 import hashlib
 import json
 import math
@@ -40,6 +41,10 @@ SKIP_DIRS = {".obsidian", ".git", ".trash", "node_modules", ".claude"}
 # Noms de dossier de <cours>/quizzes/ qui ne sont PAS des quiz : slides (PDF copiés), corbeille, cheat sheet et son
 # historique. Jamais un label de quiz ; tout nom qui commence par « . » ou « cheatsheet » l'est aussi.
 RESERVED_LABELS = {"slides", ".trash", "cheatsheet", ".cheatsheet-history"}
+# Format de contenu d'un quiz (champ facultatif `quiz.content_style`, schema.md) : 2 = nouveaux quiz (explication complète
+# qui remplace la réponse modèle à l'affichage, aucune question sur une image des slides) ; absent ou 1 = ancien format.
+CONTENT_STYLE = 2
+CONTENT_STYLES = (1, CONTENT_STYLE)
 
 
 def is_reserved_label(label):
@@ -51,8 +56,34 @@ def is_reserved_label(label):
     return name in RESERVED_LABELS or name.startswith(".") or name.startswith("cheatsheet")
 
 
+MAX_LABEL = 64
+
+
 def check_label(label):
-    """Refuse (ValueError en français) un label de quiz réservé ; renvoie le label sinon."""
+    """Refuse (ValueError en français) un label de quiz invalide ou réservé ; renvoie le label sinon.
+
+    Un label nomme UN SEUL dossier sous quizzes/ : ni séparateur (`/`, `\\`), ni `.` / `..`, ni caractère de contrôle
+    (octet nul compris), ni caractère invisible ou non imprimable (U+200B, U+202E, espace insécable… : « slides\u200b » ne
+    doit pas ressembler au nom réservé), ni espace ou point en bordure, non vide, ≤ MAX_LABEL caractères, avec au moins une
+    lettre ou un chiffre (l'id du quiz en dérive par slugify). La réservation (RESERVED_LABELS, « . » initial, cheatsheet…) se teste
+    ensuite sur ce composant unique, sans tenir compte de la casse : « a/slides » ou « x/../y » ne la contournent plus."""
+    if not isinstance(label, str):
+        raise ValueError(f"label invalide ({label!r}) : une chaîne est attendue")
+    shown = label.encode("unicode_escape").decode("ascii")[:80]
+    if not label.strip():
+        raise ValueError("label invalide : vide")
+    if len(label) > MAX_LABEL:
+        raise ValueError(f"label invalide « {shown} » : plus de {MAX_LABEL} caractères")
+    if any(ord(c) < 32 or ord(c) == 127 for c in label):
+        raise ValueError(f"label invalide « {shown} » : caractère de contrôle (octet nul, retour à la ligne…)")
+    if not label.isprintable():                     # Cf (U+200B, U+202E…), séparateurs hors espace ASCII (U+00A0, U+2028…), non assignés
+        raise ValueError(f"label invalide « {shown} » : caractère invisible ou non imprimable (espace insécable, U+200B, U+202E…)")
+    if "/" in label or "\\" in label or label in (".", ".."):
+        raise ValueError(f"label invalide « {shown} » : un label nomme un seul dossier (ni « / », ni « \\ », ni « . » / « .. »)")
+    if label != label.strip() or label.endswith("."):
+        raise ValueError(f"label invalide « {shown} » : ni espace en bordure, ni point final")
+    if not slugify(label):
+        raise ValueError(f"label invalide « {shown} » : au moins une lettre ou un chiffre est requis")
     if is_reserved_label(label):
         raise ValueError(f"label « {label} » réservé : un quiz ne peut s'appeler ni slides, ni cheatsheet…, ni commencer par "
                          "« . » (ces dossiers de quizzes/ contiennent les slides, la cheat sheet et la corbeille) — "
@@ -531,6 +562,8 @@ def slot(course_dir, weeks=None, label=None, root=EPFL_ROOT):
     for v in range(1, 100):
         name = label if v == 1 else f"{label}-v{v}"
         d = base / name
+        if d.parent != base:        # ceinture et bretelles : check_label garantit déjà un seul composant
+            raise ValueError(f"label invalide « {label} » : le dossier du quiz sortirait de quizzes/")
         attempts = sorted((d / "attempts").glob("*.json")) if d.is_dir() else []
         if d.exists() and attempts:
             continue
@@ -571,6 +604,7 @@ def skeleton(course_dir, note, weeks=None, line_ranges=None, language="en", cour
         "errata": [],
         "title": title or "",
         "language": language,
+        "content_style": CONTENT_STYLE,
         "created_at": now_iso(),
         "course": {"id": slugify(course_dir.name), "name": course_name or course_dir.name,
                    "semester": semester, "dir": str(rel), "moc": moc},
@@ -929,8 +963,294 @@ def _check_themes(quiz, concept_ids, errors, warnings):
     return out
 
 
-def validate(quiz, quiz_path=None, check_note=True):
-    """(erreurs, avertissements, infos)."""
+# --------------------------------------------------------------------------- lint du contenu (content_style 2)
+#
+# Règles HEURISTIQUES de génération (question-design.md § « Figures, graphiques et slides » et « Explication complète »).
+# Elles tolèrent des faux positifs : elles ne sont donc des ERREURS que dans `quiz.py validate` (lint=True) et pour un quiz
+# `content_style == 2` ; partout ailleurs (serveur, index, regrade, render, ancien quiz) elles restent des AVERTISSEMENTS,
+# car GET /api/quizzes/<id> répond 422 à toute erreur et index() marque le quiz en erreur : un faux positif rendrait
+# un quiz injouable. Jamais d'appel à validate(lint=True) hors de la CLI quiz.py validate.
+
+EXPLANATION_RATIO = 0.7        # explication < 70 % des mots de la réponse modèle → trop courte
+EXPLANATION_MIN_WORDS = 12     # en dessous, une réponse modèle est trop courte pour que le ratio ait un sens
+
+# Principe : le lint ne signale que des TOURNURES DE RENVOI (« the chart in the lecture », « on the slides », « Figure 3 »),
+# jamais un mot isolé : « figure » (un chiffre, un personnage), « chart » / « diagram » (Gantt, Pareto, UML), « slide » (le verbe
+# « to slide », la règle à calcul), « course » (cours de bourse, « of course »), « notes » (billets, notes de frais) ont tous un
+# autre sens. Ce qui reste ambigu est écarté plutôt que deviné : un faux positif pousse à couper le lint (--no-lint), qui coupe
+# aussi la règle d'explication ; un faux négatif est repris par le test à l'aveugle de l'étape 7 de SKILL.md.
+# Le corpus étiqueté tests/fixtures/lint-slides-corpus.json fixe les seuils (précision 100 %, rappel >= 85 %).
+
+# --- briques anglaises
+# « figure » sans le sens « chiffre » : « figure of 35 % », « the figure 120 », « figure for 2018 », « figure above of 3 firms »
+# (une quantité) ; « figure-of-merit », « figure of speech », « figure skater » ; « figures » (pluriel) n'en fait pas partie.
+_FIGW = (r"figure\b(?!-|\s+(?:of\s+(?:merit|speech)|skat\w*)"
+         r"|\s+(?:(?:above|below|given|shown|quoted)\s+)?(?:(?:of|for|at|in|from)\s+)?[€$£]?\d)")
+# « graph » (théorie des graphes, réseaux) et « image » (traitement d'image) comme notions : « the course graph algorithms »
+_GRAPH = (r"graph(?!s?\s+(?:theory|algorithms?|databases?|neural|networks?|structures?|models?|embeddings?|analysis|mining|kernels?"
+          r"|clustering|partitioning|search|traversal|problems?|isomorphism|colou?rings?)\b)")
+_IMAGE = (r"image(?!s?\s+(?:processing|classification|classifiers?|recognition|segmentation|data(?:sets?)?|augmentation|captioning|generation"
+          r"|retrieval|analysis|nets?|patch(?:es)?|pixels?|features?|encoders?|filters?)\b)")
+# nom d'une image (« chart of accounts » est une notion comptable)
+_FIG = rf"(?:{_FIGW}|(?:chart(?!s?\s+of\s+accounts)|{_GRAPH}|diagram|plot|picture|illustration|{_IMAGE})s?\b)"
+_FIG3 = rf"(?:{_FIGW}|(?:chart(?!s?\s+of\s+accounts)|diagram|plot)s?\b)"     # sans graph (théorie des graphes), picture, image, illustration (sens figuré)
+_FIG4 = rf"(?:{_FIGW}|(?:chart(?!s?\s+of\s+accounts)|{_GRAPH}|diagram|plot)s?\b)"     # + graph, sauf théorie des graphes
+_SHOWN = r"(?:shown|seen|illustrated|depicted|drawn|plotted|displayed|pictured|sketched)"   # verbes visuels : « as presented in the lecture » n'est PAS un renvoi
+_ORD = r"(?:first|second|third|fourth|fifth|last|previous|next|opening|final|\d+(?:st|nd|rd|th))"
+_UNIT = r"(?:week|lecture|chapter|session|section|module|unit|lesson)\s*\d+(?:\.\d+)?"      # « week 3 », « lecture 4 », « section 3.2 »
+# Les supports : « course of » (« in the course of… ») n'en est pas un, ni « lecture hall » ; « class » (aussi une classe de
+# classification : « as seen in class imbalance problems ») n'est un support que dans les tournures ci-dessous ; « notes » n'en est
+# pas un quand ce sont des notes comptables (« the notes to the financial statements », « notes payable »).
+_COURSE_NOUN = (r"course\b(?!\s+(?:of|ratings?|evaluations?|fees?|credits?|schedule|enrol\w*|registration|prices?)\b)"
+                r"|lecture\b(?!\s+(?:hall|theat(?:re|er)|room|attendance|schedule|recordings?|evaluations?|ratings?)\b)"
+                r"|notes?\b(?!\s+(?:of\b|to\s+the\s+(?:financial|accounts?|statements?|balance)|payable\b|receivable\b))"
+                r"|text\s?book\b|handout\b|reader\b|syllabus\b")
+_THE = r"(?:the|this|our|my)"
+_SRC = rf"{_THE}\s+(?:{_ORD}\s+)?(?:{_COURSE_NOUN})"                                    # the lecture, the first lecture, our notes
+_SRC_AS = rf"(?:(?:{_THE}\s+)?(?:{_ORD}\s+)?(?:{_COURSE_NOUN}|class\b(?=\s*(?:[,.;:)!?]|$))))"     # « as seen in class, … » : « class » seulement avant une ponctuation
+_SRC_FIG = rf"(?:(?:{_THE}\s+)?(?:{_ORD}\s+)?(?:{_COURSE_NOUN}|class\b(?!-|\s+of\b))|{_UNIT})"      # « the graph presented in class » ; « class of » et « class-… » écartés
+_SRC_TEACHER = r"(?:professor|prof|lecturer|teacher|instructor|TA)"
+
+# --- briques françaises
+_FIG_FR = r"(?:figure|graphique|sch[ée]ma|courbe|image|illustration)s?"
+_FIG_FR3 = r"(?:figure|graphique|sch[ée]ma|diagramme|tableau|image|illustration)s?"        # + diagramme, tableau ; sans courbe (concept du cours) sauf « la courbe du cours »
+_DET_FR = r"(?:(?:la|le|les|cette|ce|cet|ces|du|des|au|aux|de\s+la)\s+|[ld]['’])"
+# « cours » = aussi cours de bourse ou de change (« le graphique du cours de l'action ») : « cours de / du / des / d' » suivi d'un
+# terme financier n'est pas un renvoi ; « la figure du cours de la semaine 3 » ou « du cours de stratégie » en reste un
+_COURS_FR = (r"cours\b(?!\s+(?:de|du|des|d['’])\s*(?:l['’]|la\s+|le\s+|les\s+|une?\s+|cette\s+)?(?:actions?|bourse|change|cl[ôo]ture|ouverture|euro"
+             r"|dollar|franc|or|p[ée]trole|titres?|baril|devises?|monnaie|bitcoin|crypto\w*|eau)\b)")
+_SRC_FR = (rf"(?:{_COURS_FR}|polycopi[ée]|notes\s+de\s+cours|lecture\b|support\b|pr[ée]sentation\b|manuel\b|(?:la\s+)?semaine\s*\d+|(?:le\s+)?chapitre\s*\d+)")
+# « sur / dans la … » : seuls les noms qui désignent d'abord une figure (pas « courbe », concept du cours comme « curve » en
+# anglais, ni « image » / « illustration »), jamais suivis de « de / du / des / d' » (« dans le schéma de financement proposé par
+# le CFO ») ni d'un sigle ou d'un nom propre (« dans le diagramme UML », « le schéma Porter »)
+_FIG_FR_SUR = r"(?:figure|graphique|sch[ée]ma|diagramme)(?!\s+(?:(?:de|du|des)\b|d['’])|(?-i:\s+[A-Z]))"
+# « figure out », « chart out » sont des verbes (« use the data to figure out… »), pas le nom d'une figure : refusés après le nom,
+# et un « to » (ou un auxiliaire) dans la fenêtre « use the … figure » signale l'infinitif, jamais un groupe nominal
+_NOT_VERB = r"(?!(?:\s+(?:it|this|that|them))?\s+out\b(?!\s+of\b))"
+_NOUN_WINDOW = r"(?:(?!(?:to|then|can|could|will|would|should|must|may|might)\b)[\w-]+\s+){0,3}"
+
+# --- le mot « slide(s) » : un renvoi seulement dans une tournure qui le désigne comme un support (déterminant, support du cours,
+# numéro), jamais le mot nu : « the curve slides to the left », « the filter slides the window », « slide rule », « The firm's
+# slides claim… », « a 10-slide deck », « Google Slides » n'en sont pas
+_SLIDE = r"(?:slides?|diapos?|diapositives?)"
+_DET_SLIDE = r"(?:the|these|those|this|our|my|each|every|la|le|les|ces|cette|mes|nos|vos)"
+_SLIDE_ADJ = (r"(?:first|second|third|fourth|fifth|last|next|previous|final|opening|closing|summary|title|overview|recap|introductory|relevant"
+              r"|corresponding|following|\d+(?:st|nd|rd|th)|lecture|course|class|week\s*\d+"
+              r"|premi[èe]re|deuxi[èe]me|troisi[èe]me|derni[èe]re|prochaine|pr[ée]c[ée]dente|suivante)")
+_NUMBER_WORD = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+
+LINT_SLIDE_RULES = (
+    # slides
+    ("slide", re.compile(rf"\b{_DET_SLIDE}\s+(?:{_SLIDE_ADJ}\s+){{0,2}}{_SLIDE}\b(?!\s+rules?\b)", re.I)),           # on the slides, the last slide, this slide, la diapo
+    ("slide", re.compile(rf"\b(?:course|lecture|class|notes?|textbook|reader|{_SRC_TEACHER}|week\s*\d+)(?:['’]s?)?\s+{_SLIDE}\b", re.I)),   # lecture slides, the professor's slides
+    ("slide", re.compile(rf"\b{_SLIDE}\s+\d+(?:\s*[-–—]\s*\d+)?\b(?!\s*(?:%|units?|steps?|pixels?|px|positions?|places?|points?|times|cm|mm|rows?|columns?|samples?|frames?|ms|s\b))", re.I)),   # Slide 12, slides 3-5, diapo 3 (« slides 3 units to the left » est le verbe)
+    ("slide", re.compile(rf"\b{_SLIDE}\s+{_NUMBER_WORD}\s+(?:shows?|presents?|lists?|says?|displays?|gives?|plots?|depicts?|illustrates?|compares?|explains?|describes?|states?|contains?)\b", re.I)),   # Slide one shows…
+    ("slide", re.compile(rf"\b{_SLIDE}\s+(?:of|from|for|in)\s+(?:{_SRC}|{_UNIT})", re.I)),                               # slides from week 3, slides of the course
+    ("slide", re.compile(r"\bslide\s+data\b", re.I)),                                                                    # « slide data » (question-design.md §9)
+    # une figure et le support où elle se trouve
+    ("figure du cours", re.compile(rf"\b(?:course|lecture|notes?|text\s?book|handout|reader|syllabus)(?:['’]s?)?\s+{_FIG}", re.I)),          # course chart, course's figure, notes' picture
+    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:of|in|from|on)\s+{_SRC}", re.I)),                                    # the figure of the course, a graph from the textbook
+    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:in|from|on)\s+{_UNIT}", re.I)),                                      # the figure from week 3, the chart in lecture 4
+    ("figure du cours", re.compile(rf"\b(?:in|during|from|on)\s+{_SRC}\s*[,:]\s*(?:the|a|an|this)\s+(?:[\w-]+\s+){{0,2}}{_FIG4}", re.I)),   # In the lecture, the graph of … shows
+    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:(?:of|for|about)\s+(?:the|a|an|this|that)\s+(?:[\w-]+\s+){{0,3}})?(?:(?:is|are|was|were)\s+)?(?:{_SHOWN}|presented|given|used|discussed|covered|studied|reviewed"
+                                   rf"|reproduced|included|printed)\s+(?:on|in|during|at)\s+{_SRC_FIG}", re.I)),                # the chart shown in the first lecture, the graph presented in class
+    ("figure du cours", re.compile(rf"\b(?:the|this|that|these|those|our)\s+(?:[\w-]+\s+){{0,3}}{_FIG}\s+(?:(?:that|which)\s+)?"
+                                   rf"(?:we|the\s+{_SRC_TEACHER}|our\s+{_SRC_TEACHER})\s+(?:(?:have|had|already|all)\s+)?"
+                                   r"(?:saw|seen|showed|drew|drawn|discussed|studied|covered|reviewed|looked\s+at|went\s+through)\b", re.I)),   # the graph we saw in class, the chart the professor showed
+    ("figure du cours", re.compile(rf"\bthe\s+{_SRC_TEACHER}\s+(?:showed|drew|presented|displayed|sketched|put\s+up)\s+(?:us\s+)?(?:a|an|the|this)\s+(?:[\w-]+\s+){{0,2}}{_FIG}", re.I)),    # the professor drew a picture of … on the board
+    # « as shown in the lecture », « as seen in class, … », « as displayed in the notes » ; « in the course of… » n'en est pas
+    ("figure du cours", re.compile(rf"\bas\s+{_SHOWN}\s+(?:on|in|during)\s+(?:{_SRC_AS}|{_UNIT})", re.I)),
+    ("figure du cours", re.compile(rf"\bas\s+in\s+{_SRC_AS}(?=\s*(?:[,.;:)!?]|$))", re.I)),                              # as in the lecture, …  (« as in the notes' vaccine example » est un exemple)
+    ("figure du cours", re.compile(r"\b(?:the|this)\s+(?:notes?|lecture|course|text\s?book|reader|handout)\s+(?:reproduces?|plots?|plotted|depicts?)\b"
+                                   r"|\b(?:plotted|drawn|depicted|reproduced)\s+in\s+the\s+(?:notes?|lecture|course)\b", re.I)),
+    ("figure du cours", re.compile(r"\b(?:the|this)\s+(?:notes?|lecture|course|text\s?book|reader|handout)\s+(?:shows?|displays?|presents?|illustrates?"
+                                   r"|draws?|includes?|contains?|gives?|provides?)\s+(?:(?:a|an|the|this|two|three|four|five|several|some)\s+)?"
+                                   rf"(?:[\w-]+\s+){{0,2}}(?:{_FIG3}|graph(?=\s+(?:of|showing|plotting)\b))", re.I)),        # the notes show a graph of the loss
+    # français : « la figure du cours », « d'après le tableau du cours », « le schéma vu en cours », « comme vu en cours »
+    ("figure du cours", re.compile(rf"\b{_DET_FR}(?:{_FIG_FR3}|courbes?)\s+(?:du|de\s+la|des|de\s+l['’])\s*{_SRC_FR}", re.I)),
+    ("figure du cours", re.compile(rf"\b{_DET_FR}{_FIG_FR3}\s+(?:(?:que\s+)?(?:nous|on|vous)\s+(?:avons|avez|a)\s+)?"
+                                   r"(?:vu|vue|vus|vues|pr[ée]sent[ée]e?s?|montr[ée]e?s?|[ée]tudi[ée]e?s?|dessin[ée]e?s?|affich[ée]e?s?)\s+"
+                                   r"(?:(?:en|au)\s+cours\b(?!\s+(?:de|du|des|d['’]))|(?:pendant|durant|dans)\s+le\s+cours\b|en\s+(?:amphi|td|s[ée]ance|classe)\b)", re.I)),
+    ("figure du cours", re.compile(r"\bcomme\s+(?:vu|montr[ée]|illustr[ée]|dessin[ée]|affich[ée])e?s?\s+(?:en\s+cours\b(?!\s+(?:de|d['’]))"
+                                   r"|(?:dans|sur)\s+(?:le|la|les)\s+(?:cours|polycopi[ée]|support|notes\s+de\s+cours)\b)", re.I)),
+    # figure ou page numérotée : « Figure 3 », « Fig. 2 », « p. 12 », « on page 12 » (Fig en majuscule : « fig » = fruit) et en
+    # minuscules derrière une préposition de renvoi (« as shown in figure 3 », « see figure 3 ») ; « the figure 3.5 » (un nombre) non
+    ("figure numérotée", re.compile(r"(?-i:\bFig(?:ure)?s?\b\.?)\s*(?!\d{3})\d|\bfig\.\s*\d"
+                                    r"|\b(?:in|see|on|from|at|cf\.?|refer(?:ring)?\s+to|sur|dans|voir|à)\s+(?:(?:the|la)\s+)?figures?\s+\d+\b(?![.,]\d)"
+                                    r"|\b(?:la|cette)\s+figure\s+\d+\b(?![.,]\d)", re.I)),
+    # « p. 12 », « pp. 12–14 » (jamais « p. 0.05 », une probabilité), « on page 12 », « sur la page 12 »
+    ("page du cours", re.compile(r"\bpp?\.\s*\d+(?![.,]\d)|\b(?:on|at|see|from|in|sur|voir|à|dans)\s+(?:(?:the|la)\s+)?pages?\s+\d", re.I)),
+)
+# Règles qui ne s'appliquent qu'en l'absence de données dans l'énoncé (tableau Markdown ou ligne de relations dans prompt/context) :
+# « the chart below » est légitime si le tableau est là.
+LINT_FIGURE_RULES = (
+    ("figure sans données", re.compile(rf"\b(?:in|on|from)\s+(?:the|this)\s+(?:{_FIGW}|(?:chart|diagram|plot)\b)(?!\s+(?:of|for|in)\b)", re.I)),   # on the figure, in the chart,
+    ("figure sans données", re.compile(r"\bas\s+(?:shown|seen|illustrated|depicted|drawn|plotted)\s+(?:on|in)\s+(?:the|this|our)\s+"
+                                       r"(?:figure|chart|graph|diagram|plot)\b", re.I)),
+    # « the chart below », « the following SWOT diagram below », « the cost curve above » (jusqu'à 2 mots entre l'article et le nom)
+    ("figure sans données", re.compile(rf"\b(?:the|this|following)\s+(?:[\w-]+\s+){{0,2}}(?:{_FIG}|curve)\s+(?:above|below)\b", re.I)),
+    ("figure sans données", re.compile(rf"\b(?:the|this|following)\s+(?:[\w-]+\s+){{0,2}}(?:{_FIG}|curve)\s+(?:shown|displayed|depicted|illustrated"
+                                       r"|drawn|plotted|given|presented)\s*(?:here|above|below|opposite|alongside|[,.;:?!)]|$)", re.I)),
+    ("figure sans données", re.compile(rf"\b(?:the|this)\s+following\s+{_FIG3}(?=\s*[,.:;?!)]|\s+(?:shows?|displays?|illustrates?|depicts?|represents?"
+                                       r"|presents?|to|and|or|for|is|are)\b)", re.I)),                                   # Consider the following chart:  (jamais « the following chart types »)
+    ("figure sans données", re.compile(rf"\b(?:la|le|cette|ce)\s+{_FIG_FR}\s+ci-(?:dessus|dessous)\b", re.I)),
+    # « In the SWOT figure » : nom propre + « figure » (jamais « chart » / « diagram » : « the Gantt chart », « the SWOT diagram of a firm »)
+    ("figure sans données", re.compile(rf"\b(?:in|on|from|of)\s+the\s+(?-i:(?:[A-Z][\w&'’-]*\s+){{1,3}}){_FIGW}", re.I)),
+    # « use the figure », « using the performance figure », « based on the chart » ; « the Gantt chart » (un outil) et le verbe
+    # « figure out » n'en sont pas
+    ("figure sans données", re.compile(r"\b(?:using|use|apply|applying|reading|read|refer(?:ring)?\s+to|according\s+to|based\s+on|from)\s+"
+                                       rf"(?:the|this|following)\s+(?:{_NOUN_WINDOW}{_FIGW}{_NOT_VERB}|(?:chart|diagram)\b(?!\s+of\b))", re.I)),
+    ("figure sans données", re.compile(rf"\b(?:sur|dans)\s+(?:la|le|cette|ce)\s+{_FIG_FR_SUR}", re.I)),
+    # position sur la page : « the graph on the left », « le graphique de droite »
+    ("figure sans données", re.compile(r"\b(?:figure|chart|graph|diagram|plot|picture|image)s?\s+(?:on|at|to)\s+the\s+"
+                                       r"(?:left|right|top|bottom)\b"
+                                       r"|\b(?:figure|graphique|schéma|diagramme|courbe|image)s?\s+(?:de|à)\s+(?:gauche|droite)\b", re.I)),
+)
+# Une question « décrivez la courbe » sans la courbe : « which description of the curve », « best describes the plot », dès qu'un
+# support du cours est cité quelque part dans l'énoncé (« Barnett & Salomon, cited in the lecture, plot … against … ; which
+# description of the curve is correct ? »). Sans support cité, « the curve » peut être un concept (une courbe d'offre) : pas signalé.
+_DESCRIBE_FIG = re.compile(r"\b(?:descri(?:bes?|ption)|reading|interpretation)\s+(?:of\s+)?(?:the|this|that)\s+"
+                           r"(?:curve|graph|chart|plot|figure|diagram)\b(?!\s+(?:of|for)\b)", re.I)
+_SOURCE_MENTION = re.compile(rf"\b(?:the|this|our)\s+(?:lecture|course|notes?|text\s?book|reader|slides?)\b(?!\s+(?:of|hall)\b)"
+                             r"|\b(?:in|during)\s+(?:class|lecture)\b", re.I)
+# « données » d'un énoncé (question-design.md § 9 : tableau Markdown, valeurs, scénario) : ligne de tableau, ligne de relations
+# (A → B, flèche Unicode ou ->), puce numérotée ou chiffrée, au moins deux « étiquette = valeur » (« A = 4 », « Cost: 6 »)
+# ou deux arêtes « A–B ». Un bloc de code multiligne n'en est pas une (la page n'affiche pas les blocs de code, § 9) :
+# _FENCE les retire d'abord.
+_DATA = re.compile(r"^[ \t]*\|.*\|.*$|^.*(?:→|⇒|↔|->).*$|^[ \t]*(?:[-*•]|\d+[.)])[ \t].*\d", re.MULTILINE)   # [ \t] et non \s : \s traverse les \n (quadratique)
+_VALUES = re.compile(r"\b\w+\s*[=:]\s*[-−+]?[$€£]?\d")
+_EDGES = re.compile(r"\b[A-Za-z]\d*\s*[–—-]\s*[A-Za-z]\d*\b")
+_FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
+
+
+def _has_data(text):
+    text = _FENCE.sub("", text)
+    return bool(_DATA.search(text)) or len(_VALUES.findall(text)) >= 2 or len(_EDGES.findall(text)) >= 2
+
+
+# Mentions qui ne sont PAS un renvoi au cours : le nom propre « Google Slides » et le scénario où quelqu'un prépare ou présente
+# ses propres slides (« A professor uploads her lecture slides to Moodle ») ; masqués avant l'analyse (mêmes positions). Les
+# scénarios sans « lecture / course / class » devant « slides » ne sont pas des renvois par construction (voir _SLIDE).
+_NOT_COURSE = re.compile(r"\bGoogle\s+Slides?\b"
+                         r"|\b(?:present(?:s|ed|ing)?|prepar(?:e|es|ed|ing)|creat(?:e|es|ed|ing)|build(?:s|ing)?|built"
+                         r"|design(?:s|ed|ing)?|draft(?:s|ed|ing)?|upload(?:s|ed|ing)?|post(?:s|ed|ing)?|shar(?:e|es|ed|ing)"
+                         r"|send(?:s|ing)?|sent|e-?mail(?:s|ed|ing)?|publish(?:es|ed|ing)?|writ(?:e|es|ing)|wrote|written"
+                         r"|print(?:s|ed|ing)?|distribut(?:e|es|ed|ing)|forward(?:s|ed|ing)?)"
+                         r"\s+(?:(?:some|new|my|your|our|his|her|their|its|several|\d+)\s+)?"
+                         r"(?:(?:lecture|course|class|conference|keynote|training|sales|pitch|marketing)\s+)?slides\b",
+                         re.I)
+
+
+def _question_texts(q):
+    """[(champ, texte)] de ce que l'élève lit pour répondre : prompt, context, textes des options. Ni l'explication, ni
+    les retours, ni le barème (une correction peut citer une slide : « la slide imprime 222, c'est une coquille »)."""
+    out = [("prompt", q.get("prompt")), ("context", q.get("context"))]
+    out += [(f"option {o.get('id')}", o.get("text")) for o in q.get("options") or [] if isinstance(o, dict)]
+    return [(name, t) for name, t in out if isinstance(t, str) and t.strip()]
+
+
+def _excerpt(text, start, end, pad=28):
+    """Le passage text[start:end] avec ~`pad` caractères de contexte de chaque côté (mots entiers), espaces normalisés."""
+    a, b = max(0, start - pad), min(len(text), end + pad)
+    while 0 < a < start and not text[a - 1].isspace():              # ne pas couper un mot : avancer jusqu'à un début de mot
+        a += 1
+    while len(text) > b > end and not text[b].isspace():             # …et reculer jusqu'à une fin de mot
+        b -= 1
+    return ("… " if a > 0 else "") + " ".join(text[a:b].split()) + (" …" if b < len(text) else "")
+
+
+@functools.lru_cache(maxsize=8192)
+def _lint_texts(texts):
+    """Cœur de lint_slides, mémoïsé : `texts` = ((champ, texte), …) d'UNE question (tuple, donc hachable). Renvoie
+    ((champ, (extrait, …)), …). Le serveur recalcule validate() (donc le lint, dont il jette les avertissements) à chaque
+    index() : sans cache, la vingtaine d'expressions rationnelles sur tous les textes doublait le coût de index() ; avec lui,
+    seule une question modifiée est réanalysée."""
+    has_data = any(_has_data(t) for name, t in texts if name in ("prompt", "context"))
+    rules = LINT_SLIDE_RULES + (() if has_data else LINT_FIGURE_RULES)
+    # mêmes positions après masquage : les extraits restent ceux du texte
+    masked = [(name, text, _NOT_COURSE.sub(lambda m: " " * len(m.group()), text)) for name, text in texts]
+    cited = not has_data and any(_SOURCE_MENTION.search(m) for name, _t, m in masked if name in ("prompt", "context"))
+    found = []
+    for name, text, mask in masked:
+        spans = [m.span() for _label, rx in rules for m in rx.finditer(mask)]
+        if cited:
+            spans += [m.span() for m in _DESCRIBE_FIG.finditer(mask)]
+        merged = []
+        for a, b in sorted(spans):                           # plusieurs règles sur le même passage : un seul extrait
+            if merged and a < merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        hits = tuple(dict.fromkeys(_excerpt(text, a, b) for a, b in merged))
+        if hits:
+            found.append((name, hits))
+    return tuple(found)
+
+
+def lint_slides(q):
+    """Renvois d'une question à une slide ou à une figure du cours, dans prompt / context / options :
+    [(champ, [extraits…])]. Voir LINT_SLIDE_RULES / LINT_FIGURE_RULES."""
+    if not isinstance(q, dict):
+        return []
+    return [(name, list(hits)) for name, hits in _lint_texts(tuple(_question_texts(q)))]
+
+
+def lint_explanation(q):
+    """Explication d'une question à barème (open, tf justifié) nettement plus courte que la réponse modèle, dans le
+    rapport (nb de mots de l'explication, nb de mots de la réponse modèle) ; None si la règle ne s'applique pas ou est
+    respectée. Seul le ratio de longueur est testé (chercher des termes clés par critère serait trop fragile)."""
+    if not isinstance(q, dict) or q.get("type") not in ("open", "tf"):
+        return None
+    ans = q.get("answer") if isinstance(q.get("answer"), dict) else {}
+    holder = ans.get("justify") if q.get("type") == "tf" else ans
+    if not isinstance(holder, dict) or not isinstance(holder.get("model_answer"), str) or not isinstance(q.get("explanation"), str):
+        return None
+    n_model, n_expl = len(WORD.findall(holder["model_answer"])), len(WORD.findall(q["explanation"]))
+    if n_model >= EXPLANATION_MIN_WORDS and n_expl < EXPLANATION_RATIO * n_model:
+        return n_expl, n_model
+    return None
+
+
+def lint_issues(quiz):
+    """[(règle, message)] du lint, règle ∈ {"slides", "explication"}. La règle « slides » vaut pour tout quiz ; la règle
+    « explication » seulement pour content_style 2 (dans l'ancien format l'explication reste distincte de la réponse
+    modèle, affichée à part : une explication plus courte y est normale). Ne lève jamais, même sur un quiz malformé."""
+    out = []
+    style2 = is_style2(quiz)
+    for q in (quiz.get("questions") if isinstance(quiz, dict) and isinstance(quiz.get("questions"), list) else []):
+        if not isinstance(q, dict):
+            continue
+        qid = q.get("id") if isinstance(q.get("id"), str) else "?"
+        for field, hits in lint_slides(q):
+            quoted = " ; ".join(f"« {h} »" for h in hits[:3])
+            out.append(("slides", f"question {qid} › {field}: lint slides — renvoi à une slide ou à une figure du cours ({quoted}). "
+                                  "Écrire les données dans le context (tableau, valeurs, scénario *Fictional case*) et demander de les "
+                                  "interpréter avec les notions du cours, jamais de décrire ou retrouver une image "
+                                  "(question-design.md § Figures, graphiques et slides)"))
+        if style2:
+            short = lint_explanation(q)
+            if short:
+                out.append(("explication", f"question {qid} › explanation: lint explication — {short[0]} mots pour {short[1]} dans "
+                                           f"model_answer (< {EXPLANATION_RATIO * 100:.0f} %). En content_style 2 l'explication est la correction "
+                                           "complète lue seule : elle reprend chaque critère et chaque point de la réponse modèle "
+                                           "(question-design.md § Explication complète)"))
+    return out
+
+
+def is_style2(quiz):
+    """Vrai si le quiz suit le format de contenu 2 (`content_style: 2`, entier). Absent, 1 ou autre : ancien format."""
+    if not isinstance(quiz, dict):
+        return False
+    v = quiz.get("content_style")
+    return type(v) is int and v == CONTENT_STYLE
+
+
+def validate(quiz, quiz_path=None, check_note=True, lint=False):
+    """(erreurs, avertissements, infos).
+
+    `lint` : durcit les règles heuristiques de contenu (lint_issues) en ERREURS pour un quiz `content_style: 2`.
+    Faux par défaut : tout appelant serveur (GET /api/quizzes, index, POST de tentative), render et regrade les voient
+    en AVERTISSEMENTS, de sorte qu'un faux positif ne rende jamais un quiz injouable. Seule `quiz.py validate` passe True."""
     errors, warnings, info = [], [], {}
     if not isinstance(quiz, dict):
         return ["le fichier doit contenir un objet JSON"], [], info
@@ -954,6 +1274,11 @@ def validate(quiz, quiz_path=None, check_note=True):
         errors.append("source {note, ranges, sha256} incomplet")
     if not isinstance(quiz.get("errata", []), list):
         errors.append("errata doit être une liste")
+    if quiz.get("content_style") is not None and not (type(quiz["content_style"]) is int and quiz["content_style"] in CONTENT_STYLES):
+        # erreur seulement pour la CLI (lint=True) : sur le chemin serveur une valeur inconnue (« 2 » en chaîne, un futur 3)
+        # donnerait un 422 et rendrait le quiz injouable ; il est alors traité comme un ancien quiz
+        (errors if lint else warnings).append(f"content_style doit valoir {CONTENT_STYLE} (explication complète, aucune image des "
+                                              f"slides) ou 1 (ancien format), ou être absent ; reçu {quiz['content_style']!r}")
 
     concepts = quiz.get("concepts")
     concept_ids = set()
@@ -1001,6 +1326,10 @@ def validate(quiz, quiz_path=None, check_note=True):
                 errors.append(f"id de question dupliqué {q['id']}")
             seen.add(q["id"])
     qs = [q for q in questions if isinstance(q, dict) and q.get("type") in TYPES and _num(q.get("points"))]
+
+    # lint du contenu : erreurs seulement pour un quiz content_style 2 vérifié par la CLI, avertissements sinon
+    for _rule, message in lint_issues(quiz):
+        (errors if lint and is_style2(quiz) else warnings).append(message)
 
     # thématiques des questions
     for q in questions:

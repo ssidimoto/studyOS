@@ -10,7 +10,7 @@ Commandes :
   skeleton ...                           écrit un quiz.json pré-rempli (métadonnées, source, hash)
   concepts <course_dir>                  ids de concepts déjà utilisés dans le cours
   themes <course_dir>                    ids de thématiques déjà utilisés dans le cours (à réutiliser)
-  validate <quiz.json>                   schéma, LaTeX, couverture, biais (code 1 si erreur)
+  validate <quiz.json> [--no-lint]       schéma, LaTeX, couverture, biais, lint content_style 2 (code 1 si erreur)
   render <quiz.json>                     valide puis écrit quiz.md et correction.md
   grade <quiz.json> <answers.json>       compare des réponses à la clé (test à l'aveugle)
   review-apply <attempt.json> <review>   applique la correction de Claude à une tentative
@@ -363,7 +363,9 @@ def cmd_validate(args):
     except ValueError as exc:
         print(f"ERREUR: {exc}")
         return 1
-    errors, warnings, info = ql.validate(quiz, path, check_note=not args.no_note)
+    # lint=True : pour un quiz content_style 2, les règles « slides » et « explication » deviennent des erreurs (porte de la
+    # génération). --no-lint les laisse en avertissements (faux positif vérifié à la main). Seule cette commande lint.
+    errors, warnings, info = ql.validate(quiz, path, check_note=not args.no_note, lint=not args.no_lint)
     report(errors, warnings)
     if not errors:                                 # pages au-delà du deck de slides : avertissement, jamais une erreur
         try:
@@ -382,6 +384,15 @@ def cmd_validate(args):
     if "coverage" in info:
         cv = info["coverage"]
         print(f"Couverture : {cv['covered']}/{cv['leaves']} sections couvertes, {cv['skipped']} écartées avec motif")
+    if ql.is_style2(quiz):
+        print("Lint content_style 2 : " + ("désactivé (--no-lint), avertissements seulement." if args.no_lint
+                                           else "règles « slides » et « explication » en erreurs."))
+    elif quiz.get("content_style") is None or quiz.get("content_style") == 1:
+        # un quiz fraîchement généré porte toujours content_style 2 (skeleton) : s'il a disparu à la réécriture, le quiz
+        # repasse en ancien format sans qu'aucune règle ne devienne une erreur ; le dire au lieu de sortir 0 en silence
+        print(f"Format de contenu : content_style {'absent' if quiz.get('content_style') is None else '1'} = ancien format, règles "
+              "« slides » et « explication » en avertissements seulement. Un quiz généré par `skeleton` doit porter "
+              "\"content_style\": 2 : le rétablir s'il a été perdu.")
     print(f"{len(errors)} erreur(s), {len(warnings)} avertissement(s).")
     return 1 if errors else 0
 
@@ -582,6 +593,7 @@ def main():
     p.set_defaults(fn=cmd_themes)
 
     p = sub.add_parser("validate"); p.add_argument("quiz"); p.add_argument("--no-note", action="store_true")
+    p.add_argument("--no-lint", action="store_true", help="règles slides / explication en avertissements (quiz content_style 2)")
     p.set_defaults(fn=cmd_validate)
 
     p = sub.add_parser("render"); p.add_argument("quiz"); p.set_defaults(fn=cmd_render)
