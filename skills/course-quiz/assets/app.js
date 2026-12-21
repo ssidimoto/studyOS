@@ -549,8 +549,15 @@ async function deleteQuiz(id) {
     location.href = courseUrl(course.slug);
     return;
   }
-  // un formulaire ou une correction d'un AUTRE quiz reste en place (son brouillon n'a pas à être redessiné)
-  if (here || !["take", "results"].includes(CQ.page && CQ.page.name)) await CQ.nav.reroute();
+  // Dernier quiz du cours : le cours quitte la barre latérale (stats.py ne liste que les cours qui ont un quiz) et ses
+  // pages (/c/<slug>…) répondraient « Course not found » : retour à l'accueil.
+  const courseGone = !CQ.nav.findCourse(course.slug);
+  const onCourse = !!(CQ.page && CQ.page.ctx && CQ.page.ctx.slug === course.slug);    // page du cours, de ses thématiques, de sa cheat sheet
+  if (courseGone && (here || onCourse)) history.replaceState(null, "", "/");
+  // Seules les pages qui listent des quiz sont redessinées. Un formulaire, une correction d'un AUTRE quiz et la cheat
+  // sheet (texte en cours d'édition, pas encore enregistré) restent en place : la barre latérale suit déjà NAV.
+  const lists = ["index", "course", "themes"].includes(CQ.page && CQ.page.name);
+  if (here || (courseGone && onCourse) || lists) await CQ.nav.reroute();
 }
 
 /** Fournisseur CQ.ui.contextMenu : items d'un billet ou d'un quiz de la barre latérale, sinon null. */
@@ -1246,7 +1253,8 @@ function renderAttempt(app, data, view) {
         : "score on graded points (pending points don't count)" },
         typeof m.percent === "number" ? pctText(m.percent) : "pending", live ? el("small", { class: "live" }, "provisional") : null),
       el("span", { class: "score-note" }, note), el("span", { class: "grow" }),
-      view.again ? el("a", { class: "btn solid", href: view.again }, draftNext ? "↻ Resume your new attempt" : "↻ Retake the quiz") : null);
+      // pas de null dans replaceChildren : il s'afficherait comme le texte « null » (tentative des deux parties : pas de « Retake »)
+      ...(view.again ? [el("a", { class: "btn solid", href: view.again }, draftNext ? "↻ Resume your new attempt" : "↻ Retake the quiz")] : []));
     for (const [k, small] of partHeads) {
       const pm = byPart[k] ? mastery(byPart[k]) : null;
       small.className = pm ? TONE_CLS[tone(pm.percent)] : "";
