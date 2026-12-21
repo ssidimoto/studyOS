@@ -1,0 +1,371 @@
+"""Fondation du serveur : assets génériques, coquille /c/<slug>/cheatsheet, registre de modules d'API,
+DELETE, send_bytes / Range.
+
+    python3 -m unittest discover -s tests -p 'test_foundation_serve.py'
+"""
+import http.client
+import json
+import os
+import shutil
+import sys
+import tempfile
+import textwrap
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+import serve  # noqa: E402
+
+JS = "text/javascript; charset=utf-8"
+CSS = "text/css; charset=utf-8"
+
+# Module d'API factice : enregistre ses appels, répond selon le chemin. Les attributs sont lus par le serveur.
+FAKE_MODULE = textwrap.dedent('''
+    CALLS = []
+
+    def matches(method, parts):
+        return parts[:1] == ["fake"] or parts == ["ping"] and method == "GET" and PING_OVERRIDE
+
+    PING_OVERRIDE = False
+
+    def handle(h, method, parts):
+        CALLS.append((method, list(parts), h.query()))
+        if parts == ["fake", "boom"]:
+            raise RuntimeError("boom")
+        if parts == ["fake", "silent"]:
+            return
+        if parts == ["fake", "bytes"]:
+            return h.send_bytes(200, b"0123456789", "image/png", {"Cache-Control": "private, max-age=60"})
+        if parts == ["fake", "ranged"]:
+            return h.send_ranged(b"0123456789", "application/pdf")
+        if parts == ["fake", "ranged-cache"]:
+            return h.send_ranged(b"0123456789", "application/pdf", {"Cache-Control": "max-age=5"})
+        body = None
+        if method in ("POST", "PUT", "PATCH") and h.headers.get("Content-Length", "0") != "0":
+            body = h.read_json()
+            if body is None:
+                return
+        h.send(200, {"module": "fake", "method": method, "parts": parts, "body": body})
+''')
+
+
+def write_module(directory, name, source):
+    Path(directory, f"{name}.py").write_text(source, encoding="utf-8")
+
+
+class ServerCase(unittest.TestCase):
+    """Serveur sur un port éphémère, racine vide."""
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ["QUIZ_QUIET"] = "1"
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.server = serve.make_server(cls.tmp, 0)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        shutil.rmtree(cls.tmp)
+
+    def req(self, method, path, body=None, headers=None, raw_body=None, parse=True):
+        """(statut, corps décodé en JSON si possible, objet réponse). Host valide par défaut ; parse=False : octets."""
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        h = {"Host": f"127.0.0.1:{self.port}"}
+        data = raw_body
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        h.update(headers or {})
+        c.request(method, path, body=data, headers=h)
+        r = c.getresponse()
+        content = r.read()
+        c.close()
+        try:
+            return r.status, json.loads(content) if parse else content, r
+        except ValueError:
+            return r.status, content, r
+
+
+class TestAssets(ServerCase):
+    def setUp(self):
+        self.assets = self.tmp / "assets-test"
+        shutil.rmtree(self.assets, ignore_errors=True)
+        self.assets.mkdir()
+        for name in ("a.js", "b-c_d.css", "z9.js", "Upper.js", "dotted.name.js", "app.html", "note.txt", "x.js.map"):
+            (self.assets / name).write_text("// ok", encoding="utf-8")
+        (self.assets / "sub").mkdir()
+        (self.assets / "sub" / "deep.js").write_text("// deep", encoding="utf-8")
+        (self.assets / "dir.js").mkdir()
+        self.patch = mock.patch.object(serve, "ASSETS", self.assets)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def test_whitelisted_names_served_with_mime(self):
+        for name, mime in (("a.js", JS), ("b-c_d.css", CSS), ("z9.js", JS)):
+            st, body, r = self.req("GET", f"/assets/{name}", parse=False)
+            self.assertEqual((st, r.getheader("Content-Type"), body), (200, mime, b"// ok"), name)
+            self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+        st, _, r = self.req("HEAD", "/assets/a.js")
+        self.assertEqual((st, r.getheader("Content-Type")), (200, JS))
+
+    def test_invalid_names_are_404(self):
+        for path in ("/assets/Upper.js", "/assets/dotted.name.js", "/assets/app.html", "/assets/note.txt",
+                     "/assets/x.js.map", "/assets/.js", "/assets/js", "/assets/sub/deep.js", "/assets/sub",
+                     "/assets/dir.js", "/assets/", "/assets", "/assets/a.js%0a", "/assets/a%00.js",
+                     "/assets/a.JS", "/assets/a.js%20", "/assets/%2e%2e%2fapp.js", "/assets/..%2fa.js",
+                     "/assets/../a.js", "/assets/sub%2fdeep.js", "/assets/vendor/katex/katex.min.js"):
+            self.assertEqual(self.req("GET", path)[0], 404, path)
+
+    def test_missing_valid_name_is_404(self):
+        self.assertEqual(self.req("GET", "/assets/absent.js")[0], 404)
+        self.assertEqual(self.req("GET", "/assets/absent.css")[0], 404)
+
+    def test_symlink_out_of_assets_is_404(self):
+        secret = self.tmp / "secret.js"
+        secret.write_text("secret", encoding="utf-8")
+        try:
+            (self.assets / "evil.js").symlink_to(secret)
+        except OSError:
+            self.skipTest("liens symboliques indisponibles")
+        self.assertEqual(self.req("GET", "/assets/evil.js")[0], 404)
+
+    def test_wrong_host_is_403(self):
+        self.assertEqual(self.req("GET", "/assets/a.js", headers={"Host": "evil.example"})[0], 403)
+
+
+class TestShell(ServerCase):
+    def test_cheatsheet_shell(self):
+        for path in ("/c/ma1-test/cheatsheet", "/c/ma1-test/cheatsheet?x=1", "/c/x.y:z/cheatsheet"):
+            st, body, _ = self.req("GET", path)
+            self.assertEqual(st, 200, path)
+            self.assertIn(b"app.js", body)
+        for path in ("/c/ma1-test/cheatsheet/x", "/c/ma1-test/Cheatsheet", "/c/a%20b/cheatsheet",
+                     "/c/ma1-test/cheat", "/c/ma1-test/quiz"):
+            self.assertEqual(self.req("GET", path)[0], 404, path)
+
+    def test_is_shell_pure(self):
+        self.assertTrue(serve.is_shell(["c", "ma1-x", "cheatsheet"]))
+        self.assertFalse(serve.is_shell(["c", "ma1-x", "cheatsheet", "extra"]))
+        self.assertFalse(serve.is_shell(["c", "bad slug", "cheatsheet"]))
+        for old in (["c", "s"], ["c", "s", "themes"], ["c", "s", "thematiques", "t"], ["q", "id", "deep"]):
+            self.assertTrue(serve.is_shell(old), old)
+
+
+class TestApiModules(ServerCase):
+    """Registre API_MODULES : module factice écrit dans un dossier temporaire (jamais dans scripts/)."""
+
+    def setUp(self):
+        self.mods = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.mods)
+        write_module(self.mods, "fakeapi", FAKE_MODULE)
+        write_module(self.mods, "fakeboom", "import dependance_inexistante_xyz\n")
+        write_module(self.mods, "fakebad", "def matches(method, parts):\n    return False\n")  # sans handle()
+        for patch in (mock.patch.object(serve, "API_MODULES", ("ghost", "fakeapi")),
+                      mock.patch.object(serve, "API_MODULE_DIR", self.mods)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        serve.reset_api_modules()
+        self.addCleanup(serve.reset_api_modules)
+        self.addCleanup(lambda: [sys.modules.pop(n, None) for n in ("fakeapi", "fakeboom", "fakebad", "ghost")])
+        sys.modules.pop("fakeapi", None)
+        self.fake = serve.load_api_module("fakeapi")
+
+    def calls(self):
+        return self.fake.CALLS
+
+    def test_absent_module_is_ignored(self):
+        """« ghost » n'existe pas : ignoré, « fakeapi » (après lui) répond, les routes intégrées restent là."""
+        st, body, _ = self.req("GET", "/api/fake/x?y=1")
+        self.assertEqual((st, body["module"], body["parts"]), (200, "fake", ["fake", "x"]))
+        self.assertEqual(self.calls()[0], ("GET", ["fake", "x"], {"y": "1"}))      # parts = après « api »
+        self.assertEqual(self.req("GET", "/api/ping")[1]["app"], "course-quiz")
+        self.assertEqual(self.req("GET", "/api/nope")[0], 404)
+
+    def test_module_wins_over_builtin(self):
+        self.assertEqual(self.req("GET", "/api/ping")[1]["app"], "course-quiz")
+        self.fake.PING_OVERRIDE = True
+        self.assertEqual(self.req("GET", "/api/ping")[1]["module"], "fake")
+
+    def test_other_import_error_is_not_masked(self):
+        with mock.patch.object(serve, "API_MODULES", ("fakeboom", "fakeapi")):
+            st, err, _ = self.req("GET", "/api/fake/x")
+        self.assertEqual(st, 500)
+        self.assertIn("ModuleNotFoundError", err["error"])
+        self.assertIn("dependance_inexistante_xyz", err["error"])
+        self.assertNotIn("fakeboom", sys.modules)              # un import raté ne laisse rien derrière lui
+        with mock.patch.object(serve, "API_MODULES", ("fakeboom",)):                     # ... et ne se met pas en cache
+            self.assertEqual(self.req("POST", "/api/fake/x", {})[0], 500)
+        with mock.patch.object(serve, "API_MODULES", ("fakebad", "fakeapi")):
+            st, err, _ = self.req("GET", "/api/fake/x")
+        self.assertEqual(st, 500)
+        self.assertIn("handle", err["error"])
+
+    def test_module_added_later_is_picked_up(self):
+        """Pas de cache négatif : un module écrit après le démarrage est vu sans redémarrer."""
+        with mock.patch.object(serve, "API_MODULES", ("late",)):
+            self.assertEqual(self.req("GET", "/api/late")[0], 404)
+            write_module(self.mods, "late", "def matches(m, p):\n    return p == ['late']\n"
+                                            "def handle(h, m, p):\n    h.send(200, {'late': True})\n")
+            self.addCleanup(sys.modules.pop, "late", None)
+            self.assertEqual(self.req("GET", "/api/late"), (200, {"late": True}, mock.ANY))
+
+    def test_host_and_origin_checked_before_delegation(self):
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            body = {} if method in ("POST", "PUT", "PATCH") else None
+            self.assertEqual(self.req(method, "/api/fake/x", body, {"Host": "evil.example"})[0], 403, method)
+            if method != "GET":
+                self.assertEqual(self.req(method, "/api/fake/x", body, {"Origin": "http://evil.example"})[0], 403, method)
+                self.assertEqual(self.req(method, "/api/fake/x", body, {"Origin": "http://evil.example:%d" % self.port})[0],
+                                 403, method)
+        self.assertEqual(self.calls(), [])
+        for origin in (f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
+            self.assertEqual(self.req("POST", "/api/fake/x", {}, {"Origin": origin})[0], 200)
+
+    def test_write_methods_reach_the_module(self):
+        for method in ("POST", "PUT", "PATCH"):
+            st, body, _ = self.req(method, "/api/fake/w", {"k": 1})
+            self.assertEqual((st, body["method"], body["body"]), (200, method, {"k": 1}), method)
+        st, body, _ = self.req("DELETE", "/api/fake/w")
+        self.assertEqual((st, body["method"], body["body"]), (200, "DELETE", None))
+
+    def test_content_type_415(self):
+        for method in ("POST", "PUT", "PATCH"):
+            for ctype in ("text/plain", "application/x-www-form-urlencoded", "application/jsonx"):
+                st, err, _ = self.req(method, "/api/fake/w", raw_body=b'{"a": 1}', headers={"Content-Type": ctype})
+                self.assertEqual(st, 415, (method, ctype))
+                self.assertIn("error", err)
+            # sans corps ni Content-Type : BODY_REQUIRED (vrai par défaut) → 415 ; avec JSON → accepté
+            self.assertEqual(self.req(method, "/api/fake/w")[0], 415, method)
+            self.assertEqual(self.req(method, "/api/fake/w", {}, {"Content-Type": "application/json; charset=utf-8"})[0], 200)
+        self.assertEqual(self.calls(), [(m, ["fake", "w"], {}) for m in ("POST", "PUT", "PATCH")])
+
+    def test_body_required_false(self):
+        """POST sans corps possible si le module le dit ; un corps annoncé reste soumis à application/json."""
+        self.fake.BODY_REQUIRED = False
+        for method in ("POST", "PUT", "PATCH"):
+            st, body, _ = self.req(method, "/api/fake/undo")
+            self.assertEqual((st, body["body"]), (200, None), method)
+            st, _, _ = self.req(method, "/api/fake/undo", raw_body=b"x", headers={"Content-Type": "text/plain"})
+            self.assertEqual(st, 415, method)
+        self.assertEqual(self.req("POST", "/api/fake/undo", {})[0], 200)
+
+    def test_body_required_callable(self):
+        """BODY_REQUIRED peut être une fonction (method, parts) : exigence route par route."""
+        self.fake.BODY_REQUIRED = lambda method, parts: parts[-1] != "undo"
+        self.assertEqual(self.req("POST", "/api/fake/undo")[0], 200)
+        self.assertEqual(self.req("POST", "/api/fake/add")[0], 415)
+        self.assertEqual(self.req("POST", "/api/fake/add", {})[0], 200)
+
+    def test_delete_with_body_needs_json(self):
+        self.assertEqual(self.req("DELETE", "/api/fake/x", raw_body=b"zz", headers={"Content-Type": "text/plain"})[0], 415)
+        self.fake.BODY_REQUIRED = True
+        self.assertEqual(self.req("DELETE", "/api/fake/x")[0], 415)
+        self.assertEqual(self.req("DELETE", "/api/fake/x", {})[0], 200)
+
+    def test_body_too_large_413_without_reading(self):
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            st, _, _ = self.req(method, "/api/fake/x", raw_body=b"{}",
+                                headers={"Content-Type": "application/json", "Content-Length": str(serve.MAX_BODY + 1)})
+            self.assertEqual(st, 413, method)
+        self.assertEqual(self.req("POST", "/api/fake/x", raw_body=b"{}",
+                                  headers={"Content-Type": "application/json", "Content-Length": "abc"})[0], 413)
+        self.assertEqual(self.calls(), [])
+
+    def test_suspicious_segments_are_404(self):
+        for path in ("/api/fake/%2e%2e", "/api/fake/%2e", "/api/fake/a%2fb", "/api/fake/a%5cb", "/api/fake/a%0ab",
+                     "/api/fake/a%00b", "/api/%2e%2e/fake"):
+            self.assertEqual(self.req("GET", path)[0], 404, path)
+            self.assertEqual(self.req("DELETE", path)[0], 404, path)
+        self.assertEqual(self.calls(), [])
+
+    def test_module_failures_are_500(self):
+        st, err, _ = self.req("GET", "/api/fake/boom")
+        self.assertEqual(st, 500)
+        self.assertIn("boom", err["error"])
+        st, err, _ = self.req("GET", "/api/fake/silent")
+        self.assertEqual(st, 500)
+        self.assertIn("sent no response", err["error"])
+
+    def test_head_goes_through_get(self):
+        st, _, r = self.req("HEAD", "/api/fake/x")
+        self.assertEqual(st, 200)
+        self.assertEqual(self.calls()[-1][0], "GET")
+
+    def test_send_bytes_single_cache_control(self):
+        st, body, r = self.req("GET", "/api/fake/bytes", parse=False)
+        self.assertEqual((st, body, r.getheader("Content-Type")), (200, b"0123456789", "image/png"))
+        self.assertEqual([v for k, v in r.getheaders() if k.lower() == "cache-control"], ["private, max-age=60"])
+        self.assertEqual(r.getheader("Accept-Ranges"), "bytes")
+        self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+
+    def test_send_ranged(self):
+        def get(rng=None, path="/api/fake/ranged"):
+            st, body, r = self.req("GET", path, headers={"Range": rng} if rng else None, parse=False)
+            return st, body, r.getheader("Content-Range"), r
+
+        st, body, crange, r = get()
+        self.assertEqual((st, body, crange), (200, b"0123456789", None))
+        self.assertEqual([v for k, v in r.getheaders() if k.lower() == "cache-control"], ["no-store"])
+        self.assertEqual(get("bytes=2-4")[:3], (206, b"234", "bytes 2-4/10"))
+        self.assertEqual(get("bytes=7-")[:3], (206, b"789", "bytes 7-9/10"))
+        self.assertEqual(get("bytes=-3")[:3], (206, b"789", "bytes 7-9/10"))
+        self.assertEqual(get("bytes=0-99")[:3], (206, b"0123456789", "bytes 0-9/10"))
+        self.assertEqual(get("bytes=0-0")[:3], (206, b"0", "bytes 0-0/10"))
+        for bad in ("bytes=10-", "bytes=10-20", "bytes=-0"):
+            st, body, crange, _ = get(bad)
+            self.assertEqual((st, body, crange), (416, b"", "bytes */10"), bad)
+        for ignored in ("bytes=5-2", "bytes=0-1,4-5", "items=0-1", "bytes=", "bytes=-", "garbage"):
+            self.assertEqual(get(ignored)[:3], (200, b"0123456789", None), ignored)
+        st, _, _, r = get("bytes=1-2", "/api/fake/ranged-cache")
+        self.assertEqual([v for k, v in r.getheaders() if k.lower() == "cache-control"], ["max-age=5"])
+        self.assertEqual(r.getheader("Content-Length"), "2")
+
+
+class TestParseRange(unittest.TestCase):
+    def test_cases(self):
+        pr = serve.parse_range
+        self.assertIsNone(pr(None, 10))
+        self.assertIsNone(pr("", 10))
+        self.assertEqual(pr("bytes=0-3", 10), (0, 3))
+        self.assertEqual(pr(" bytes = 4 - ", 10), (4, 9))
+        self.assertEqual(pr("bytes=-4", 10), (6, 9))
+        self.assertEqual(pr("bytes=-40", 10), (0, 9))
+        self.assertEqual(pr("bytes=9-12", 10), (9, 9))
+        self.assertEqual(pr("bytes=10-12", 10), "unsatisfiable")
+        self.assertEqual(pr("bytes=0-", 0), "unsatisfiable")
+        self.assertEqual(pr("bytes=-1", 0), "unsatisfiable")
+        self.assertIsNone(pr("bytes=3-1", 10))
+
+
+class TestBuiltinDelete(ServerCase):
+    def test_delete_outside_api_is_405(self):
+        for path in ("/", "/q/x", "/assets/app.js", "/nope"):
+            self.assertEqual(self.req("DELETE", path)[0], 405, path)
+
+    def test_delete_inside_api_reaches_api_delete(self):
+        self.assertEqual(self.req("DELETE", "/api/quizzes/x")[0], 404)
+        self.assertEqual(self.req("DELETE", "/api/prefs")[0], 405)
+        seen = []
+        with mock.patch.object(serve.Handler, "api_delete", lambda h, parts: (seen.append(parts), h.send(200, {"ok": 1}))):
+            self.assertEqual(self.req("DELETE", "/api/quizzes/abc")[0], 200)
+        self.assertEqual(seen, [["quizzes", "abc"]])
+
+    def test_delete_guards(self):
+        self.assertEqual(self.req("DELETE", "/api/quizzes/x", headers={"Host": "evil.example"})[0], 403)
+        self.assertEqual(self.req("DELETE", "/api/quizzes/x", headers={"Origin": "http://evil.example"})[0], 403)
+
+    def test_real_registry_has_no_fake_modules(self):
+        """Avec les vrais API_MODULES, l'absence de scripts/slides.py ou cheatsheet.py ne casse aucune route."""
+        serve.reset_api_modules()
+        self.assertEqual(serve.API_MODULES, ("slides", "cheatsheet"))
+        self.assertEqual(self.req("GET", "/api/ping")[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

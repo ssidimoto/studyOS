@@ -445,13 +445,14 @@ class TestServerV2(unittest.TestCase):
                      "/q/ma1-test-w01/concept?nouveau",
                      "/q/ma1-test-w01/deep?retour=%2Fc%2Fma1-test%2Fthematiques%2Fgradient-descent",
                      "/c/ma1-test", "/c/ma1-test/thematiques", "/c/ma1-test/thematiques/gradient-descent",
-                     "/c/ma1-test/thematiques/x.y:z?retour=1"):
+                     "/c/ma1-test/thematiques/x.y:z?retour=1", "/c/ma1-test/cheatsheet", "/c/ma1-test/cheatsheet?x=1"):
             st, body = self.req("GET", path)
             self.assertEqual(st, 200, path)
             self.assertIn(b"app.js", body)
         for path in ("/q/ma1-test-w01/nimportequoi", "/a/x/concept", "/c", "/c/ma1-test/quiz",
                      "/c/ma1-test/thematiques/a/b", "/c/a%20b", "/c/ma1-test/thematiques/a%20b",
-                     "/dashboard/a/b/c/d", "/dashboard/a%20b"):
+                     "/dashboard/a/b/c/d", "/dashboard/a%20b", "/c/ma1-test/cheatsheet/x", "/c/ma1-test/cheatsheet/a/b",
+                     "/c/a%20b/cheatsheet", "/c/ma1-test/Cheatsheet"):
             self.assertEqual(self.req("GET", path)[0], 404, path)
 
     def test_dashboard_redirects(self):
@@ -478,15 +479,16 @@ class TestServerV2(unittest.TestCase):
     def test_ping_stats(self):
         with mock.patch.dict(os.environ, {"QUIZ_USER_NAME": "Ada"}):
             st, ping = self.req("GET", "/api/ping")
-        self.assertEqual((st, ping["app"], ping["api"]), (200, "course-quiz", 3))
-        self.assertEqual(ping["features"], ["parts", "themes", "stats", "chat", "autograde", "prefs"])
+        self.assertEqual((st, ping["app"], ping["api"]), (200, "course-quiz", 4))
+        self.assertEqual(ping["features"], ["parts", "themes", "stats", "chat", "autograde", "prefs",
+                                            "slides", "cheatsheet", "trash"])
         self.assertEqual(ping["user"], "Ada")
         with mock.patch.dict(os.environ, {"QUIZ_USER_NAME": "  "}):
             self.assertIsNone(self.req("GET", "/api/ping")[1]["user"])
         st, data = self.req("GET", "/api/stats")
         self.assertEqual(st, 200)
         self.assertEqual(data["levels"], {"maitrise": 80, "en_cours": 50})
-        self.assertEqual(serve.running_instance(self.port)["api"], 3)
+        self.assertEqual(serve.running_instance(self.port)["api"], 4)
 
     def test_display_name(self):
         """Prénom d'affichage : $QUIZ_USER_NAME, sinon 1er mot du GECOS, sinon login capitalisé."""
@@ -517,6 +519,11 @@ class TestServerV2(unittest.TestCase):
         self.assertIn("ancienne version", out.getvalue())  # api 2 : avant les pages de cours et /api/prefs
         out = io.StringIO()
         with mock.patch.object(serve, "running_instance", lambda port: {"app": "course-quiz", "api": 3}), \
+                mock.patch.object(sys, "argv", ["serve.py", "--port", "1"]), contextlib.redirect_stdout(out):
+            serve.main()
+        self.assertIn("ancienne version", out.getvalue())  # api 3 : avant cheat sheet, slides et corbeille
+        out = io.StringIO()
+        with mock.patch.object(serve, "running_instance", lambda port: {"app": "course-quiz", "api": 4}), \
                 mock.patch.object(sys, "argv", ["serve.py", "--port", "1"]), contextlib.redirect_stdout(out):
             serve.main()
         self.assertNotIn("ancienne version", out.getvalue())

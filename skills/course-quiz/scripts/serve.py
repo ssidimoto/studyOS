@@ -6,7 +6,13 @@ Usage: serve.py [--root ~/Documents/EPFL] [--port 8765] [--open]
 Écoute uniquement sur 127.0.0.1. Si une instance tourne déjà sur le port, affiche son URL et quitte.
 
 Les modules stats, chat_store et claude_local reçoivent le Handler et utilisent son API publique :
-send, error, read_json, host_ok, origin_ok, path_parts, query, start_stream, stream_line, root.
+send, send_bytes, send_ranged, error, read_json, host_ok, origin_ok, path_parts, query, start_stream, stream_line, root.
+
+Modules d'API (API_MODULES, ex. slides et cheatsheet) : un module `scripts/<nom>.py` est chargé à la demande, ignoré
+s'il n'existe pas encore, et ajoute ses routes sans toucher à ce fichier. Protocole : `matches(method, parts) -> bool`
+et `handle(h, method, parts) -> None`, où `parts` = segments du chemin APRÈS « api » (ex. ["quizzes", "<id>", "slides"]),
+`h` = le Handler ; attribut facultatif `BODY_REQUIRED` (cf. Handler.body_problem). Les modules sont consultés avant les
+routes intégrées, pour tout chemin /api/…, une fois Host et Origin (hors GET) vérifiés.
 
 Correction automatique (autograde.py) : à la soumission, les réponses rédigées sont corrigées par la CLI claude
 locale dans un thread, question par question, sous WRITE_LOCK au moment d'écrire (QUIZ_AUTOGRADE=0 pour la couper).
@@ -17,6 +23,8 @@ import argparse
 import copy
 import getpass
 import http.client
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -44,8 +52,7 @@ except ImportError:  # pragma: no cover — hors Unix
 
 APP = "course-quiz"
 ASSETS = ql.SKILL_DIR / "assets"
-STATIC = {"app.js": "text/javascript; charset=utf-8", "style.css": "text/css; charset=utf-8",
-          "chat.js": "text/javascript; charset=utf-8", "chat.css": "text/css; charset=utf-8"}
+ASSET_NAME = re.compile(r"[a-z0-9_-]+\.(?:js|css)")   # /assets/<nom> : liste blanche, jamais autre chose que .js / .css
 KATEX_CANDIDATES = [os.environ.get("QUIZ_KATEX_DIR"), str(ASSETS / "vendor" / "katex"),
                     "/usr/share/code/resources/app/node_modules/katex/dist"]
 KATEX_CDN = "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/"
@@ -53,15 +60,18 @@ MIME = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-
         ".woff": "font/woff", ".ttf": "font/ttf"}
 MAX_BODY = 1_000_000
 WRITE_LOCK = threading.Lock()
-API_VERSION = 3
-FEATURES = ["parts", "themes", "stats", "chat", "autograde", "prefs"]
+API_VERSION = 4
+FEATURES = ["parts", "themes", "stats", "chat", "autograde", "prefs", "slides", "cheatsheet", "trash"]
+API_MODULES = ("slides", "cheatsheet")
+API_MODULE_DIR = Path(__file__).resolve().parent
 SEGMENT = re.compile(r"[A-Za-z0-9_.:-]{1,120}")
 PART_WORDS = set(ql.PART_ALIASES) | ql.ALL_PART_WORDS
 
 
 def is_shell(parts):
     """Chemins servis par la coquille SPA (app.html) ; la query string (?retake, ?from=…) est ignorée.
-    /c/<slug>/themes et l'ancien /c/<slug>/thematiques sont tous deux servis."""
+    /c/<slug>/themes et l'ancien /c/<slug>/thematiques sont tous deux servis, ainsi que /c/<slug>/cheatsheet
+    (exactement trois segments)."""
     if not parts:
         return True
     if parts[0] in ("q", "a") and len(parts) == 2:
@@ -69,8 +79,78 @@ def is_shell(parts):
     if parts[0] == "q" and len(parts) == 3 and parts[2] in PART_WORDS:
         return True
     if parts[0] == "c" and 2 <= len(parts) <= 4 and all(SEGMENT.fullmatch(p) for p in parts[1:]):
-        return len(parts) == 2 or parts[2] in ("themes", "thematiques")
+        return len(parts) == 2 or parts[2] in ("themes", "thematiques") or (len(parts) == 3 and parts[2] == "cheatsheet")
     return False
+
+
+# --------------------------------------------------------------------------- modules d'API
+
+_MODULES = {}
+_MODULES_LOCK = threading.Lock()
+
+
+def reset_api_modules():
+    """Vide le cache des modules d'API (tests : API_MODULES / API_MODULE_DIR modifiés)."""
+    _MODULES.clear()
+
+
+def load_api_module(name):
+    """Module d'API <name> (scripts/<name>.py), importé à la demande ; None s'il n'existe pas encore.
+
+    Seul « le fichier du module est absent » est toléré : une ImportError levée PAR le module (dépendance manquante,
+    erreur de syntaxe…) remonte telle quelle, pour qu'on la voie (la requête répond 500) au lieu d'ignorer la route.
+    Un module déjà dans sys.modules (tests) est repris tel quel. Les échecs ne sont pas mis en cache."""
+    if name in _MODULES:
+        return _MODULES[name]
+    with _MODULES_LOCK:                      # deux premières requêtes simultanées : un seul import
+        if name in _MODULES:
+            return _MODULES[name]
+        mod = sys.modules.get(name)
+        if mod is None:
+            spec = importlib.machinery.PathFinder.find_spec(name, [str(API_MODULE_DIR)])
+            if spec is None:
+                return None                  # pas encore écrit : pas de mise en cache non plus (il peut apparaître)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[name] = mod
+            try:
+                spec.loader.exec_module(mod)
+            except BaseException:
+                sys.modules.pop(name, None)
+                raise
+        for fn in ("matches", "handle"):
+            if not callable(getattr(mod, fn, None)):
+                raise TypeError(f"le module d'API « {name} » doit définir {fn}()")
+        _MODULES[name] = mod
+        return mod
+
+
+def api_module_for(method, rest):
+    """Premier module d'API (dans l'ordre d'API_MODULES) dont matches(method, rest) est vrai, sinon None."""
+    for name in API_MODULES:
+        mod = load_api_module(name)
+        if mod is not None and mod.matches(method, rest):
+            return mod
+    return None
+
+
+def parse_range(header, size):
+    """En-tête Range (une seule plage « bytes=a-b », « bytes=a- » ou « bytes=-n ») → (début, fin incluse),
+    None si absent ou ignoré (syntaxe invalide, plusieurs plages : on sert alors tout le fichier), ou "unsatisfiable"."""
+    m = re.fullmatch(r"\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*", header or "")
+    if not m or (not m.group(1) and not m.group(2)):
+        return None
+    if not m.group(1):                                   # derniers n octets
+        n = int(m.group(2))
+        if n == 0 or size == 0:
+            return "unsatisfiable"
+        return max(0, size - n), size - 1
+    start = int(m.group(1))
+    end = int(m.group(2)) if m.group(2) else size - 1
+    if start >= size:
+        return "unsatisfiable"
+    if m.group(2) and end < start:
+        return None                                      # plage invalide : ignorée (RFC 9110)
+    return start, min(end, size - 1)
 
 
 def dashboard_redirect(parts):
@@ -128,13 +208,36 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        for k, v in (headers or {}).items():
+        out = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+        for k, v in (headers or {}).items():          # un en-tête passé en paramètre remplace celui par défaut
+            for known in [d for d in out if d.lower() == k.lower()]:
+                del out[known]
+            out[k] = v
+        for k, v in out.items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def send_bytes(self, status, body, ctype, headers=None):
+        """Réponse binaire (PNG, PDF…) : comme send, avec Accept-Ranges ; Cache-Control: no-store sauf si `headers`
+        en donne un (ex. {"Cache-Control": "private, max-age=3600"}). Statuts attendus : 200, 206 ou 416 (voir
+        send_ranged, qui lit l'en-tête Range et choisit le statut)."""
+        return self.send(status, bytes(body), ctype, {"Accept-Ranges": "bytes", **(headers or {})})
+
+    def send_ranged(self, body, ctype, headers=None):
+        """Sert `body` en tenant compte de l'en-tête Range de la requête : 200 (sans Range ou Range ignoré),
+        206 + Content-Range (une plage), 416 + « Content-Range: bytes */<taille> » (plage hors du fichier)."""
+        size = len(body)
+        wanted = parse_range(self.headers.get("Range"), size)
+        if wanted is None:
+            return self.send_bytes(HTTPStatus.OK, body, ctype, headers)
+        if wanted == "unsatisfiable":
+            return self.send_bytes(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, b"", ctype,
+                                   {**(headers or {}), "Content-Range": f"bytes */{size}"})
+        start, end = wanted
+        return self.send_bytes(HTTPStatus.PARTIAL_CONTENT, body[start:end + 1], ctype,
+                               {**(headers or {}), "Content-Range": f"bytes {start}-{end}/{size}"})
 
     def end_headers(self):
         self.headers_sent = True
@@ -227,6 +330,60 @@ class Handler(BaseHTTPRequestHandler):
     def path_parts(self):
         return [unquote(p) for p in urlsplit(self.path).path.split("/") if p]
 
+    # -- modules d'API
+    def body_problem(self, mod, method):
+        """(statut, message) si la requête ne peut pas être confiée au module, sinon None. Le corps n'est PAS lu ici.
+
+        Corps ≤ MAX_BODY (413). Content-Type application/json (415) quand le module exige un corps, ou dès qu'un
+        corps est annoncé (Content-Length > 0). Attribut facultatif du module BODY_REQUIRED : un booléen, ou une
+        fonction (method, parts) -> bool pour décider route par route (ex. POST …/undo sans corps, POST …/add avec) ;
+        défaut : vrai pour POST/PUT/PATCH, faux pour DELETE. Sans BODY_REQUIRED, une action sans corps doit
+        envoyer {} (comme /api/chats/<id>/stop)."""
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY:
+            return HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request body too large"
+        required = getattr(mod, "BODY_REQUIRED", method != "DELETE")
+        if callable(required):
+            required = required(method, self.path_parts()[1:])
+        required = bool(required)
+        ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if (required or length > 0) and ctype != "application/json":
+            return HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type application/json required"
+        return None
+
+    def module_request(self, method):
+        """Confie la requête à un module d'API si l'un d'eux la revendique ; True si une réponse a été donnée.
+
+        Appelé après Host (et Origin hors GET). Segments suspects (caractère de contrôle, « / » ou « \\ » issus d'un
+        %2F, « . » ou « .. ») → 404 sans consulter les modules. Un module qui n'importe pas ou dont matches() plante
+        répond 500 (jamais ignoré en silence)."""
+        parts = self.path_parts()
+        if not parts or parts[0] != "api":
+            return False
+        rest = parts[1:]
+        if any(not p.isprintable() or "/" in p or "\\" in p or p in (".", "..") for p in rest):
+            self.error(HTTPStatus.NOT_FOUND, "not found")
+            return True
+        try:
+            mod = api_module_for(method, rest)
+        except Exception as exc:  # noqa: BLE001 — import raté, matches() défaillant
+            message = f"internal error: {type(exc).__name__}: {exc}"
+            self.log_message("%s", message)
+            self.error(HTTPStatus.INTERNAL_SERVER_ERROR, message)
+            return True
+        if mod is None:
+            return False
+        if method != "GET":
+            problem = self.body_problem(mod, method)
+            if problem:
+                self.error(*problem)
+                return True
+        self.delegate(mod.handle, self, method, rest)
+        return True
+
     # -- routes
     def do_HEAD(self):
         self.do_GET()
@@ -241,17 +398,24 @@ class Handler(BaseHTTPRequestHandler):
             location = dashboard_redirect(parts)
             if location:
                 return self.send(HTTPStatus.FOUND, b"", "text/plain; charset=utf-8", {"Location": location})
-            if parts[0] == "assets" and len(parts) == 2 and parts[1] in STATIC:
-                if not (ASSETS / parts[1]).is_file():
-                    return self.error(HTTPStatus.NOT_FOUND, "not found")
-                return self.send(HTTPStatus.OK, (ASSETS / parts[1]).read_bytes(), STATIC[parts[1]])
+            if parts[0] == "assets" and len(parts) == 2 and ASSET_NAME.fullmatch(parts[1]):
+                return self.asset(parts[1])
             if parts[0] == "vendor" and len(parts) >= 3 and parts[1] == "katex":
                 return self.katex("/".join(parts[2:]))
             if parts[0] == "api":
+                if self.module_request("GET"):
+                    return None
                 return self.api_get(parts[1:])
         except OSError as exc:
             return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
         return self.error(HTTPStatus.NOT_FOUND, "not found")
+
+    def asset(self, name):
+        """/assets/<nom>.js|css : tout fichier existant de assets/ dont le nom passe ASSET_NAME (liste blanche)."""
+        target = ASSETS / name
+        if not target.is_file() or not target.resolve().is_relative_to(ASSETS.resolve()):
+            return self.error(HTTPStatus.NOT_FOUND, "not found")
+        return self.send(HTTPStatus.OK, target.read_bytes(), MIME[target.suffix])
 
     def katex(self, rel):
         if not re.fullmatch(r"[A-Za-z0-9_./-]+", rel) or ".." in rel.split("/"):
@@ -327,6 +491,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(HTTPStatus.FORBIDDEN, "Host not allowed")
         if not self.origin_ok():
             return self.error(HTTPStatus.FORBIDDEN, "Origin not allowed")
+        if self.module_request("POST"):
+            return None
         parts = self.path_parts()
         if len(parts) >= 2 and parts[0] == "api" and parts[1] == "chats":
             return self.chats("POST", parts[2:])
@@ -392,6 +558,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(HTTPStatus.FORBIDDEN, "Host not allowed")
         if not self.origin_ok():
             return self.error(HTTPStatus.FORBIDDEN, "Origin not allowed")
+        if self.module_request("PATCH"):
+            return None
         parts = self.path_parts()
         if len(parts) >= 2 and parts[0] == "api" and parts[1] == "chats":
             return self.chats("PATCH", parts[2:])
@@ -418,6 +586,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(HTTPStatus.FORBIDDEN, "Host not allowed")
         if not self.origin_ok():
             return self.error(HTTPStatus.FORBIDDEN, "Origin not allowed")
+        if self.module_request("PUT"):
+            return None
         if self.path_parts() == ["api", "prefs"]:
             data = self.read_json()
             if data is None:
@@ -435,7 +605,24 @@ class Handler(BaseHTTPRequestHandler):
         return self.error(HTTPStatus.METHOD_NOT_ALLOWED, "method not supported")
 
     def do_DELETE(self):
-        self.error(HTTPStatus.METHOD_NOT_ALLOWED, "method not supported")
+        if not self.host_ok():
+            return self.error(HTTPStatus.FORBIDDEN, "Host not allowed")
+        if not self.origin_ok():
+            return self.error(HTTPStatus.FORBIDDEN, "Origin not allowed")
+        if self.module_request("DELETE"):
+            return None
+        parts = self.path_parts()
+        if parts and parts[0] == "api":
+            return self.api_delete(parts[1:])
+        return self.error(HTTPStatus.METHOD_NOT_ALLOWED, "method not supported")
+
+    def api_delete(self, parts):
+        """DELETE /api/… intégré (Host et Origin déjà vérifiés ; `parts` après « api »). Aucune suppression pour
+        l'instant (la corbeille de quiz s'y branche) : 405 sur les ressources fixes qui existent en lecture ou en
+        écriture (prefs, ping, index, stats), 404 ailleurs."""
+        if parts and parts[0] in ("prefs", "ping", "index", "stats"):
+            return self.error(HTTPStatus.METHOD_NOT_ALLOWED, "method not supported")
+        return self.error(HTTPStatus.NOT_FOUND, "not found")
 
 
 def make_server(root, port):
@@ -468,8 +655,8 @@ def main():
             print(f"course-quiz tourne déjà : {url}")
             api = ping.get("api")
             if not (isinstance(api, int) and not isinstance(api, bool) and api >= API_VERSION):
-                print("⚠ une ancienne version du serveur tourne (interface d'avant : sans page de cours, "
-                      "thématiques ni archivage) : pkill -f course-quiz/scripts/serve.py puis relance")
+                print("⚠ une ancienne version du serveur tourne (interface d'avant : sans page de cours, thématiques, "
+                      "archivage, cheat sheet, slides ni corbeille) : pkill -f course-quiz/scripts/serve.py puis relance")
             if args.open:
                 webbrowser.open(url)
             return 0
