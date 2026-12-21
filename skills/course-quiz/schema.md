@@ -412,9 +412,9 @@ Feedback en Markdown, formules $…$ telles quelles.
 | `PATCH /api/chats/<id>` | corps `{title?, archived?}` → méta |
 | `POST /api/chats/<id>/messages` | corps `{text, page?}` → `200` flux NDJSON (ci-dessous) |
 | `POST /api/chats/<id>/stop` | corps `{}` (`application/json`, sinon 415) → `{stopped: bool}` (`false` si aucun tour en cours) |
-| `GET /api/claude/status` | `{available, bin, version, model}` |
+| `GET /api/claude/status` | `{available, bin, version, model, max_procs}` (toujours `200` : `available: false` et `bin: null` quand la CLI `claude` est introuvable) |
 
-Tant que les modules ne sont pas installés, `/api/chats…` et `/api/claude/status` répondent `503 {error}`.
+Sans la CLI `claude` sur la machine, `POST /api/chats/<id>/messages` répond `503 {"error": "the \"claude\" CLI was not found on this machine (install Claude Code, or point $QUIZ_CLAUDE_BIN to the binary)"}` ; les autres routes de chat (liste, méta, `stop`) ne dépendent pas d'elle.
 
 **`context`** : `{kind, course_key?, quiz_id?, part?, attempt_id?, theme_id?, question_id?}`.
 
@@ -455,7 +455,7 @@ Codes de l'événement `error` (liste fermée ; `message` en français, lisible 
 | `timeout` | le tour a dépassé le délai maximal |
 | `internal` | exception non gérée côté serveur (émis par `serve.py`) ; peut arriver après `start` et des `delta` |
 
-Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (texte vide, corps invalide), 404 (chat inconnu), 409 (tour déjà en cours), 503 (Claude local indisponible).
+Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (`{"error": "empty message"}`, corps invalide), 404 (`chat not found`), 409 (`a turn is already in progress in this conversation` ; `too many replies in progress: try again in a moment` au-delà de `QUIZ_CHAT_MAX_PROCS`), 413 (message trop long), 503 (CLI `claude` introuvable).
 
 **Stockage du chat :**
 
@@ -466,9 +466,10 @@ Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (
 
 ### Garanties
 
-- `Host` obligatoirement `127.0.0.1:<port>` ou `localhost:<port>` (sinon 403) ;
-- `POST`, `PUT`, `PATCH` et `DELETE` : en-tête `Origin` absent, ou exactement `http://127.0.0.1:<port>` / `http://localhost:<port>` (sinon `403 {"error": "Origin non autorisée"}`) ;
-- écritures en `application/json` seulement (sinon 415), corps ≤ 1 Mo ;
+- `Host` obligatoirement `127.0.0.1:<port>` ou `localhost:<port>` (sinon `403 {"error": "Host not allowed"}`) ;
+- `POST`, `PUT`, `PATCH` et `DELETE` : en-tête `Origin` absent, ou exactement `http://127.0.0.1:<port>` / `http://localhost:<port>` (sinon `403 {"error": "Origin not allowed"}`) ;
+- écritures en `application/json` seulement (sinon `415 {"error": "Content-Type application/json required"}`), corps ≤ 1 Mo (sinon `413 {"error": "request body too large"}`) ; JSON invalide ou qui n'est pas un objet → `400 {"error": "invalid JSON"}` / `{"error": "JSON object expected"}` ;
+- forme de toute erreur : `{"error": "<message>"}`. Les messages du serveur sont en anglais ; seuls les messages de validation levés par `quizlib` (ex. `partie inconnue 'zz' (concept ou approfondir)`, `… hors du périmètre …`) sont relayés tels quels, en français ;
 - ids résolus via le scan : aucun chemin n'est construit depuis la requête ;
 - exception non gérée dans `stats`, `chat_store` ou `claude_local` → `500 {error}` si les en-têtes ne sont pas encore partis.
 

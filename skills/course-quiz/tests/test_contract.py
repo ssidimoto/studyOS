@@ -1,11 +1,13 @@
 """Tests du contrat W0 (parties Concept/Approfondir, thématiques, mots-clés, API v3 : pages de cours, préférences) :
 python3 -m unittest discover <skill>/tests"""
+import ast
 import contextlib
 import copy
 import http.client
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -575,6 +577,34 @@ class TestServerV2(unittest.TestCase):
                                   {"Origin": "http://evil.example:%d" % self.port})[0], 403)
         for origin in (f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
             self.assertEqual(self.req("POST", "/api/quizzes/ma1-test-w01/attempts", {"answers": {}}, {"Origin": origin})[0], 201)
+
+    def test_documented_error_messages_are_what_the_server_answers(self):
+        """schema.md citait `{"error": "Origin non autorisée"}` alors que le serveur répond en anglais. Les exemples littéraux de la
+        section « Garanties » sont confrontés à de vraies réponses, et tout littéral `{"error": "…"}` du schéma doit exister dans le code
+        (constantes de chaîne des scripts : les littéraux coupés sur plusieurs lignes y sont déjà recollés)."""
+        schema = (HERE.parent / "schema.md").read_text(encoding="utf-8")
+        quoted = {json.loads('"%s"' % m) for m in re.findall(r'\{"error": "((?:[^"\\]|\\.)*)"\}', schema)}
+        quoted.discard("<message>")                                   # le gabarit « forme de toute erreur » n'est pas un message
+        self.assertNotIn("Origin non autorisée", schema)
+        for want in ("Host not allowed", "Origin not allowed", "Content-Type application/json required", "request body too large", "invalid JSON"):
+            self.assertIn(want, quoted)
+        host = self.req("GET", "/api/index", None, {"Host": "evil.example"})
+        origin = self.req("POST", "/api/quizzes/ma1-test-w01/attempts", {"answers": {}}, {"Origin": "http://evil.example"})
+        self.assertEqual((host[0], host[1]["error"]), (403, "Host not allowed"))
+        self.assertEqual((origin[0], origin[1]["error"]), (403, "Origin not allowed"))
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        for ctype, body, want in (("text/plain", b"x", (415, "Content-Type application/json required")),
+                                  ("application/json", b"{bad", (400, "invalid JSON"))):
+            c.request("PUT", "/api/prefs", body=body, headers={"Host": f"127.0.0.1:{self.port}", "Content-Type": ctype})
+            r = c.getresponse()
+            self.assertEqual((r.status, json.loads(r.read())["error"]), want)
+        c.close()
+        known = set()
+        for path in (HERE.parent / "scripts").glob("*.py"):
+            known |= {n.value for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        for message in sorted(quoted):
+            with self.subTest(message=message):
+                self.assertIn(message, known)
 
     def test_delegation(self):
         calls = []
