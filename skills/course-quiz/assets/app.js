@@ -252,6 +252,80 @@ function hasDraft(id, k) {
   return store.keys(prefix).some((key) => key.endsWith(`:${k}`) && draftStarted(store.get(key)));
 }
 
+// ------------------------------------------------------------------ temps actif par quiz
+
+/* Temps actif d'une partie : temps passé PAGE DU FORMULAIRE OUVERTE, il s'arrête dès qu'on la quitte (navigation,
+   fermeture) et reprend au retour. Choix de l'utilisateur : aucune pause sur onglet masqué ni inactivité. Seule
+   protection : un pas de tick ne compte jamais plus de TICK_CAP_MS (veille de la machine : on ne perd rien de plus
+   de 2 min, on n'en gagne pas non plus).
+   Stockage : course-quiz:time:<quiz_id>:<core|deep> → {ms}, clé SÉPARÉE du brouillon (le brouillon n'existe qu'à la
+   première réponse et draftStarted() ignore le temps : ouvrir un quiz sans répondre ne doit pas faire apparaître
+   « draft in progress / Resume » sur sa carte). Effacée à l'envoi et par « Start over » ; la carte du quiz l'ajoute
+   au total. À l'envoi, la page transmet active_s (secondes) ; le serveur en fait duration_s + duration_kind "active". */
+const TIME_PREFIX = "course-quiz:time:";
+const TICK_CAP_MS = 120000;
+const SAVE_EVERY_MS = 5000;
+const ACTIVE_MAX_S = 86400;                     // comme quizlib.ACTIVE_MAX_S
+const LEGACY_MAX_S = 10800;                     // comme quizlib.LEGACY_MAX_S (3 h)
+const timeKey = (id, k) => `${TIME_PREFIX}${id}:${k}`;
+const finiteMs = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+/** Accumulateur de temps actif, pur : l'horloge (`now`) et le stockage (`load`, `save`) sont injectés.
+ *  start() lance le compte (l'écart avec l'arrêt précédent n'est jamais compté) ; tick() ajoute min(now − dernier
+ *  tick, capMs) et écrit (save) au plus toutes les `saveEveryMs` ; flush() = tick + écriture si la valeur a changé ;
+ *  stop() = flush puis arrêt ; discard() = arrêt définitif sans plus rien écrire (« Start over », envoi réussi, quiz
+ *  supprimé). ms() / seconds() : temps accumulé. Reprend à la valeur de load() (nombre de ms, sinon 0). */
+function createActiveClock({ now = Date.now, capMs = TICK_CAP_MS, saveEveryMs = SAVE_EVERY_MS, load = () => 0, save = () => {} } = {}) {
+  let ms = finiteMs(load());
+  let last = null;                              // instant du dernier tick ; null = à l'arrêt
+  let saved = ms;                               // dernière valeur écrite (ou lue)
+  let savedAt = 0;
+  let dead = false;
+  const write = (t) => {
+    savedAt = t;
+    if (!dead && ms !== saved) { saved = ms; save(ms); }
+  };
+  const clock = {
+    start() {
+      if (dead || last !== null) return clock;
+      last = savedAt = now();
+      return clock;
+    },
+    tick() {
+      if (dead || last === null) return ms;
+      const t = now();
+      if (t > last) ms += Math.min(t - last, capMs);   // horloge reculée : rien (jamais de temps négatif)
+      last = t;
+      if (saveEveryMs > 0 && t - savedAt >= saveEveryMs) write(t);
+      return ms;
+    },
+    flush() { clock.tick(); write(now()); return ms; },
+    stop() { clock.flush(); last = null; return ms; },
+    discard() { dead = true; last = null; return ms; },
+    ms: () => ms,
+    seconds: () => Math.round(ms / 1000),
+  };
+  return clock;
+}
+
+/** Temps (secondes) d'une tentative à afficher, ou null : miroir de quizlib.attempt_time. `duration_kind: "active"` :
+ *  temps actif (borné à 24 h) ; tentative ancienne (durée mur-à-mur, onglet resté ouvert des jours) : seulement si ≤ 3 h. */
+function attemptTimeSeconds(att) {
+  const d = att && att.duration_s;
+  if (typeof d !== "number" || !Number.isFinite(d) || d < 0) return null;
+  const s = Math.round(d);
+  if (att.duration_kind === "active") return Math.min(s, ACTIVE_MAX_S);
+  return s <= LEGACY_MAX_S ? s : null;
+}
+
+/** Temps (secondes) mémorisé dans ce navigateur pour un quiz non soumis : somme des clés course-quiz:time:<id>:*. */
+function localTimeSeconds(id) {
+  return store.keys(`${TIME_PREFIX}${id}:`).reduce((sum, key) => sum + finiteMs((store.get(key) || {}).ms) / 1000, 0);
+}
+
+/** Temps total d'un quiz : tentatives envoyées (time_s de /api/stats) + parties en cours (localStorage). */
+const totalTimeSeconds = (serverS, localS) => finiteMs(serverS) + finiteMs(localS);
+
 // ------------------------------------------------------------------ maîtrise, progression
 
 /* Maîtrise d'un bloc {score, max, pending} : 100 · score / (max − pending), comme schema.md et stats.py ;
@@ -443,6 +517,7 @@ function ticket(c, q, withCourse) {
   };
   const wk = weekNum(q.label);
   const isWeek = /^W\d/i.test(String(q.label || ""));
+  const spent = totalTimeSeconds(q.time_s, localTimeSeconds(q.id));     // lu à l'affichage : pas de timer sur la carte
   const card = el("article", {
     class: "tk", "data-quiz-id": q.id, tabindex: "0", role: "link", "aria-label": `${shortTitle(q.title) || q.label}: open ${partName(nx)}`,
     onclick: (e) => { if (!e.target.closest("a, button")) location.href = href; },
@@ -456,6 +531,7 @@ function ticket(c, q, withCourse) {
     withCourse ? el("a", { class: "crs-tag", href: courseUrl(c.slug) }, c.name) : null,
     el("h3", {}, shortTitle(q.title) || q.label),
     el("div", { class: "meta" }, `${nQuestions(q.questions)} · ${ptsLabel(q.max_points)} · ≈ ${(q.parts?.core?.minutes || 0) + (q.parts?.deep?.minutes || 0)} min`),
+    spent > 0 ? el("div", { class: "meta time", title: "time spent on this quiz, all attempts included" }, `⏱ ${minutes(spent)} total`) : null,
     line("core"), line("deep")));
   return card;
 }
@@ -809,7 +885,26 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
   const persist = () => store.set(key, draft);
   let saveT = null;                                    // remis à null dès que l'écriture est faite
   const flush = () => { if (saveT === null) return; clearTimeout(saveT); saveT = null; persist(); };
-  const stopSaving = () => { clearTimeout(saveT); saveT = null; window.onpagehide = null; };  // avant d'effacer le brouillon
+  // Chrono : temps actif de la partie, clé séparée du brouillon (voir « temps actif par quiz »). Écrit toutes les ~5 s,
+  // à chaque masquage de l'onglet et en quittant la page ; arrêté (pagehide) tant que la page est hors écran.
+  const tkey = timeKey(quiz.id, k);
+  const clock = createActiveClock({ load: () => (store.get(tkey) || {}).ms, save: (ms) => store.set(tkey, { ms }) });
+  const onHide = () => clock.stop();
+  const onShow = (e) => { if (e.persisted) clock.start(); };                          // retour depuis le cache avant/arrière
+  const onVisibility = () => { if (document.visibilityState === "hidden") clock.flush(); };   // écrit, ne met PAS en pause
+  const onUnload = () => clock.flush();
+  window.addEventListener("pagehide", onHide);
+  window.addEventListener("pageshow", onShow);
+  window.addEventListener("beforeunload", onUnload);
+  document.addEventListener("visibilitychange", onVisibility);
+  const unhook = () => {
+    window.removeEventListener("pagehide", onHide);
+    window.removeEventListener("pageshow", onShow);
+    window.removeEventListener("beforeunload", onUnload);
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+  // avant d'effacer le brouillon ou le temps : plus aucune écriture différée (brouillon, onpagehide, chrono)
+  const stopSaving = () => { clearTimeout(saveT); saveT = null; window.onpagehide = null; clock.discard(); unhook(); };
   const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { saveT = null; persist(); }, 250); disarm(); updateProgress(); };
   const setAns = (qid, patch) => {
     draft.answers[qid] = { ...(draft.answers[qid] || {}), ...patch };
@@ -828,11 +923,11 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
   });
   const p = (quiz.parts || []).find((x) => x.key === k) || {};
   const progress = el("span", { class: "progress" });
-  const timer = el("span", { class: "timer", title: "time since your first answer / estimated time" });
+  const timer = el("span", { class: "timer", title: "time spent on this part while this page is open / estimated time" });
   const submit = el("button", { class: "btn solid", type: "button", onclick: doSubmit, disabled: !questions.length }, `Submit ${partName(k)}`);
   const restart = el("button", { class: "btn ghost small", type: "button", onclick: () => {
     // stopSaving() d'abord : sinon l'enregistrement différé (ou onpagehide) réécrit le brouillon après store.del
-    if (confirm(`Clear all your answers in ${partName(k)} and reset the timer?`)) { stopSaving(); store.del(key); location.reload(); }
+    if (confirm(`Clear all your answers in ${partName(k)} and reset the timer?`)) { stopSaving(); store.del(key); store.del(tkey); location.reload(); }
   } }, "Start over");
 
   app.replaceChildren(el("div", { class: `page take part-${k} has-qnav` }, qlayout([...quizHead(quiz, k, keep, retour),
@@ -847,6 +942,8 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
 
   takeState = {
     quiz, part: k, draft, questions, persist, flush,
+    leave() { clock.stop(); unhook(); },               // route() : on quitte le formulaire, le dernier temps est écrit
+    discard() { stopSaving(); clearInterval(route._iv); },   // quiz supprimé : ni brouillon ni temps ne doivent revenir
     showHint(qid, n) {
       const badge = cards.get(qid)?.querySelector(".hint-count");
       if (badge) { badge.textContent = `💡 ×${n}`; badge.hidden = false; }
@@ -856,11 +953,13 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
   if (window.katex === undefined) toast("KaTeX didn't load: formulas are shown as raw TeX.", true);
 
   const est = sum.minutes ?? 0;
-  const tick = () => {
-    const s = Math.max(0, Math.floor((Date.now() - new Date(draft.started_at)) / 1000));
+  const paintTimer = () => {
+    const s = clock.seconds();
     timer.textContent = `⏱ ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} / ≈ ${est} min`;
   };
-  tick();
+  const tick = () => { clock.tick(); paintTimer(); };
+  clock.start();
+  paintTimer();
   clearInterval(route._iv);
   route._iv = setInterval(tick, 1000);
 
@@ -904,10 +1003,13 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     const answers = Object.fromEntries(Object.entries(draft.answers).filter(([qid]) => ids.has(qid)));
     const hints = Object.fromEntries(Object.entries(draft.hints || {}).filter(([qid, n]) => ids.has(qid) && Number.isInteger(n) && n > 0));
     try {
+      clock.tick();
       const res = await api("POST", `/api/quizzes/${encodeURIComponent(quiz.id)}/attempts`,
-        { started_at: draft.started_at, quiz_revision: quiz.revision, answers, parts: [k], hints });
+        { started_at: draft.started_at, active_s: Math.min(clock.seconds(), ACTIVE_MAX_S), quiz_revision: quiz.revision,
+          answers, parts: [k], hints });
       stopSaving();
       store.del(key);
+      store.del(tkey);
       clearInterval(route._iv);
       takeState = null;
       // une tentative sans aucune réponse n'est pas retenue par stats.py : on l'affiche alors directement
@@ -1058,10 +1160,11 @@ function renderAttempt(app, data, view) {
     const t = attempt.totals || {};
     const byPart = t.by_part || {};
     const m = single && byPart[single] ? mastery(byPart[single]) : mastery({ score: t.score, max: t.max, pending: t.pending_points });
+    const attemptTime = attemptTimeSeconds(attempt);
     const note = [
       m.graded > 0 ? `${fmt(m.score)} / ${ptsLabel(m.graded)}${m.pending ? " graded" : ""}` : null,
       m.pending > 0 ? `${ptsLabel(m.pending)} pending` : null,
-      minutes(attempt.duration_s),
+      attemptTime === null ? null : minutes(attemptTime),          // ancienne durée mur-à-mur > 3 h : non affichée
       `taken ${dayFr(attempt.submitted_at)}`,
       single && attemptParts(attempt).length > 1 ? "whole quiz taken at once" : null,
     ].filter(Boolean).join(" · ");
@@ -1387,6 +1490,7 @@ async function route() {
   const app = $("#app");
   clearInterval(route._iv);
   clearTimeout(renderAttempt._poll);
+  takeState?.leave?.();                                 // formulaire quitté : dernier temps actif écrit, écouteurs retirés
   takeState = null;
   window.onbeforeunload = null;
   window.onpagehide = null;
@@ -1473,5 +1577,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 }
 if (typeof module !== "undefined") {
   module.exports = { md, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
-    nextPart, weekNum, safeRetour, query, answeredIds, isAnswered };
+    nextPart, weekNum, safeRetour, query, answeredIds, isAnswered,
+    createActiveClock, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, TICK_CAP_MS };
 }

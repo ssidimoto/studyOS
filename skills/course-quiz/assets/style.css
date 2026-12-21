@@ -160,6 +160,7 @@ h1.t { font: 700 42px/1.08 var(--serif); margin: 6px 0 12px; letter-spacing: -.0
 .tk .crs-tag:hover { text-decoration: underline; }
 .tk h3 { font: 700 18px/1.25 var(--serif); margin: 2px 0 3px; }
 .tk .meta { font-size: 12.5px; color: var(--mut); margin-bottom: 8px; }
+.tk .meta.time { margin-top: -4px; font-variant-numeric: tabular-nums; }
 .pl { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line2); font-size: 13px; }
 .pl .nm { flex: 0 0 88px; font-weight: 700; }
 .nm.core { color: var(--core); } .nm.deep { color: var(--deep); }
