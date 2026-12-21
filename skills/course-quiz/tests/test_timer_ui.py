@@ -18,7 +18,7 @@ NODE = shutil.which("node")
 CLOCK_NODE = r"""
 const assert = require("assert");
 const app = require(process.argv[1]);
-const { createActiveClock, attemptTimeSeconds, totalTimeSeconds, timeKey, minutes, spentLabel, SPENT_MIN_S, TICK_CAP_MS } = app;
+const { createActiveClock, storageRemoved, attemptTimeSeconds, totalTimeSeconds, timeKey, minutes, spentLabel, SPENT_MIN_S, TICK_CAP_MS } = app;
 
 // horloge et stockage factices
 function rig(stored, opts = {}) {
@@ -151,6 +151,19 @@ for (const bad of [undefined, null, NaN, -5, 0, "12", {}, [], Infinity, true]) {
   assert.strictEqual(clock.ms(), 3000);
 }
 
+// ---- storageRemoved : un autre onglet a effacé la clé du chrono ou du brouillon (envoi, « Start over », quiz supprimé)
+{
+  const keys = ["course-quiz:time:q1:core", "course-quiz:draft:q1:2:core"];
+  assert.strictEqual(storageRemoved({ key: keys[0], newValue: null }, keys), true);
+  assert.strictEqual(storageRemoved({ key: keys[1], newValue: null }, keys), true);
+  assert.strictEqual(storageRemoved({ key: null, newValue: null }, keys), true);             // localStorage.clear()
+  assert.strictEqual(storageRemoved({ key: keys[0], newValue: '{"ms":5000}' }, keys), false);   // simple écriture de l'autre onglet
+  assert.strictEqual(storageRemoved({ key: "course-quiz:time:q1:deep", newValue: null }, keys), false);   // autre partie
+  assert.strictEqual(storageRemoved({ key: "course-quiz:time:q10:core", newValue: null }, keys), false);
+  assert.strictEqual(storageRemoved(null, keys), false);
+  assert.strictEqual(storageRemoved({}, keys), false);
+}
+
 // ---- attemptTimeSeconds : miroir de quizlib.attempt_time
 assert.strictEqual(attemptTimeSeconds({ duration_s: 3240, duration_kind: "active" }), 3240);
 assert.strictEqual(attemptTimeSeconds({ duration_s: 18000, duration_kind: "active" }), 18000);
@@ -178,7 +191,14 @@ assert.strictEqual(minutes(59), "< 1 min");
 assert.strictEqual(minutes(60), "1 min");
 assert.strictEqual(minutes(89), "1 min");
 assert.strictEqual(minutes(90), "2 min");
-assert.strictEqual(minutes(3599), "60 min");
+// 59 min 30 s et plus : « 1 h 00 », jamais « 60 min » (l'arrondi se faisait avant le test d'une heure)
+assert.strictEqual(minutes(3569), "59 min");
+assert.strictEqual(minutes(3570), "1 h 00");
+assert.strictEqual(minutes(3590), "1 h 00");
+assert.strictEqual(minutes(3599), "1 h 00");
+assert.strictEqual(minutes(3600), "1 h 00");
+assert.strictEqual(minutes(3661), "1 h 01");
+assert.strictEqual(spentLabel(3590), "⏱ 1 h 00 total");
 assert.strictEqual(minutes(undefined), "—");
 // libellé du billet : rien sous 15 s, « < 1 min » de 15 à 59 s, puis les minutes
 assert.strictEqual(SPENT_MIN_S, 15);
@@ -230,7 +250,8 @@ class TestActiveTimeWiring(unittest.TestCase):
     SRC = APP_JS.read_text(encoding="utf-8")
 
     def test_wiring(self):
-        for needle in ("createActiveClock({ load:", "active_s: Math.min(clock.seconds(), ACTIVE_MAX_S)",
+        for needle in ("createActiveClock({ load:", 'window.addEventListener("storage", onStorage)',
+                       'window.removeEventListener("storage", onStorage)', "if (!gone) store.set(key, draft)", "active_s: Math.min(clock.seconds(), ACTIVE_MAX_S)",
                        "store.del(tkey)", "takeState?.leave?.()", "spentLabel(spent)", "const SPENT_MIN_S = 15;",
                        "localTimeSeconds(q.id)", "attemptTimeSeconds(attempt)"):
             self.assertIn(needle, self.SRC)

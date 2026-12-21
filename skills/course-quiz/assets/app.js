@@ -310,6 +310,13 @@ function createActiveClock({ now = Date.now, capMs = TICK_CAP_MS, saveEveryMs = 
   return clock;
 }
 
+/** Un événement `storage` (déclenché dans les AUTRES onglets seulement) annonce-t-il que l'une des clés `keys` a été
+ *  effacée ? C'est le cas quand le même quiz est ouvert ailleurs et que la partie y est envoyée, recommencée ou
+ *  supprimée (ou quand le stockage est vidé : key === null). Pur (testé sous node). */
+function storageRemoved(e, keys) {
+  return !!e && e.newValue === null && (e.key === null || keys.includes(e.key));
+}
+
 /** Temps (secondes) d'une tentative à afficher, ou null : miroir de quizlib.attempt_time. `duration_kind: "active"` :
  *  temps actif (borné à 24 h) ; tentative ancienne (durée mur-à-mur, onglet resté ouvert des jours) : seulement si ≤ 3 h. */
 function attemptTimeSeconds(att) {
@@ -348,7 +355,12 @@ const TONE_CLS = { g: "ok", a: "mid", r: "ko", n: "na" };
 const pctText = (p) => (typeof p === "number" ? `${fmt(p)}%` : "—");
 /* Durée lisible : « < 1 min » sous la minute (arrondir au-dessus affichait « 1 min » pour 3 s), minutes entières jusqu'à 1 h, puis
    « 1 h 30 ». */
-const minutes = (s) => (typeof s === "number" ? (s >= 3600 ? duration(s) : s < 60 ? "< 1 min" : `${Math.round(s / 60)} min`) : "—");
+const minutes = (s) => {
+  if (typeof s !== "number") return "—";
+  if (s < 60) return "< 1 min";
+  // 59 min 30 s et plus s'arrondiraient à « 60 min » : on passe à l'heure (« 1 h 00 ») avant d'arrondir
+  return s >= 3570 ? duration(Math.max(s, 3600)) : `${Math.round(s / 60)} min`;
+};
 /* Libellé « ⏱ … total » d'un billet : rien sous SPENT_MIN_S (quiz ouvert puis refermé : quelques secondes ne disent rien), « < 1 min »
    de 15 à 59 s, puis `minutes`. */
 const SPENT_MIN_S = 15;
@@ -973,7 +985,8 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
   const resumed = draftStarted(draft);
   if (!resumed) draft = { started_at: new Date().toISOString(), answers: {}, hints: {} };  // chrono : dès la première réponse enregistrée
   draft.hints = draft.hints && typeof draft.hints === "object" ? draft.hints : {};
-  const persist = () => store.set(key, draft);
+  let gone = false;                                    // la partie a été envoyée, recommencée ou supprimée dans un autre onglet
+  const persist = () => { if (!gone) store.set(key, draft); };
   let saveT = null;                                    // remis à null dès que l'écriture est faite
   const flush = () => { if (saveT === null) return; clearTimeout(saveT); saveT = null; persist(); };
   // Chrono : temps actif de la partie, clé séparée du brouillon (voir « temps actif par quiz »). Écrit toutes les ~5 s,
@@ -984,6 +997,19 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
   const onShow = (e) => { if (e.persisted) clock.start(); };                          // retour depuis le cache avant/arrière
   const onVisibility = () => { if (document.visibilityState === "hidden") clock.flush(); };   // écrit, ne met PAS en pause
   const onUnload = () => clock.flush();
+  /* Même partie ouverte dans deux onglets : si l'autre l'envoie, la recommence ou si le quiz est supprimé, il efface le
+     brouillon et le chrono du stockage (partagé). Cet onglet ne doit plus rien y réécrire : sinon un chrono « fantôme »
+     (déjà compté dans la tentative envoyée) ou un brouillon réapparaîtrait au tick suivant et fausserait le total de la
+     carte et le chrono d'un Retake. Il garde ses réponses à l'écran, mais n'enregistre plus. */
+  const onStorage = (e) => {
+    if (gone || !storageRemoved(e, [key, tkey])) return;
+    gone = true;
+    clearTimeout(saveT); saveT = null;
+    window.onpagehide = null;
+    clock.discard();
+    toast("This part was submitted, restarted or deleted in another tab: your answers here are no longer saved in this browser.", true);
+  };
+  window.addEventListener("storage", onStorage);
   window.addEventListener("pagehide", onHide);
   window.addEventListener("pageshow", onShow);
   window.addEventListener("beforeunload", onUnload);
@@ -993,6 +1019,7 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     window.removeEventListener("pageshow", onShow);
     window.removeEventListener("beforeunload", onUnload);
     document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("storage", onStorage);
   };
   // avant d'effacer le brouillon ou le temps : plus aucune écriture différée (brouillon, onpagehide, chrono)
   const stopSaving = () => { clearTimeout(saveT); saveT = null; window.onpagehide = null; clock.discard(); unhook(); };
@@ -1758,6 +1785,6 @@ if (typeof module !== "undefined") {
   module.exports = { md, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
     nextPart, weekNum, safeRetour, query, answeredIds, isAnswered,
     gradeSig, optionRows, optionSrText, rubricCredits, rubricRows, correctionMode, resultCard,
-    createActiveClock, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, spentLabel, SPENT_MIN_S, pageIsQuiz, TICK_CAP_MS,
+    createActiveClock, storageRemoved, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, spentLabel, SPENT_MIN_S, pageIsQuiz, TICK_CAP_MS,
     courseHead, isLastQuiz, LAST_QUIZ_NOTE };
 }
