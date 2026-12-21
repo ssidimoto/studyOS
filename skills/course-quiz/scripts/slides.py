@@ -481,7 +481,9 @@ def resolve_question(source_ref, decks, headings, qweeks):
       4. pages citées + `page_offset`, bornées à [1, pages] (`ranges`, pages PDF ; `cited`, numéros de la note).
     `ranges`, `cited`, `label` et le premier de `decks` décrivent le premier groupe (le cas courant : un seul) ;
     `groups` liste tous les groupes (un par deck ou ensemble de decks ex æquo). `reason` (None si tout va bien) :
-    "no_deck" (aucun deck pour ces semaines), "no_pages", "out_of_range" (toutes les pages hors du deck)."""
+    "no_deck" (aucun deck pour ces semaines), "no_pages", "out_of_range" (toutes les pages hors du deck), "deck_missing" (tous
+    les préfixes cités désignent un deck absent de la bibliothèque). `missing` (seulement s'il y en a) : [{prefix, label}], les
+    citations `intro p12–16` dont le deck est absent : jamais résolues vers un autre deck."""
     ref = source_ref if isinstance(source_ref, dict) else {}
     elements = parse_pages(ref.get("pages"))
     matched = []
@@ -510,6 +512,21 @@ def resolve_question(source_ref, decks, headings, qweeks):
         e["i"] = i
     prefixed = [e for e in elements if e["prefix"]]
     plain = [e for e in elements if not e["prefix"]]
+    # Un préfixe explicite (ML : intro, reg, loss) désigne un deck précis, dont les numéros de page ne valent que pour lui.
+    # Si la bibliothèque a des decks à préfixe et aucun n'a celui-là, le deck cité n'y est pas (PDF absent, retiré du manifest,
+    # préfixe inconnu) : on ne devine pas un autre deck de la semaine (sa page 12 n'est pas celle qu'on cite), on le dit.
+    # Sans aucun préfixe dans la bibliothèque, un mot devant les pages n'est qu'une manière d'écrire : titres et semaines décident.
+    known = {d["page_prefix"].lower() for d in decks if d["page_prefix"]}
+    absent = [e for e in prefixed if known and e["prefix"].lower() not in known]
+    if absent:
+        prefixed = [e for e in prefixed if not any(e is a for a in absent)]
+        by_prefix = {}
+        for e in absent:
+            by_prefix.setdefault(e["prefix"].lower(), (e["prefix"], []))[1].append((e["a"], e["b"]))
+        result["missing"] = [{"prefix": pre, "label": fmt_pages(merge_ranges(ranges), pre)} for pre, ranges in by_prefix.values()]
+        if not prefixed and not plain:
+            result["reason"] = "deck_missing"
+            return result
     assigned = []                                  # (liste de decks ex æquo, [éléments])
 
     def place(els, pick):
@@ -568,18 +585,22 @@ def _deck_view(deck):
     return view
 
 
-def build_quiz_slides(quiz, decks, lines=None, problems=None, detail=True):
+def build_quiz_slides(quiz, decks, lines=None, problems=None, detail=True, parts=None):
     """Réponse de GET /api/quizzes/<id>/slides : {available, detail, reason?, message?, decks, questions}. Pure (le contenu
     de la note, `lines`, est fourni par l'appelant ; None = note introuvable → repli sur les semaines du quiz).
 
     `detail` faux : SEULE la liste des decks des semaines du quiz, `questions` vide. Le détail par question (decks, plages
     de pages, `label`) révèle d'où vient chaque question : `GET /api/quizzes/<id>` retire volontairement `source_ref`
-    avant la correction, donc le serveur ne le donne que pour une tentative existante (`?attempt=<id>`, voir handle)."""
+    avant la correction, donc le serveur ne le donne que pour une tentative existante (`?attempt=<id>`, voir handle).
+    `parts` (liste de parties, ex. ["core"]) : seules les questions de ces parties ont un détail (la correction d'une tentative
+    Concept ne montre rien des questions d'Approfondir, pas encore passées) ; None = toutes."""
     headings = parse_note(lines) if lines else []
     qweeks = quiz_weeks(quiz, lines)
     questions = {}
     for q in _list(quiz.get("questions")) if detail else []:
         if not isinstance(q, dict) or not isinstance(q.get("id"), str) or not isinstance(q.get("source_ref"), dict):
+            continue
+        if parts is not None and q.get("part") in ql.PARTS and q.get("part") not in parts:
             continue
         ref = q["source_ref"]
         if not ref.get("pages") and not ql.ref_headings(ref):
@@ -679,32 +700,39 @@ def course_slides(root, entry):
     return {**loaded, "problems": loaded["problems"] + missing}, decks, sdir
 
 
-def attempt_belongs(entry, attempt_id):
-    """`attempt_id` (valeur brute de `?attempt=`) est-il celui d'une tentative EXISTANTE de ce quiz ? Aucun chemin n'est
-    construit sans avoir passé ATTEMPT_ID ; l'identifiant doit commencer par l'id du quiz demandé ; le fichier doit se lire."""
+def read_attempt(entry, attempt_id):
+    """La tentative (dict) désignée par `attempt_id` (valeur brute de `?attempt=`) si elle est celle d'une tentative EXISTANTE de
+    ce quiz, sinon None. Aucun chemin n'est construit sans avoir passé ATTEMPT_ID ; l'identifiant doit commencer par l'id du
+    quiz demandé ; le fichier doit se lire."""
     quiz = entry["quiz"]
     qid = quiz.get("id") if isinstance(quiz, dict) else None
     if not isinstance(attempt_id, str) or not isinstance(qid, str) or not ql.ATTEMPT_ID.match(attempt_id):
-        return False
+        return None
     owner, stem = attempt_id.split("@", 1)
     if owner != qid:
-        return False
+        return None
     path = Path(entry["dir"]) / "attempts" / f"{stem}.json"
     try:
-        return path.is_file() and isinstance(ql.load_json(path), dict)
+        data = ql.load_json(path) if path.is_file() else None
     except (ValueError, OSError):
-        return False
+        return None
+    return data if isinstance(data, dict) else None
 
 
-def quiz_slides(root, entry, detail=True):
+def attempt_belongs(entry, attempt_id):
+    """`attempt_id` est-il celui d'une tentative EXISTANTE de ce quiz ? (voir `read_attempt`)"""
+    return read_attempt(entry, attempt_id) is not None
+
+
+def quiz_slides(root, entry, detail=True, parts=None):
     """Réponse de /slides pour un quiz du scan. `detail` : résolution par question (réservée à la correction d'une tentative
-    existante, voir `attempt_belongs`) ; sinon la seule liste des decks."""
+    existante, voir `read_attempt`) ; sinon la seule liste des decks. `parts` : parties de cette tentative (voir build_quiz_slides)."""
     loaded, decks, sdir = course_slides(root, entry)
     if not loaded["ok"]:
         return {"available": False, "detail": bool(detail), "reason": loaded["code"], "message": loaded["message"],
                 "decks": [], "questions": {}}
     quiz = entry["quiz"]
-    out = build_quiz_slides(quiz, decks, read_note_lines(quiz), loaded["problems"], detail=detail)
+    out = build_quiz_slides(quiz, decks, read_note_lines(quiz), loaded["problems"], detail=detail, parts=parts)
     files = {d["id"]: deck_file(sdir, d) for d in decks}
     for view in out["decks"]:                         # `rev` : clé d'URL des pages en PNG (cache navigateur d'une heure)
         rev = deck_rev(files[view["id"]]) if files.get(view["id"]) else None
@@ -868,7 +896,9 @@ def handle(h, method, parts):
         return h.error(HTTPStatus.NOT_FOUND, "not found")
     rest = parts[3:]
     if not rest:
-        return h.send(HTTPStatus.OK, quiz_slides(h.root, entry, detail=attempt_belongs(entry, h.query().get("attempt"))))
+        attempt = read_attempt(entry, h.query().get("attempt"))
+        return h.send(HTTPStatus.OK, quiz_slides(h.root, entry, detail=attempt is not None,
+                                                 parts=ql.attempt_parts(attempt) if attempt is not None else None))
     if len(rest) == 1 and rest[0].endswith(".pdf"):
         return serve_pdf(h, entry, rest[0][:-4])
     if len(rest) == 3 and rest[1] == "pages" and re.fullmatch(r"[1-9][0-9]{0,4}\.png", rest[2]):
@@ -1191,6 +1221,8 @@ def page_warnings(quiz, course_dir):
             continue
         if row["pages"] and res["reason"] == "no_pages":
             warnings.append(f"{row['id']} : source_ref.pages « {' '.join(str(row['pages']).split())[:60]} » illisible (attendu « p10–13, p20 »)")
+        for m in res.get("missing", []):
+            warnings.append(f"{row['id']} : source_ref.pages « {m['label']} » cite un deck absent de la bibliothèque (préfixe « {m['prefix']} »)")
         for g in res["groups"]:
             deck = by_id.get(g["decks"][0])
             names = ", ".join(f"{i} ({by_id[i]['pages']} p.)" for i in g["decks"] if i in by_id)

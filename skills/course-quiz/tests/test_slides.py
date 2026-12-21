@@ -405,6 +405,82 @@ ML_DECKS = [
 ]
 
 
+class TestResolveMissingDeck(unittest.TestCase):
+    """Un préfixe explicite (`intro p12–16`) désigne un deck précis : s'il n'est pas dans la bibliothèque (PDF absent, retiré du
+    manifest, préfixe inconnu), la question n'est PAS résolue vers un autre deck de la semaine (ses pages 12 à 16 seraient
+    celles d'un autre cours) : `missing` le dit, `reason` vaut « deck_missing » si rien d'autre n'est cité."""
+
+    HEADINGS = sl.parse_note(ML_NOTE.splitlines())
+
+    def r(self, heading, pages, drop=(), weeks=(1, 2)):
+        decks = decks_fixture([d for d in ML_DECKS if d["id"] not in drop])
+        return sl.resolve_question({"heading": heading, "pages": pages}, decks, self.HEADINGS, set(weeks))
+
+    def test_the_cited_deck_is_absent(self):
+        r = self.r(["Learning as an optimization problem"], "intro p12–16", drop=("w01a-intro",))
+        self.assertEqual((r["decks"], r["groups"], r["ranges"], r["reason"]), ([], [], [], "deck_missing"))
+        self.assertEqual(r["missing"], [{"prefix": "intro", "label": "intro p12–16"}])
+
+    def test_unknown_prefix(self):
+        r = self.r(["Convexity"], "zzz p3")
+        self.assertEqual((r["decks"], r["reason"]), ([], "deck_missing"))
+        self.assertEqual(r["missing"], [{"prefix": "zzz", "label": "zzz p3"}])
+
+    def test_other_citations_still_resolve(self):
+        r = self.r(["Convexity", "Learning as an optimization problem"], "intro p3; loss p5, p11", drop=("w01a-intro",))
+        self.assertEqual([g["decks"] for g in r["groups"]], [["w01c-loss"]])
+        self.assertEqual(r["groups"][0]["label"], "loss p5, p11")
+        self.assertEqual(r["missing"], [{"prefix": "intro", "label": "intro p3"}])
+        self.assertIsNone(r["reason"])
+
+    def test_prefix_case_and_grouping(self):
+        r = self.r(["Convexity"], "Intro p3, p5; INTRO p9", drop=("w01a-intro",))
+        self.assertEqual(len(r["missing"]), 1)                                        # un seul deck cité, deux écritures
+        self.assertEqual(r["missing"][0]["label"], "Intro p3, p5, p9")
+
+    def test_present_prefix_and_courses_without_prefixes_are_unchanged(self):
+        r = self.r(["Convexity"], "loss p5")
+        self.assertNotIn("missing", r)
+        self.assertEqual(r["decks"], ["w01c-loss"])
+        # aucun deck à préfixe dans la bibliothèque (le cas de CorpStrat) : pas de règle de préfixe, la résolution par titre s'applique
+        plain = decks_fixture([d for d in DECKS_RAW if "page_prefix" not in d])
+        r = sl.resolve_question({"heading": "Alpha topic", "pages": "ch3 p4"}, plain, HEADINGS, {1})
+        self.assertNotIn("missing", r)
+        self.assertEqual(r["decks"], ["w01-intro"])
+
+    def test_build_quiz_slides_and_validate_warning(self):
+        quiz = {"scope": {"weeks": [1]}, "questions": [{"id": "A1", "source_ref": {"heading": "Convexity", "pages": "intro p12–16"}}]}
+        decks = decks_fixture([d for d in ML_DECKS if d["id"] != "w01a-intro"])
+        out = sl.build_quiz_slides(quiz, decks, ML_NOTE.splitlines())
+        qi = out["questions"]["A1"]
+        self.assertEqual((qi["decks"], qi["reason"], qi["missing"]), ([], "deck_missing", [{"prefix": "intro", "label": "intro p12–16"}]))
+
+    def test_real_ml_citations_all_have_their_deck(self):
+        """Contrôle de non-régression : aucune des citations préfixées du quiz ML d'exemple ne devient « deck absent »."""
+        for heads, pages in ((["Loss functions", "Non-smooth optimization"], "loss p5, p11–14; p31–35"),
+                             (["Learning as an optimization problem", "Loss functions"], "reg p16–20, loss p15"),
+                             (["Least squares", "Overfitting"], "ls p2–4; p5")):
+            r = self.r(heads, pages, weeks=(1, 2, 3))
+            self.assertNotIn("missing", r, pages)
+
+
+class TestBuildQuizSlidesParts(unittest.TestCase):
+    """La correction d'une tentative d'une partie ne donne pas le détail (pages) des questions de l'autre, pas encore passées."""
+
+    def quiz(self):
+        return {"scope": {"weeks": [1]}, "questions": [
+            {"id": "A1", "part": "core", "source_ref": {"heading": "Alpha detail", "pages": "p4"}},
+            {"id": "B1", "part": "deep", "source_ref": {"heading": "Alpha topic", "pages": "p3–5"}},
+            {"id": "X1", "source_ref": {"heading": "Alpha topic", "pages": "p2"}}]}
+
+    def test_parts_filter(self):
+        self.assertEqual(sorted(sl.build_quiz_slides(self.quiz(), DECKS, LINES)["questions"]), ["A1", "B1", "X1"])
+        self.assertEqual(sorted(sl.build_quiz_slides(self.quiz(), DECKS, LINES, parts=["core"])["questions"]), ["A1", "X1"])
+        self.assertEqual(sorted(sl.build_quiz_slides(self.quiz(), DECKS, LINES, parts=["deep"])["questions"]), ["B1", "X1"])
+        self.assertEqual(sorted(sl.build_quiz_slides(self.quiz(), DECKS, LINES, parts=["core", "deep"])["questions"]), ["A1", "B1", "X1"])
+        self.assertEqual(sl.build_quiz_slides(self.quiz(), DECKS, LINES, detail=False, parts=["core"])["questions"], {})
+
+
 class TestNoteReading(unittest.TestCase):
     """read_note_lines part à CHAQUE affichage de résultats : source.note peut désigner n'importe quel chemin absolu."""
 
@@ -853,6 +929,42 @@ class SlidesServerCase(unittest.TestCase):
 
     def get(self, path, **kw):
         return self.req("GET", path, **kw)
+
+
+class TestSlidesAttemptParts(SlidesServerCase):
+    """?attempt= d'une tentative Concept : le détail (pages) des questions d'Approfondir, pas encore passées, n'est pas donné."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        quiz = quiz_fixture(cls.tmp / "note.md")
+        quiz["id"] = "ma1-test-parts"
+        quiz["scope"] = {"label": "W01b", "weeks": [1]}
+        quiz["questions"] = [dict(q, part="core" if q["id"] in ("A1", "A2") else "deep") for q in quiz["questions"]]
+        qdir = cls.course / "quizzes" / "W01b"
+        qdir.mkdir()
+        (qdir / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
+        (qdir / "attempts").mkdir()
+        for stem, parts in (("20261221-100000", ["core"]), ("20261221-110000", ["deep"]), ("20261221-120000", ["core", "deep"]),
+                            ("20261221-130000", None), ("20261221-140000", ["junk"])):
+            att = {"attempt_id": f"ma1-test-parts@{stem}", "answers": {}}
+            if parts is not None:
+                att["parts"] = parts
+            (qdir / "attempts" / f"{stem}.json").write_text(json.dumps(att), encoding="utf-8")
+
+    def ids(self, stem):
+        st, body, _ = self.get(self.detail_url("ma1-test-parts", f"ma1-test-parts@{stem}"))
+        self.assertEqual(st, 200)
+        self.assertTrue(body["detail"])
+        return sorted(body["questions"])
+
+    def test_only_the_questions_of_the_attempt_parts(self):
+        self.assertEqual(self.ids("20261221-100000"), ["A1", "A2"])               # core : rien des questions d'Approfondir (A3–A5)
+        self.assertEqual(self.ids("20261221-110000"), ["A3", "A4", "A5"])        # deep seulement : rien de A1 / A2
+        both = ["A1", "A2", "A3", "A4", "A5"]
+        self.assertEqual(self.ids("20261221-120000"), both)
+        self.assertEqual(self.ids("20261221-130000"), both)                      # tentative ancienne, sans parts : les deux
+        self.assertEqual(self.ids("20261221-140000"), both)                      # parts illisible : les deux (attempt_parts)
 
 
 class TestSlidesIndexEndpoint(SlidesServerCase):
@@ -1962,6 +2074,45 @@ class TestSlidesJs(unittest.TestCase):
           console.log(JSON.stringify([m.viewable(ok,{id:'A1'}), m.viewable(ok,{id:'A2'}), m.viewable(ok,{id:'A3'}), m.viewable(ok,{id:'Z'}),
             m.viewable({available:false,questions:ok.questions},{id:'A1'}), m.viewable(null,{id:'A1'}), m.viewable(ok,null)]))""")
         self.assertEqual(got, [True, False, False, False, False, False, False])
+
+    def test_a_citation_whose_deck_is_missing_is_not_viewable_and_says_so(self):
+        """`missing` du serveur : la pastille est en pointillé, « To review » défile jusqu'à la carte (viewable faux), la fenêtre dit
+        quel deck manque, et la citation d'un autre deck de la même question reste ouvrable."""
+        got = run_node("""const m=require('./assets/slides.js');
+          const miss=[{prefix:'intro',label:'intro p12–16'}];
+          const only={available:true,decks:[{id:'a'}],questions:{A1:{decks:[],groups:[],reason:'deck_missing',missing:miss}}};
+          const mixed={available:true,decks:[{id:'a',page_offset:0,pages:20}],questions:{A1:{decks:['a'],ranges:[[5,5]],missing:miss,
+            groups:[{decks:['a'],ranges:[[5,5]],prefix:'loss'}]}}};
+          const chips=m.chipsFor({source_ref:{heading:'x',pages:'intro p12–16; loss p5'}});
+          console.log(JSON.stringify([m.viewable(only,{id:'A1'}), m.unavailableText(only, only.questions.A1), m.missingNotes(only.questions.A1),
+            m.viewable(mixed,{id:'A1'}), chips.map(c=>m.chipAvailable(c, mixed.questions.A1, mixed.decks)), m.missingNotes(mixed.questions.A1),
+            m.missingNotes(null), m.missingNotes({})]))""")
+        self.assertEqual(got[0], False)
+        self.assertEqual(got[1], "The cited deck (intro p12–16) is not in this course's slide library.")
+        self.assertEqual(got[2], ["intro p12–16: this deck is not in the slide library"])
+        self.assertEqual(got[3:], [True, [False, True], ["intro p12–16: this deck is not in the slide library"], [], []])
+
+    def test_headings_with_tex_are_shown_as_text_in_chips_and_tooltips(self):
+        """Titre « Conditions for a $\\sigma$-algebra » : la pastille, l'infobulle et la ligne de contexte n'affichent pas le TeX brut
+        (CQ.h.plainTeX d'app.js quand la page est là ; la pastille coupée par une ellipse ne peut plus laisser un `$` ouvert)."""
+        got = run_node("""const app=require('./assets/app.js');
+          global.window={CQ:{h:{plainTeX:app.plainTeX}}};
+          const m=require('./assets/slides.js');
+          const c=m.chipsFor({source_ref:{heading:'Measure theory › Conditions for a $\\\\sigma$-algebra and the cost $\\\\mathbf{w}$',pages:'p34'}});
+          console.log(JSON.stringify([c[0].label, c[0].title, c[0].head]))""")
+        self.assertNotIn("$", json.dumps(got))
+        self.assertNotIn("\\", got[0] + got[1] + got[2])
+        self.assertIn("σ-algebra", got[1])
+        self.assertTrue(got[0].endswith("· p34"))
+
+    def test_plain_tex_of_a_heading(self):
+        """app.plainTeX : les mêmes délimiteurs que md() ; le texte hors des `$…$` n'est pas touché ; jamais d'exception."""
+        texts = ["Conditions for a $\\sigma$-algebra", "cost is convex in $\\mathbf{w}$", "Bias of $\\hat{\\beta}_1$ and $x^2$", "Var $(X)=\\frac{a}{b}$",
+                 "costs \\$5 here", "no math", "", "$\\mathbf{w}^\\top x$", "$$\\sum_{i=1}^n x_i$$ end", "open $ only", "$\\foo{bar}$"]
+        got = run_node("const m=require('./assets/app.js');console.log(JSON.stringify(%s.map(m.plainTeX).concat([m.plainTeX(null), m.plainTeX(5)])))"
+                       % json.dumps(texts))
+        self.assertEqual(got, ["Conditions for a σ-algebra", "cost is convex in w", "Bias of β₁ and x²", "Var (X)=a/b", "costs $5 here",
+                               "no math", "", "wᵀ x", "∑_(i=1)ⁿ xᵢ end", "open $ only", "foobar", None, 5])
 
     def test_open_gives_false_when_there_is_nothing_to_show_so_navigator_can_scroll(self):
         """navigator.js (« To review ») défile jusqu'à la carte quand open() rend false ou une Promise de false."""

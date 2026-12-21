@@ -292,7 +292,8 @@ class TestResultCardSource(unittest.TestCase):
         self.assertIn('card.append(el("p", { class: "src" },', APP_SRC)
         self.assertIn('opts.themeLink ? el("span", {}, "Theme: ", opts.themeLink) : null,', APP_SRC)
         # le hook des slides s'accroche au span .reread ; son contenu texte reste le repli
-        self.assertIn('el("span", { class: "reread" }, `Reread: ${heads.join("; ")}', APP_SRC)
+        # un titre qui contient du TeX ($\\sigma$-algebra) est affiché en texte (plainTeX), jamais en TeX brut
+        self.assertIn('el("span", { class: "reread" }, `Reread: ${heads.map(plainTeX).join("; ")}', APP_SRC)
         self.assertIn('${ref.pages ? (heads.length ? ` (${ref.pages})` : ref.pages) : ""}', APP_SRC)
 
 

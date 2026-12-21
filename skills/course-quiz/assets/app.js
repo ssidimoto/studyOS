@@ -89,6 +89,45 @@ function tex(src, display) {
   return `<code class="tex">${esc(display ? `$$${src}$$` : `$${src}$`)}</code>`;
 }
 
+/* Texte brut d'un titre de section qui contient du TeX (« Conditions for a $\sigma$-algebra ») : pastilles de slides, infobulles,
+   liste « To review » et repli « Reread: … » sont du texte (coupé par une ellipse, mis dans un attribut title) où le TeX
+   s'afficherait tel quel. Mêmes délimiteurs que md() (`\$` échappé, `$$…$$`, `$…$` sur une ligne) ; hors des délimiteurs, le texte
+   n'est pas touché. Lettres grecques et symboles courants en Unicode, \frac{a}{b} → a/b, exposants et indices chiffrés, le reste
+   perd ses accolades et ses antislashs. */
+const TEX_SYMBOLS = {
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε", zeta: "ζ", eta: "η", theta: "θ", vartheta: "θ", iota: "ι",
+  kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π", rho: "ρ", sigma: "σ", tau: "τ", upsilon: "υ", phi: "φ", varphi: "φ",
+  chi: "χ", psi: "ψ", omega: "ω", Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ", Phi: "Φ", Psi: "Ψ",
+  Omega: "Ω", infty: "∞", partial: "∂", nabla: "∇", sum: "∑", prod: "∏", int: "∫", in: "∈", notin: "∉", leq: "≤", le: "≤", geq: "≥",
+  ge: "≥", neq: "≠", ne: "≠", approx: "≈", sim: "∼", times: "×", cdot: "·", cdots: "⋯", ldots: "…", dots: "…", pm: "±", to: "→",
+  rightarrow: "→", leftarrow: "←", Rightarrow: "⇒", Leftrightarrow: "⇔", mapsto: "↦", ell: "ℓ", forall: "∀", exists: "∃", cup: "∪", cap: "∩",
+  subset: "⊂", emptyset: "∅", circ: "∘", mid: "|", top: "ᵀ", lvert: "|", rvert: "|", langle: "⟨", rangle: "⟩", ",": " ", ";": " ", ":": " ", "!": "", " ": " ", "{": "{", "}": "}", "%": "%", "&": "&", "#": "#", _: "_",
+};
+const SUP = { 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹", "+": "⁺", "-": "⁻", n: "ⁿ", T: "ᵀ", "ᵀ": "ᵀ" };
+const SUB = { 0: "₀", 1: "₁", 2: "₂", 3: "₃", 4: "₄", 5: "₅", 6: "₆", 7: "₇", 8: "₈", 9: "₉", "+": "₊", "-": "₋", i: "ᵢ", j: "ⱼ", n: "ₙ" };
+const script = (x, table, mark) => (x && x.split("").every((c) => table[c]) ? x.split("").map((c) => table[c]).join("") : x.length > 1 ? `${mark}(${x})` : `${mark}${x}`);
+function texToText(t) {
+  let s = String(t);
+  const group = "\\{([^{}]*)\\}";
+  for (let i = 0; i < 6; i++) {                                 // groupes imbriqués : de l'intérieur vers l'extérieur
+    const before = s;
+    s = s.replace(new RegExp(`\\\\(?:frac|dfrac|tfrac)${group}${group}`, "g"), "$1/$2")
+      .replace(new RegExp(`\\\\sqrt${group}`, "g"), "√$1")
+      .replace(new RegExp(`\\\\(?:text|textbf|textit|mathrm|mathbf|mathit|mathcal|mathbb|mathsf|boldsymbol|bm|operatorname|hat|bar|tilde|vec|overline|widehat)${group}`, "g"), "$1");
+    if (s === before) break;
+  }
+  s = s.replace(/\\(?:left|right|big|Big|bigg|Bigg)(?![A-Za-z])/g, "")
+    .replace(/\\([A-Za-z]+|[^A-Za-z])/g, (m, name) => (Object.hasOwn(TEX_SYMBOLS, name) ? TEX_SYMBOLS[name] : name))
+    .replace(/\^(?:\{([^{}]*)\}|([^\s{}\\]))/g, (m, g, c) => script(g ?? c, SUP, "^"))
+    .replace(/_(?:\{([^{}]*)\}|([^\s{}\\]))/g, (m, g, c) => script(g ?? c, SUB, "_"));
+  return s.replace(/[{}]/g, "").replace(/\s+/g, " ").trim();
+}
+function plainTeX(src) {
+  if (typeof src !== "string" || !src.includes("$")) return src;
+  return src.replace(/\\\$/g, "\u0001").replace(/\$\$([\s\S]+?)\$\$/g, (_, t) => texToText(t)).replace(/\$([^$\n]+?)\$/g, (_, t) => texToText(t))
+    .replace(/\u0001/g, "$");
+}
+
 function md(src) {
   if (!src) return "";
   const stash = [];
@@ -193,7 +232,7 @@ const CQ = {
   PART_SLUG: { core: "concept", deep: "deep" },
   partKey: (s) => (typeof s === "string" && Object.hasOwn(PART_KEYS, s) ? PART_KEYS[s] : null),  // "core" | "deep" | "all" | null
   page: null,                                  // dernier {name, ctx} émis
-  h: { el, api, md, mdEl, mdInline, esc, toast, store, fmt, dateFr, duration, aid, words, courseHead },
+  h: { el, api, md, mdEl, mdInline, plainTeX, esc, toast, store, fmt, dateFr, duration, aid, words, courseHead },
 };
 if (typeof window !== "undefined") window.CQ = CQ;
 
@@ -1638,7 +1677,7 @@ function resultCard(q, attempt, L, opts = {}) {
       opts.themeLink ? el("span", {}, "Theme: ", opts.themeLink) : null,
       // .reread : repli texte, remplacé par des pastilles cliquables vers les slides par slides.js (hook results:card) ;
       // des pages sans titre (« Reread: p3–4 ») s'affichent aussi
-      heads.length || ref.pages ? el("span", { class: "reread" }, `Reread: ${heads.join("; ")}${ref.pages ? (heads.length ? ` (${ref.pages})` : ref.pages) : ""}`) : null));
+      heads.length || ref.pages ? el("span", { class: "reread" }, `Reread: ${heads.map(plainTeX).join("; ")}${ref.pages ? (heads.length ? ` (${ref.pages})` : ref.pages) : ""}`) : null));
   }
   return card;
 }
@@ -1782,7 +1821,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   });
 }
 if (typeof module !== "undefined") {
-  module.exports = { md, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
+  module.exports = { md, plainTeX, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
     nextPart, weekNum, safeRetour, query, answeredIds, isAnswered,
     gradeSig, optionRows, optionSrText, rubricCredits, rubricRows, correctionMode, resultCard,
     createActiveClock, storageRemoved, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, spentLabel, SPENT_MIN_S, pageIsQuiz, TICK_CAP_MS,

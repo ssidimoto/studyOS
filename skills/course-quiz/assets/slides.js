@@ -102,13 +102,20 @@ function shortHead(heading, max = 32) {
   return parts.length ? shortenTitle(parts[parts.length - 1], max) : "";
 }
 
+/** Texte brut d'un titre (le TeX `$\sigma$` devient « σ ») : CQ.h.plainTeX d'app.js quand la page est là, sinon le titre tel quel
+ *  (tests node). Les pastilles, infobulles et la ligne de contexte sont du texte, coupé par une ellipse : le TeX brut s'y lirait mal. */
+const plain = (s) => {
+  const f = typeof window !== "undefined" && window.CQ && window.CQ.h && window.CQ.h.plainTeX;
+  return typeof f === "function" ? f(s) : s;
+};
+
 /** Pastilles de la source d'une question : [{label, head, title, pages, prefix, ranges, clickable}]. Une par groupe de pages
  *  (préfixe de deck) : « Buyers · p10–13 ». Sans pages : une pastille de texte (clickable false) au texte d'origine. Sans
  *  titre ni pages : []. `head` = le dernier segment du titre de la note, raccourci (« A; B » pour plusieurs titres) ; le
  *  chemin complet est dans `title` (infobulle) ; `pages` = « p10–13, p20 » ; `ranges` = plages citées dans la note. */
 function chipsFor(question) {
   const ref = (question && question.source_ref) || {};
-  const heads = [].concat(ref.heading || []).filter((x) => typeof x === "string" && x.trim());
+  const heads = [].concat(ref.heading || []).filter((x) => typeof x === "string" && x.trim()).map(plain);
   const full = heads.map((h) => h.trim()).join("; ");
   const short = heads.map((h) => shortHead(h)).filter(Boolean).join("; ");
   const groups = [];
@@ -194,6 +201,7 @@ function viewable(info, question) {
  *  `decks` = ceux de la réponse de /slides (page_offset) ; qi = entrée de la question. */
 function chipAvailable(chip, qi, decks = []) {
   if (!chip || !chip.clickable || !qi || !qi.decks || !qi.decks.length) return false;
+  if ((qi.missing || []).some((m) => samePrefix(m.prefix, chip.prefix))) return false;     // son deck n'est pas dans la bibliothèque
   const tabs = tabsFor(qi, decks);
   const same = tabs.filter((t) => samePrefix(t.group && t.group.prefix, chip.prefix));
   if (same.length) return true;
@@ -218,9 +226,18 @@ function droppedNotes(qi, decks = []) {
   return out;
 }
 
+/** Citations dont le deck est absent de la bibliothèque (`missing` du serveur : [{prefix, label}]) : « intro p12–16 : this deck
+ *  is not in the slide library ». Le serveur ne devine pas un autre deck : les numéros de page ne valent que pour celui qui est cité. */
+function missingNotes(qi) {
+  return ((qi && qi.missing) || []).map((m) => `${m.label}: this deck is not in the slide library`);
+}
+
 /** Phrase expliquant pourquoi aucune slide n'est montrée (info = réponse complète, qi = entrée de la question ou null). */
 function unavailableText(info, qi) {
   if (!info || !info.available) return (info && info.message) || "No slides have been added for this course yet.";
+  if (qi && qi.missing && qi.missing.length && !(qi.decks || []).length) {
+    return `The cited deck (${qi.missing.map((m) => m.label).join(", ")}) is not in this course's slide library.`;
+  }
   if (!qi || !qi.decks || !qi.decks.length) {
     const weeks = qi && qi.weeks && qi.weeks.length ? ` for week ${qi.weeks.join(", ")}` : "";
     return `This course's slide library has no deck${weeks}.`;
@@ -234,7 +251,7 @@ function unavailableText(info, qi) {
 
 if (typeof module !== "undefined") {
   module.exports = { parsePages, fmtPages, mergeRanges, pdfPage, clipRange, shortenTitle, shortHead, chipsFor, dpiFor, stepZoom,
-    tabsFor, tabForHint, viewable, chipAvailable, droppedNotes, unavailableText, ZOOMS };
+    tabsFor, tabForHint, viewable, chipAvailable, droppedNotes, missingNotes, unavailableText, ZOOMS };
 }
 
 // ------------------------------------------------------------------ navigateur
@@ -367,7 +384,7 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   st.tab = tabForHint(tabs, hint, 0, prefix);
 
   const deckSel = el("select", { class: "sl-deck", "aria-label": "Slide deck", onchange: () => { st.deck = decks.get(deckSel.value); rebuild(); } });
-  const heads = [].concat((question.source_ref && question.source_ref.heading) || []).filter((x) => typeof x === "string");
+  const heads = [].concat((question.source_ref && question.source_ref.heading) || []).filter((x) => typeof x === "string").map(plain);
   const context = el("span", { class: "sl-ctx", title: heads.join("; ") }, `Source of ${question.id}${heads.length ? ` · ${heads.map((x) => shortenTitle(x, 40)).join("; ")}` : ""}`);
   const tabBar = el("div", { class: "sl-tabs", role: "tablist", "aria-label": "Cited page ranges" });
   const zoomLabel = el("span", { class: "sl-zoom-l", "aria-live": "polite" }, "100%");
@@ -382,7 +399,8 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   const nextBtn = el("button", { type: "button", class: "btn small ghost sl-more", onclick: () => extend(1) });
   const scroller = el("div", { class: "sl-scroll", tabindex: "0", "aria-label": "Slide pages" }, prevBtn, pagesEl, nextBtn);
   // pages citées mais absentes du deck (écartées par le serveur) : dites, au lieu de disparaître sans un mot
-  const notes = droppedNotes(info.questions && info.questions[question.id], info.decks);
+  const qinfo = info.questions && info.questions[question.id];
+  const notes = [...droppedNotes(qinfo, info.decks), ...missingNotes(qinfo)];
   const head = el("div", { class: "sl-head" },
     el("div", { class: "sl-row" }, deckSel, context, el("span", { class: "grow" }), pager, pdfLink),
     el("div", { class: "sl-row" }, tabBar, el("span", { class: "grow" }), el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn, zoomFit)),
