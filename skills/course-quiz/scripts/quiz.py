@@ -140,7 +140,7 @@ def cmd_skeleton(args):
 def cmd_concepts(args):
     course = Path(args.course_dir)
     seen = {}
-    for p in sorted(course.glob("quizzes/*/quiz.json")):
+    for p in ql.quiz_json_paths(course):
         try:
             quiz = ql.load_json(p)
         except ValueError as exc:
@@ -161,7 +161,7 @@ def cmd_concepts(args):
 def cmd_themes(args):
     course = Path(args.course_dir)
     seen = {}
-    for p in sorted(course.glob("quizzes/*/quiz.json")):
+    for p in ql.quiz_json_paths(course):
         try:
             quiz = ql.load_json(p)
         except ValueError as exc:

@@ -52,9 +52,9 @@ NEG_INF = float("-inf")
 
 
 def course_slug(course: dict) -> str:
-    """Slug URL d'un cours : "<semester>-<course.id>" en minuscules, ex. "ma1-corpstrat" (sans semestre : "<course.id>")."""
-    course = course if isinstance(course, dict) else {}
-    return "-".join(str(p) for p in (course.get("semester"), course.get("id")) if p).lower()
+    """Slug URL d'un cours : "<semester>-<course.id>" en minuscules, ex. "ma1-corpstrat" (sans semestre : "<course.id>").
+    Règle unique dans quizlib.course_slug (find_course la réutilise pour résoudre /c/<slug>)."""
+    return ql.course_slug(course)
 
 
 # --------------------------------------------------------------------------- utilitaires

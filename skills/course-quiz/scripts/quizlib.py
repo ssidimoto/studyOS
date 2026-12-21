@@ -37,6 +37,34 @@ RUBRIC_ID = re.compile(r"^r\d{1,2}$")
 ATTEMPT_ID = re.compile(r"^[a-z0-9-]+@\d{8}-\d{6}(?:-\d+)?$")
 MAX_TEXT = 10_000
 SKIP_DIRS = {".obsidian", ".git", ".trash", "node_modules", ".claude"}
+# Noms de dossier de <cours>/quizzes/ qui ne sont PAS des quiz : slides (PDF copiés), corbeille, cheat sheet et son
+# historique. Jamais un label de quiz ; tout nom qui commence par « . » ou « cheatsheet » l'est aussi.
+RESERVED_LABELS = {"slides", ".trash", "cheatsheet", ".cheatsheet-history"}
+
+
+def is_reserved_label(label):
+    """Vrai si `label` ne peut pas nommer un quiz : nom réservé (RESERVED_LABELS, sans tenir compte de la casse),
+    ou commençant par « . » ou « cheatsheet »."""
+    if not isinstance(label, str):
+        return False
+    name = label.casefold()
+    return name in RESERVED_LABELS or name.startswith(".") or name.startswith("cheatsheet")
+
+
+def check_label(label):
+    """Refuse (ValueError en français) un label de quiz réservé ; renvoie le label sinon."""
+    if is_reserved_label(label):
+        raise ValueError(f"label « {label} » réservé : un quiz ne peut s'appeler ni slides, ni cheatsheet…, ni commencer par "
+                         "« . » (ces dossiers de quizzes/ contiennent les slides, la cheat sheet et la corbeille) — "
+                         "choisir un autre --label")
+    return label
+
+
+def course_slug(course):
+    """Slug d'URL d'un cours : "<semester>-<course.id>" en minuscules, ex. "ma1-corpstrat" (sans semestre : "<course.id>").
+    Règle de schema.md ; stats.py l'utilise pour le champ `slug` des cours (/c/<slug>)."""
+    course = course if isinstance(course, dict) else {}
+    return "-".join(str(p) for p in (course.get("semester"), course.get("id")) if p).lower()
 
 PART_DEFAULTS = {
     "en": {
@@ -493,6 +521,7 @@ def slot(course_dir, weeks=None, label=None, root=EPFL_ROOT):
             raise ValueError("donner --week ou --label")
         ws = sorted(weeks)
         label = f"W{ws[0]:02d}" if len(ws) == 1 else f"W{ws[0]:02d}-W{ws[-1]:02d}" if ws == list(range(ws[0], ws[-1] + 1)) else "-".join(f"W{w:02d}" for w in ws)
+    check_label(label)
     try:
         rel = course_dir.resolve().relative_to(Path(root).resolve())
         prefix = "-".join(slugify(p) for p in rel.parts)
@@ -560,10 +589,18 @@ def skeleton(course_dir, note, weeks=None, line_ranges=None, language="en", cour
 
 # --------------------------------------------------------------------------- scan
 
+def quiz_json_paths(course_dir):
+    """quiz.json des quiz d'un cours (<cours>/quizzes/<label>/quiz.json), triés ; les dossiers réservés
+    (slides, .trash, cheatsheet…, cf. is_reserved_label) ne sont jamais des quiz, même s'ils contiennent un quiz.json."""
+    return [p for p in sorted(Path(course_dir).glob("quizzes/*/quiz.json")) if not is_reserved_label(p.parent.name)]
+
+
 def scan(root=EPFL_ROOT):
-    """Tous les quiz sous root (profondeur fixe) : [{path, dir, quiz|None, error|None}]."""
+    """Tous les quiz sous root (profondeur fixe) : [{path, dir, quiz|None, error|None}].
+    Les dossiers réservés de quizzes/ (slides, .trash, cheatsheet…) sont ignorés."""
     root = Path(root)
-    paths = sorted(set(root.glob("*/quizzes/*/quiz.json")) | set(root.glob("*/*/quizzes/*/quiz.json")))
+    paths = sorted(p for p in set(root.glob("*/quizzes/*/quiz.json")) | set(root.glob("*/*/quizzes/*/quiz.json"))
+                   if not is_reserved_label(p.parent.name))
     out = []
     for p in paths:
         try:
@@ -1668,3 +1705,76 @@ def find_attempt(root, attempt_id):
         return None
     path = entry["dir"] / "attempts" / f"{stem}.json"
     return (entry, path) if path.is_file() else None
+
+
+# --------------------------------------------------------------------------- cours (slug → dossier)
+
+def _clean(x):
+    """Texte non vide sans espaces autour, sinon None."""
+    return x.strip() if isinstance(x, str) and x.strip() else None
+
+
+def _under(path, root_real):
+    """`path` résolu (liens symboliques suivis) s'il est sous `root_real` (déjà résolu), sinon None."""
+    try:
+        real = Path(path).resolve()
+    except (OSError, RuntimeError):
+        return None
+    return real if real.is_relative_to(root_real) else None
+
+
+def course_dir_of(root, entry_or_quiz):
+    """Dossier du cours (celui qui contient `quizzes/`) d'une entrée de scan() ou d'un quiz (dict avec `id`) ;
+    chemin absolu résolu, validé SOUS root, ou None (quiz inconnu, dossier hors de root)."""
+    root_real = Path(root).resolve()
+    if isinstance(entry_or_quiz, dict) and "dir" in entry_or_quiz and "path" in entry_or_quiz:
+        entry = entry_or_quiz
+    elif isinstance(entry_or_quiz, dict) and isinstance(entry_or_quiz.get("id"), str):
+        entry = find_quiz(root, entry_or_quiz["id"])
+    else:
+        entry = None
+    if not entry:
+        return None
+    quiz_dir = Path(entry["dir"])
+    return _under(quiz_dir.parent.parent, root_real) if _under(quiz_dir.parent, root_real) else None
+
+
+def find_course(root, slug):
+    """Cours d'URL /c/<slug> : {key, id, name, semester, dir, quizzes_dir} ou None.
+
+    Le slug est celui de stats.py (`course_slug`, champ `slug` de /api/stats) ; les cours sont regroupés comme stats.py
+    (`course.dir` du quiz, sinon dossier du cours). `dir` (dossier du cours) et `quizzes_dir` sont déduits du CHEMIN
+    scanné, jamais du texte de la requête, résolus et vérifiés sous root (un lien symbolique qui sort de root → ignoré)."""
+    if not isinstance(slug, str) or not slug:
+        return None
+    root = Path(root)
+    root_real = root.resolve()
+    groups = {}
+    for entry in scan(root):
+        quiz = entry["quiz"]
+        if not isinstance(quiz, dict):
+            continue
+        meta = quiz.get("course") if isinstance(quiz.get("course"), dict) else {}
+        key = _clean(meta.get("dir")) or str(entry["dir"].parent.parent.relative_to(root))
+        groups.setdefault(key, []).append((entry, meta))
+    for key, members in groups.items():
+        # plus récent d'abord, comme stats.py : le premier champ non vide gagne
+        members.sort(key=lambda m: (str(m[0]["quiz"].get("created_at") or ""), str(m[0]["dir"])), reverse=True)
+
+        def values(field):
+            return list(dict.fromkeys(v for v in (_clean(m.get(field)) for _, m in members) if v))
+
+        ids = values("id") or [slugify(key.rsplit("/", 1)[-1]) or key]
+        semesters = values("semester") or [key.split("/")[0] if "/" in key else None]
+        match = next(((sem, cid) for sem in semesters for cid in ids
+                      if course_slug({"semester": sem, "id": cid}) == slug), None)
+        if match is None:
+            continue
+        quizzes_dir = _under(members[-1][0]["dir"].parent, root_real)          # le plus ancien : ordre stable
+        course_dir = _under(members[-1][0]["dir"].parent.parent, root_real)
+        if quizzes_dir is None or course_dir is None:
+            continue
+        name = (values("name") or [key])[0]
+        return {"key": key, "id": match[1], "name": name, "semester": match[0], "dir": course_dir,
+                "quizzes_dir": quizzes_dir}
+    return None
