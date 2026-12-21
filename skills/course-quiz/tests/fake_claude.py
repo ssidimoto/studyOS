@@ -195,6 +195,8 @@ def grade(prompt):
 #   ctrl         feuille mise à jour comme « ok » + une puce (une seule fois) qui contient une surrogate isolée, ESC, BEL et
 #                U+202E, et une ligne SECTION qui en contient aussi (nettoyés : rien de tout cela ne doit arriver dans
 #                cheatsheet.md ni dans l'état du job)
+#   bloat        feuille mise à jour comme « ok », puis répétée 40 fois (aucune ligne perdue, mais une feuille démesurée :
+#                garde-fou de croissance → « ## Inbox »)
 #   nomarkers    texte libre sans marqueurs
 #   empty        marqueurs avec une feuille vide
 #   big          feuille de plus de 200 ko
@@ -263,6 +265,8 @@ def cheat(prompt):
     elif mode == "ctrl":
         new = new if "- ctrl" in new else new + "- ctrl \ud800 \x1b[31m\x07 \u202e end\n"
         section = "Weird \ud800 \x1b[31m title"
+    elif mode == "bloat":
+        new = new * 40
     elif mode == "empty":
         new = ""
     elif mode == "big":

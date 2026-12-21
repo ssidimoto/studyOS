@@ -62,6 +62,8 @@ MAX_TEXT = 8000                  # caractères de l'extrait
 MAX_SHEET_BYTES = 200_000        # taille de la feuille (UTF-8)
 KEEP_SNAPSHOTS = 30
 LOSS_RATIO = 0.30                # part de lignes perdues au-delà de laquelle la réécriture de Claude est refusée
+GROWTH_PER_EXCERPT = 4           # croissance admise d'une réécriture : GROWTH_PER_EXCERPT × l'extrait + GROWTH_SLACK (octets UTF-8)
+GROWTH_SLACK = 2_000
 MAX_ACTIVE_PER_COURSE = 20       # ajouts en attente ou en cours par cours (au-delà : 429)
 MAX_JOBS_KEPT = 200              # jobs gardés en mémoire (les plus anciens terminés sont oubliés)
 MAX_TURNS = 2
@@ -244,17 +246,33 @@ def _snapshot(course, text):
     # n = 1 + le plus grand présent : la rotation retire les plus petits, donc le plus grand est toujours le plus récent
     # (et annuler le dernier libère son numéro pour le suivant)
     n = max((int(SNAPSHOT_NAME.match(p.name).group(1)) for p in snapshots(course)), default=0) + 1
-    while True:
-        path = folder / f"{n:06d}-{stamp}.md"
+    # Le texte est écrit EN ENTIER dans un temporaire (nom en « . » : jamais pris pour un instantané), puis lié sous son nom
+    # définitif : un plantage laisse au pire un temporaire orphelin, jamais un instantané vide ou tronqué que l'annulation
+    # restituerait. os.link refuse d'écraser (FileExistsError : un autre processus a pris ce numéro, on passe au suivant).
+    tmp = folder / f".snapshot.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        while True:
+            path = folder / f"{n:06d}-{stamp}.md"
+            try:
+                os.link(tmp, path)
+                break
+            except FileExistsError:
+                n += 1
+            except OSError:                           # système de fichiers sans liens physiques : renommage, sans écraser
+                if path.exists():
+                    n += 1
+                    continue
+                os.replace(tmp, path)
+                break
+    finally:
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            break
-        except FileExistsError:                       # un autre processus a pris ce numéro entre-temps
-            n += 1
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
+            tmp.unlink()
+        except OSError:
+            pass
     for old in snapshots(course)[:-KEEP_SNAPSHOTS]:
         try:
             old.unlink()
@@ -397,6 +415,14 @@ def loses_too_much(old, new) -> list:
     return lost if lost and (len(lost) > LOSS_RATIO * len(olds) or any(l in heads for l in lost)) else []
 
 
+def grew_too_much(old, new, excerpt) -> bool:
+    """Vrai si `new` est plus longue que `old` de bien plus que ce qu'un seul extrait peut y ajouter (reformulation et titre
+    compris : GROWTH_PER_EXCERPT × l'extrait + GROWTH_SLACK octets). Une réponse qui répète la feuille ou délaye ne perd aucune
+    ligne, donc le garde-fou de perte la laisse passer ; celui-ci la voit."""
+    grown = len(new.encode("utf-8")) - len(old.encode("utf-8"))
+    return grown > GROWTH_PER_EXCERPT * len(str(excerpt).encode("utf-8")) + GROWTH_SLACK
+
+
 def split_sections(sheet):
     """[(titre | None, [lignes du corps])] : le texte avant le premier titre a le titre None."""
     sections = [(None, [])]
@@ -525,6 +551,9 @@ def build_prompt(sheet, excerpt, ctx, nonce) -> str:
         "- Contenu : puces `-` succinctes (une seule idée par puce, au plus un niveau de sous-puces de 2 espaces), définitions "
         "sous la forme `**terme** : définition courte`, formules en LaTeX `$…$` (inline) ou `$$…$$` (seul sur sa ligne), tableaux "
         "Markdown `| a | b |` pour comparer. Conserve le LaTeX de l'extrait tel quel.",
+        "- Signe dollar : dans l'extrait, `\\$` est un signe dollar littéral (un montant : `\\$30 bn`) et un `$` non échappé ouvre une "
+        "formule LaTeX. Garde chaque `\\$` échappé, tel quel, et n'écris jamais de `$` nu en dehors d'une formule (même en "
+        "reformulant) : tout ce qui se trouve entre deux `$` serait lu comme du TeX et la feuille s'afficherait en charabia.",
         "- Reformule l'extrait en notion autonome et courte : jamais de copier-coller d'un énoncé de quiz, jamais « la question B3 », "
         "« le quiz », « comme dit ci-dessus ». N'ajoute que ce que l'extrait affirme (précisé au besoin par un rappel certain du cours) : "
         "n'invente rien et ne résous pas une question à la place de l'étudiant.",
@@ -831,9 +860,11 @@ class Jobs:
         old = base["markdown"]
         note, fallback = None, False
         lost = loses_too_much(old, new)
-        if lost:
-            note = (f"Claude's rewrite would have dropped {len(lost)} existing lines, so it was discarded: "
-                    "the excerpt was added as-is under “Inbox”")
+        if lost or grew_too_much(old, new, excerpt):
+            note = ((f"Claude's rewrite would have dropped {len(lost)} existing lines" if lost else
+                     f"Claude's rewrite made the cheat sheet {(len(new.encode('utf-8')) - len(old.encode('utf-8'))) // 1000 + 1} kB "
+                     "longer than this excerpt can explain")
+                    + ", so it was discarded: the excerpt was added as-is under “Inbox”")
             new, section, fallback = inbox_append(old, excerpt, ctx["tag"]), "Inbox", True
         else:
             section = pick_section(old, new, said)
