@@ -1190,5 +1190,9 @@
     openContext(p.context, typeof p.prompt === "string" ? p.prompt : null);
   });
 
+  // Lecture seule du contexte de la conversation affichée (copie), ou null en vue liste : cheatsheet.js en déduit le cours
+  // et la question de « Add to cheat sheet » pour un texte sélectionné dans le tiroir.
+  CQ.chat = { context: () => { const c = S.view === "chat" ? (S.chat ? S.chat.context : S.draft) : null; return c ? { ...c } : null; } };
+
   if (CQ.page) onPage(CQ.page);                        // chargé après le premier rendu
 })();
