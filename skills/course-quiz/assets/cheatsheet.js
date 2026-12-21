@@ -106,6 +106,12 @@ function tableMarkdown(n) {
   return lines.join("\n");
 }
 
+/** La ligne d'option contient-elle la pastille « vraie » (`.opt-truth.t`) ? */
+const hasCorrectBadge = (n) => kidsOf(n).some((k) => {
+  const c = classesOf(k);
+  return (c.has("opt-truth") && c.has("t")) || hasCorrectBadge(k);
+});
+
 function element(n) {
   const tag = nameOf(n);
   const cls = classesOf(n);
@@ -127,6 +133,15 @@ function element(n) {
   // Texte réservé aux lecteurs d'écran (« chosen, incorrect. » devant chaque option d'un QCM corrigé) et légende des pastilles
   // Vrai / Faux (aria-hidden, donc absentes de l'extrait : la légende n'expliquerait plus rien) : du bruit pour la feuille.
   if (cls.has("sr-only") || cls.has("opt-legend")) return "";
+  // Ligne d'option d'un QCM corrigé : l'étiquette Vrai / Faux est une pastille aria-hidden (absente de l'extrait), donc ce qui dit
+  // qu'une option est une bonne réponse serait perdu ; une option juste le dit en clair. Sélection partielle sans la pastille : rien.
+  if (cls.has("opt-row")) {
+    const text = joinKids(kidsOf(n)).trim();
+    if (!hasCorrectBadge(n)) return `\n\n${text}\n\n`;
+    const cut = text.indexOf("\n");                                // sur la première ligne (l'option), avant son retour éventuel
+    const mark = " *(correct option)*";
+    return `\n\n${cut < 0 ? text + mark : text.slice(0, cut) + mark + text.slice(cut)}\n\n`;
+  }
   if (SKIP.has(tag) || attrOf(n, "hidden") !== null || attrOf(n, "aria-hidden") === "true") return "";
   if (/display\s*:\s*none/i.test(String(attrOf(n, "style") || ""))) return "";
   const inner = () => joinKids(kidsOf(n));

@@ -61,11 +61,19 @@ assert.strictEqual(md(E("div", { class: "q-head" }, E("b", {}, "B3"), E("small",
 // donc absentes) ne sont pas du contenu : ils partaient à Claude (« not chosen, incorrect. », « True = a correct option … »)
 const optRow = (id, text, sr, truth) => E("div", { class: "opt-row opt-ok", role: "listitem" }, E("span", { class: "sr-only" }, `${sr}. `),
   E("span", { class: "opt-box", "aria-hidden": "true" }), E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, `${id}) `), E("span", { class: "md" }, text))),
-  E("span", { class: "opt-side", "aria-hidden": "true" }, E("span", { class: "opt-truth t" }, truth)));
+  E("span", { class: "opt-side", "aria-hidden": "true" }, E("span", { class: `opt-truth ${truth === "True" ? "t" : "f"}` }, truth)));
 assert.strictEqual(md(E("div", { class: "a a-opts" }, E("div", { class: "l" }, "Your answer"),
   E("div", { class: "opt-list check", role: "list" }, optRow("a", "Alpha", "not chosen, incorrect", "False"), optRow("b", "Beta", "chosen, correct", "True")),
   E("p", { class: "opt-legend" }, E("b", {}, "True"), " = a correct option · ", E("b", {}, "False"), " = not a correct option"))),
-  "Your answer\n\n**a)** Alpha\n\n**b)** Beta");
+  "Your answer\n\n**a)** Alpha\n\n**b)** Beta *(correct option)*");      // la pastille True est aria-hidden : l'option juste le dit en clair
+// option juste avec son retour : le marqueur est sur la ligne de l'option, pas sur celle du retour
+assert.strictEqual(md(E("div", { class: "opt-row opt-miss" }, E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, "c) "), "Gamma"),
+  E("div", { class: "opt-fb md" }, "Because it is a ratio.")), E("span", { class: "opt-side", "aria-hidden": "true" }, E("span", { class: "opt-truth t" }, "True")))),
+  "**c)** Gamma *(correct option)*\n\nBecause it is a ratio.");
+// sélection partielle qui ne couvre pas la pastille : aucun marqueur (jamais une option fausse présentée comme juste)
+assert.strictEqual(md(E("div", { class: "opt-row opt-miss" }, E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, "c) "), "Gamma")))), "**c)** Gamma");
+assert.strictEqual(md(E("div", { class: "opt-row opt-ok" }, E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, "d) "), "Delta")),
+  E("span", { class: "opt-side", "aria-hidden": "true" }, E("span", { class: "opt-truth f" }, "False")))), "**d)** Delta");
 assert.strictEqual(md(E("span", { class: "sr-only" }, "screen reader only"), "kept"), "kept");
 
 // ---- en-tête de cours : replaceChildren(...liste) écrit « null » pour un null (bannière « archivé » facultative de courseHead)
