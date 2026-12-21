@@ -440,6 +440,32 @@ Posés par `app.js` et `ui.js` sans fonctionnalité visible ; les modules `navig
 
 **Bac à sable** : `python3 tests/sandbox.py` copie les dossiers `quizzes/` d'une source (`--seed`, défaut `~/Documents/EPFL`, jamais modifiée ; fichiers > 5 Mo exclus sauf `--with-slides`), lance `serve.py` sur le port 8790 (`--port N | auto | 0`) avec `tests/fake_claude.py` à la place de `claude` (`--env FAKE_CLAUDE_GRADE=…` pour le scénario), vérifie `/api/ping` (version et racine) et imprime `{"url", "root", "pid", "port"}` ; `--stop <pid|racine>` arrête et supprime. Refuse les ports 8765–8774 (serveur réel).
 
+## Navigateur de questions
+
+`assets/navigator.js` + `navigator.css` (demande « petite vue à droite pendant le quiz et pendant la correction ») dessinent une grille de pastilles numérotées dans `aside#qnav` (posée vide par `app.js`, voir « Points d'accroche de l'interface »). Aucune modification d'`app.js` ni de `style.css` : le module n'écoute que `take:update`, `results:update`, `hint:used` et `page`, et ne s'appuie jamais sur `CQ.page` (les émissions initiales partent avant `page`). Tout est dans une IIFE (aucun nom global) ; sous node (sans DOM) il n'exporte que les fonctions pures ci-dessous. Tests : `tests/test_navigator.py`.
+
+**Pastilles** : `ol.qn-grid > li > a.qn-pill[href="#<qid>"][data-qid][data-tone]` (numéro en haut, glyphe en bas, `title` et `aria-label` identiques, `aria-current="location"` sur la question la plus visible, 💡 `.qn-hint` si un indice a été demandé). Une pastille n'a jamais d'`id` (les cartes portent déjà `id=<qid>`). Le numéro est le **rang dans la partie** (1, 2…) ; une correction qui couvre les deux parties groupe les pastilles sous « Concept » / « Deep dive », chaque groupe recommençant à 1.
+
+| Mode | `data-tone` | Glyphe | Teinte | Sens |
+|---|---|---|---|---|
+| quiz | `answered` | ✓ | `--core` ou `--deep` (partie), pleine | réponse enregistrée |
+| quiz | `todo` | ○ | contour | pas encore répondue |
+| correction | `full` | ✓ | `--good` | points pleins (score ≥ 0,999 × max) |
+| correction | `partial` | ½ | `--mid` | 0 < score < max (ex. 1.5 / 3) |
+| correction | `zero` | ✗ | `--bad` | répondue, 0 point |
+| correction | `pending` | … | `--pending` (pulsation douce tant que le job `autograde` est `queued` ou `running`) | `result.pending > 0` : la note de Claude manque (prioritaire, comme la carte) |
+| correction | `none` | — | contour tireté gris | sans réponse, 0 point |
+
+Les seuils sont ceux de `resultCard` (une pastille et sa carte ne se contredisent jamais). Libellé : `B3 — 1.5 / 3 pts — Five Forces › Buyers (p10–11)` (id, points, `source_ref` ; `no answer (0 / 3 pts)`, `awaiting grading (3 pts)`, `1 / 3 pts so far, 2 pts pending`, `— 2 hints used`) ; en quiz : `A3 — answered` / `A3 — not answered`.
+
+**En-tête** : quiz `7 / 20 answered` + barre de progression et lien « Jump to first unanswered » ; correction `12.5 / 27 pts` + pourcentage, ou `graded 8 / 12` + `9.5 pts so far` tant que des notes manquent (mise à jour en direct à chaque `results:update`), puis la légende (teintes présentes, avec effectifs) et **« To review »** : les questions qui n'ont pas les points pleins (partiel, 0, en attente, sans réponse), dans l'ordre du quiz, avec le titre `source_ref.heading` raccourci (la feuille du chemin reste visible) et les pages. Un clic appelle `CQ.slides.open({quiz, question})` **si `window.CQ.slides.open` existe au moment du clic** (`quiz` = celui du payload, `question` = la question complète avec `source_ref` ; un retour `false`, une exception ou une promesse rejetée font revenir au défilement), sinon défile jusqu'à la carte.
+
+**Clic sur une pastille** : défilement doux (direct si `prefers-reduced-motion`), même mécanique que `jumpToHash` (surlignage `.anchor-hit`), URL `…#<qid>` par `history.replaceState` (sans `hashchange`, `?retake` conservé), focus sur le premier champ de la question (quiz) ou sur la carte (correction). Clic avec Ctrl / Cmd / Maj / molette : lien normal.
+
+**Mise en page** : ≥ 1101 px colonne sticky à droite (232 px, 208 px entre 1101 et 1320 px), qui défile dans `calc(100vh - 32px)` pour les longs quiz (en-tête collant, pastille courante gardée visible) ; ≤ 1100 px bandeau compact collant au-dessus des cartes avec un bouton qui ouvre la liste en volet (Échap, clic extérieur ou saut vers une question le referment) ; tiroir de chat ouvert (`body.chat-open`) : masqué à toute largeur. Aucun comportement n'est ajouté à `style.css` / `chat.css`.
+
+**Fonctions pures exportées** (`module.exports`, sous node) : `navState(mode, questions, data)` → pastilles `{id, n, part, tone, glyph, label, source: {headings, pages, text, short} | null, score, max, pending, answered, hints, live, now}` (`mode` `"take"` : `data = {answered: Set | [], draft: {answers, hints}}` ; `"results"` : `data = {attempt, job}` ; `data.isAnswered` facultatif remplace la copie locale `answeredIn`, dont un test vérifie la parité avec `isAnswered` d'`app.js`), `navSummary(mode, pills)`, `navLegend(pills)`, `reviewItems(pills)`, `sourceOf(source_ref)`, `shortHeading(heading, max = 50)`, `pickCurrent(order, visibleHeights)`, `navSignature(mode, payload, pills)` (la structure de la vue ; elle ne change pas quand les réponses ou les notes changent : la vue est alors mise à jour en place, le focus clavier survit), `answeredIn`, `jobActive`.
+
 ## Extension de la page (`window.CQ`)
 
 `app.js` expose `window.CQ` avant le routage ; `chat.js` (script `defer`, après `app.js`) s'y branche.
