@@ -162,5 +162,72 @@ class TestUiPure(unittest.TestCase):
         self.assertEqual((res.returncode, res.stdout), (0, "clamp,decideMenu,mergeItems,placeMenu,tidyItems"), res.stderr)
 
 
+APP_NODE = r"""
+const assert = require("assert");
+const app = require(process.argv[1]);
+const { CQ } = app;
+// CQ.nav : posé avant le routage, sans accès à NAV tant que rien n'est chargé
+assert.deepStrictEqual(Object.keys(CQ.nav).sort(), ["cheatsheetUrl", "courseOfQuiz", "courseUrl", "findCourse", "get", "partUrl",
+  "quizUrl", "reload", "reroute", "setCur", "themesUrl"]);
+assert.strictEqual(CQ.nav.get(), null);
+assert.strictEqual(CQ.nav.findCourse("ma1-x"), null);
+assert.strictEqual(CQ.nav.courseOfQuiz("q"), null);
+assert.strictEqual(CQ.nav.courseUrl("a b"), "/c/a%20b");
+assert.strictEqual(CQ.nav.themesUrl("s", "t"), "/c/s/themes/t");
+assert.strictEqual(CQ.nav.themesUrl("s"), "/c/s/themes");
+assert.strictEqual(CQ.nav.cheatsheetUrl("s"), "/c/s/cheatsheet");
+assert.strictEqual(CQ.nav.quizUrl("id@x"), "/q/id%40x");
+assert.strictEqual(CQ.nav.partUrl("q1", "deep", { retake: true }), "/q/q1/deep?retake");
+assert.strictEqual(CQ.nav.partUrl("q1", "core"), "/q/q1/concept");
+// CQ.h : aides ajoutées pour les modules
+for (const k of ["partUrl", "courseUrl", "ptsLabel", "shortTitle", "rubricOf", "isAnswered", "el", "api", "md", "mdEl", "toast"]) {
+  assert.strictEqual(typeof CQ.h[k], "function", k);
+}
+assert.strictEqual(CQ.h.ptsLabel(1), "1 pt");
+assert.strictEqual(CQ.h.ptsLabel(2.5), "2.5 pts");
+assert.strictEqual(CQ.h.courseUrl("x"), "/c/x");
+assert.strictEqual(CQ.h.shortTitle("Corporate Strategy — Week 4: Competitive Strategy"), "Competitive Strategy");
+assert.deepStrictEqual(CQ.h.rubricOf({ type: "open", answer: { rubric: [{ id: "r1" }] } }), [{ id: "r1" }]);
+assert.deepStrictEqual(CQ.h.rubricOf({ type: "tf", answer: { justify: { rubric: [{ id: "r2" }] } } }), [{ id: "r2" }]);
+assert.deepStrictEqual(CQ.h.rubricOf({ type: "single" }), []);
+// answeredIds (pur) : base du payload de take:update
+const qs = [{ id: "A1", type: "single" }, { id: "A2", type: "multi" }, { id: "A3", type: "tf" }, { id: "A4", type: "numeric" },
+  { id: "A5", type: "open" }, { id: "A6", type: "open" }];
+const answers = { A1: { choice: "a" }, A2: { choices: [] }, A3: { value: false }, A4: { raw: "  " }, A5: { text: "x" }, ZZ: { choice: "a" } };
+assert.deepStrictEqual([...app.answeredIds(qs, answers)], ["A1", "A3", "A5"]);
+assert.deepStrictEqual([...app.answeredIds(qs, null)], []);
+assert.deepStrictEqual([...app.answeredIds(null, answers)], []);
+// émission d'événements : un handler en erreur n'arrête pas les autres (contrat existant, requis par take:update)
+const seen = [];
+const quiet = console.error; console.error = () => {};
+CQ.on("take:update", () => { throw new Error("boom"); }).on("take:update", (p) => seen.push(p.part));
+CQ.emit("take:update", { part: "core" });
+console.error = quiet;
+assert.deepStrictEqual(seen, ["core"]);
+process.stdout.write("ok");
+"""
+
+APP_SRC = (ASSETS / "app.js").read_text(encoding="utf-8")
+
+
+@unittest.skipUnless(NODE, "node absent")
+class TestAppHooks(unittest.TestCase):
+    def test_node_api(self):
+        res = node("-e", APP_NODE, str(ASSETS / "app.js"))
+        self.assertEqual((res.returncode, res.stdout), (0, "ok"), res.stderr)
+
+    def test_structure_hooks_are_in_place(self):
+        """Contrôles de texte sur app.js (le comportement réel est vérifié dans le navigateur, cf. schema.md)."""
+        for needle in ('class: `page take part-${k} has-qnav`', 'class: "page attempt has-qnav"',
+                       'el("div", { class: "qlayout" }, el("div", { class: "qmain" }',
+                       'el("aside", { class: "qnav", id: "qnav", "aria-label": "Quiz navigation" })',
+                       'CQ.emit("take:update", { quiz, part: k, questions, answered, draft })',
+                       'CQ.emit("results:update", { attempt: st.data.attempt, quiz, questions, job: st.job })',
+                       '"data-quiz-id": q.id', 'cheatsheetUrl(c.slug)', 'tab === "cheatsheet"', "setCur(cur)"):
+            self.assertIn(needle, APP_SRC)
+        self.assertEqual(APP_SRC.count('"data-quiz-id": q.id'), 2)             # billet .tk et .qitem
+        self.assertEqual(APP_SRC.count("notify();"), 4)                         # initial, refreshCard, apply, launch
+
+
 if __name__ == "__main__":
     unittest.main()

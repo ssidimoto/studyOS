@@ -90,6 +90,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .main { min-width: 0; }
 .page { max-width: 1000px; margin: 0 auto; padding: 26px 40px 90px; }
 .page.wide { max-width: 1160px; }
+/* Pages d'un quiz (formulaire, correction) : div.qlayout > div.qmain + aside.qnav (app.js, qlayout()). Tant que .qnav
+   est vide (navigator.js absent ou pas encore dessiné) rien ne change : pas de colonne, largeur de page inchangée.
+   Avec contenu : colonne de 232 px à droite ; la page passe à 1260 px pour que .qmain garde ses 920 px de contenu. */
+.qmain { min-width: 0; }
+.qnav { position: sticky; top: 16px; align-self: start; min-height: 0; }
+.qnav:empty { display: none; }
+.page.has-qnav:has(.qnav:not(:empty)) { max-width: 1260px; }
+.qlayout:has(> .qnav:not(:empty)) { display: grid; grid-template-columns: minmax(0, 1fr) 232px; gap: 28px; align-items: start; }
 .back { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--mut);
   border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 4px 12px 4px 10px; margin-bottom: 16px; }
 .back:hover { color: var(--ink); border-color: var(--ink); }
@@ -350,6 +358,9 @@ code.tex { white-space: pre-wrap; }
 @media (max-width: 1100px) {
   .page { padding: 24px 26px 80px; }
   .split.with { grid-template-columns: minmax(0, 1fr) 300px; }
+  /* une colonne : la vue de navigation (.qnav) est repliée par défaut, navigator.js la redéfinit s'il la veut */
+  .qlayout:has(> .qnav:not(:empty)) { grid-template-columns: minmax(0, 1fr); }
+  .qnav { display: none; }
 }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; }

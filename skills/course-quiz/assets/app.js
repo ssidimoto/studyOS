@@ -168,7 +168,12 @@ const ql = (quiz) => QL[quiz.language] || QL.en;
    {container, attempt, quiz} · "results:card" {card, q, attempt, quiz}.
    Pages : "index" {} · "course" {slug} · "themes" {slug, theme_id} · "take" {quiz_id, part} (formulaire d'une
    partie) · "results" {attempt_id} (partie déjà faite sur /q/<id>/<partie>, ou tentative précise sur /a/<id>).
-   Réservés (émis par d'autres modules) : "hint:used" {quiz_id, part, qid} (chat.js) · "chat:open" {context, prompt?}. */
+   Réservés (émis par d'autres modules) : "hint:used" {quiz_id, part, qid} (chat.js) · "chat:open" {context, prompt?}.
+   Points d'accroche de la fondation (schema.md, « Points d'accroche (fondation) ») : "take:update" {quiz, part,
+   questions, answered:Set<qid>, draft} (affichage du formulaire, puis à chaque réponse enregistrée : léger et
+   idempotent) · "results:update" {attempt, quiz, questions, job} (affichage de la correction, après chaque carte
+   rafraîchie et chaque relevé de la correction par Claude). Pages `take` et `attempt` : div.qlayout > div.qmain +
+   aside#qnav.qnav (vide, pour navigator.js). CQ.nav / CQ.h : accès aux données de navigation et aux aides. */
 
 const PART_KEYS = { core: "core", concept: "core", deep: "deep", "deep-dive": "deep", approfondir: "deep", complet: "all", tout: "all", all: "all" };
 
@@ -209,6 +214,7 @@ const quizUrl = (id) => `/q/${encodeURIComponent(id)}`;
 const partUrl = (id, k, params = null) => `${quizUrl(id)}/${CQ.PART_SLUG[k] || "concept"}${query(params)}`;
 const courseUrl = (slug) => `/c/${encodeURIComponent(slug)}`;
 const themesUrl = (slug, tid = null) => `${courseUrl(slug)}/themes${tid ? `/${encodeURIComponent(tid)}` : ""}`;
+const cheatsheetUrl = (slug) => `${courseUrl(slug)}/cheatsheet`;
 const attemptParts = (a) => (Array.isArray(a?.parts) && a.parts.length ? a.parts : PARTS);  // absent = les deux parties
 
 /* ?from= (ancien ?retour=) : seul un retour vers une page de thématique est accepté (il finit dans un href).
@@ -380,7 +386,7 @@ function renderSide(cur = CUR) {
           onclick: () => setArchived(c.slug, true) }, "⤓")),
       el("div", { class: "qlist" }, (c.quizzes || []).map((q) => {
         const n = partsDone(q);
-        return el("a", { class: `qitem${cur.quiz_id === q.id ? " cur" : ""}`, href: partUrl(q.id, nextPart(q)), title: q.title || q.label,
+        return el("a", { class: `qitem${cur.quiz_id === q.id ? " cur" : ""}`, "data-quiz-id": q.id, href: partUrl(q.id, nextPart(q)), title: q.title || q.label,
           "aria-current": cur.quiz_id === q.id ? "page" : null },
           el("b", {}, q.label), el("span", {}, shortTitle(q.title) || q.label),
           el("i", { class: n === 2 ? "full" : n === 1 ? "half" : "", title: ["no part done", "one part done", "both parts done"][n] }));
@@ -438,7 +444,7 @@ function ticket(c, q, withCourse) {
   const wk = weekNum(q.label);
   const isWeek = /^W\d/i.test(String(q.label || ""));
   const card = el("article", {
-    class: "tk", tabindex: "0", role: "link", "aria-label": `${shortTitle(q.title) || q.label}: open ${partName(nx)}`,
+    class: "tk", "data-quiz-id": q.id, tabindex: "0", role: "link", "aria-label": `${shortTitle(q.title) || q.label}: open ${partName(nx)}`,
     onclick: (e) => { if (!e.target.closest("a, button")) location.href = href; },
     onkeydown: (e) => { if (e.key === "Enter" && e.target === card) location.href = href; },
   },
@@ -524,8 +530,17 @@ function courseHead(c, tab) {
       archived ? null : el("button", { class: "btn ghost", type: "button", onclick: () => setArchived(c.slug, true) }, "⤓ Archive course")),
     el("nav", { class: "pills", "aria-label": "Course sections" },
       el("a", { class: tab === "quiz" ? "on" : "", href: courseUrl(c.slug), "aria-current": tab === "quiz" ? "page" : null }, "Quizzes"),
-      el("a", { class: tab === "themes" ? "on" : "", href: themesUrl(c.slug), "aria-current": tab === "themes" ? "page" : null }, "Themes")),
+      el("a", { class: tab === "themes" ? "on" : "", href: themesUrl(c.slug), "aria-current": tab === "themes" ? "page" : null }, "Themes"),
+      el("a", { class: tab === "cheatsheet" ? "on" : "", href: cheatsheetUrl(c.slug), "aria-current": tab === "cheatsheet" ? "page" : null }, "Cheat sheet")),
   ];
+}
+
+/* Page /c/<slug>/cheatsheet quand aucun module ne l'a enregistrée (cheatsheet.js absent ou en erreur). */
+function viewCheatsheetFallback(app, slug) {
+  const c = findCourse(slug);
+  if (!c) return courseMissing(app, slug);
+  document.title = `Cheat sheet — ${c.name}`;
+  app.replaceChildren(pageEl(...courseHead(c, "cheatsheet"), el("div", { class: "empty" }, "The cheat sheet isn't available: its module did not load.")));
 }
 
 function courseMissing(app, slug) {
@@ -766,6 +781,20 @@ async function viewQuiz(app, id, k, { fresh = false, retour = null } = {}) {
   return { name: "take", ctx: { quiz_id: id, part: k } };
 }
 
+// ------------------------------------------------------------------ mise en page à deux colonnes
+
+/** Ids des questions de `questions` qui ont une réponse dans `answers` (Set). Pur. */
+function answeredIds(questions, answers) {
+  return new Set((questions || []).filter((q) => isAnswered(q, (answers || {})[q.id])).map((q) => q.id));
+}
+
+/* Contenu d'une page de quiz (formulaire ou correction) : div.qlayout > div.qmain (la page) + aside#qnav.qnav, vide,
+   où navigator.js dessine la vue de navigation des questions. Sans contenu, la colonne n'existe pas (style.css). */
+function qlayout(nodes) {
+  return el("div", { class: "qlayout" }, el("div", { class: "qmain" }, ...nodes),
+    el("aside", { class: "qnav", id: "qnav", "aria-label": "Quiz navigation" }));
+}
+
 // ------------------------------------------------------------------ formulaire d'une partie
 
 function renderForm(app, quiz, k, { fresh, keep, retour }) {
@@ -806,7 +835,7 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     if (confirm(`Clear all your answers in ${partName(k)} and reset the timer?`)) { stopSaving(); store.del(key); location.reload(); }
   } }, "Start over");
 
-  app.replaceChildren(el("div", { class: `page take part-${k}` }, ...quizHead(quiz, k, keep, retour),
+  app.replaceChildren(el("div", { class: `page take part-${k} has-qnav` }, qlayout([...quizHead(quiz, k, keep, retour),
     fresh ? el("div", { class: "blank" }, el("span", {}, "↻ ", el("b", {}, "New attempt"),
       ": your previous results stay in your history; this attempt replaces them once you submit it."),
     el("span", { class: "grow" }), el("a", { class: "btn ghost small", href: partUrl(quiz.id, k, keep) }, "See your results")) : null,
@@ -814,7 +843,7 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     resumed ? el("p", { class: "draft-note" }, "Draft resumed: your answers stay saved in this browser until you submit.", restart) : null,
     questions.length ? null : el("div", { class: "empty" }, "No questions in this part."),
     ...nodes,
-    el("div", { class: "submitbar" }, progress, timer, el("span", { class: "grow" }), submit)));
+    el("div", { class: "submitbar" }, progress, timer, el("span", { class: "grow" }), submit)])));
 
   takeState = {
     quiz, part: k, draft, questions, persist, flush,
@@ -835,9 +864,12 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
   clearInterval(route._iv);
   route._iv = setInterval(tick, 1000);
 
+  /* Compteur « n / N answered », puis hook take:update (affichage initial, puis chaque réponse enregistrée : à chaque
+     frappe d'une réponse rédigée, donc les écouteurs doivent être légers et idempotents). */
   function updateProgress() {
-    const n = questions.filter((q) => isAnswered(q, draft.answers[q.id])).length;
-    progress.textContent = `${n} / ${questions.length} answered`;
+    const answered = answeredIds(questions, draft.answers);
+    progress.textContent = `${answered.size} / ${questions.length} answered`;
+    CQ.emit("take:update", { quiz, part: k, questions, answered, draft });
   }
   updateProgress();
 
@@ -997,12 +1029,18 @@ function renderAttempt(app, data, view) {
   }
   nodes.push(bar);
   if (view.foot) nodes.push(view.foot());
-  const page = el("div", { class: "page attempt" }, ...nodes);
+  const page = el("div", { class: "page attempt has-qnav" }, qlayout(nodes));
   app.replaceChildren(page);
   paintScore();
   paintGrading();
   CQ.emit("results:summary", { container: summary, attempt: st.data.attempt, quiz });
   for (const [qid, card] of cards) CQ.emit("results:card", { card, q: byId.get(qid), attempt: st.data.attempt, quiz });
+  notify();
+
+  /* Hook results:update : la tentative, la carte ou la correction par Claude ont changé (légers et idempotents). */
+  function notify() {
+    CQ.emit("results:update", { attempt: st.data.attempt, quiz, questions, job: st.job });
+  }
 
   function refreshCard(qid) {
     const old = cards.get(qid);
@@ -1012,6 +1050,7 @@ function renderAttempt(app, data, view) {
     old.replaceWith(fresh);
     cards.set(qid, fresh);
     CQ.emit("results:card", { card: fresh, q, attempt: st.data.attempt, quiz });
+    notify();
   }
 
   function paintScore() {
@@ -1105,6 +1144,7 @@ function renderAttempt(app, data, view) {
       paintScore();
       paintGrading();
       refreshPills();
+      notify();
     } catch (err) {
       btn.disabled = false;
       toast(`Couldn't start grading: ${err.message}`, true);
@@ -1134,6 +1174,7 @@ function renderAttempt(app, data, view) {
     }
     paintScore();
     paintGrading();
+    notify();
   }
 
   function refreshPills() {
@@ -1316,6 +1357,21 @@ async function viewAttempt(app, attemptId) {
   });
 }
 
+// ------------------------------------------------------------------ accès pour les modules (CQ.nav, CQ.h)
+
+/* Posés ici, et non dans le littéral de CQ, parce que partUrl, courseUrl… sont des `const` déclarés plus bas que lui
+   (zone morte temporelle). Disponibles avant le routage : les modules (scripts defer suivants) les lisent au chargement. */
+CQ.nav = {
+  get: () => NAV,                                           // {stats, courses, byQuiz, archived} ; null avant le 1er chargement
+  courseUrl, themesUrl, quizUrl, partUrl, cheatsheetUrl,
+  findCourse: (slug) => (NAV ? findCourse(slug) : null),
+  courseOfQuiz: (quizId) => (NAV && NAV.byQuiz.get(quizId)) || null,   // [course, quiz] ou null
+  setCur,                                                   // met un cours / quiz en avant : {slug, quiz_id}
+  async reload() { await loadNav(true); renderSide(CUR); return NAV; },
+  reroute: () => route(),                                   // réaffiche la page courante
+};
+Object.assign(CQ.h, { partUrl, courseUrl, ptsLabel, shortTitle, rubricOf, isAnswered });
+
 // ------------------------------------------------------------------ routeur
 
 function customRoute(parts) {
@@ -1343,10 +1399,17 @@ async function route() {
     await loadNav();
     const custom = customRoute(parts);
     if (custom) {
-      CUR = {};
-      renderSide(CUR);
+      // un module peut désigner le cours / quiz à mettre en avant dans la barre latérale : ctx.cur = {slug, quiz_id}
+      const cur = custom.ctx && typeof custom.ctx === "object" ? custom.ctx.cur : null;
+      if (cur && typeof cur === "object") setCur(cur);
+      else { CUR = {}; renderSide(CUR); }
       page = { name: custom.route.name, ctx: custom.ctx };
       await custom.route.view(app, custom.ctx);
+    } else if (parts.length === 3 && parts[0] === "c" && parts[2] === "cheatsheet") {
+      // repli : cheatsheet.js enregistre normalement cette page (CQ.register) ; sans lui, pas de « Page not found »
+      setCur({ slug: parts[1] });
+      page = { name: "cheatsheet", ctx: { slug: parts[1] } };
+      viewCheatsheetFallback(app, parts[1]);
     } else if (parts.length === 0) {
       CUR = { home: true };
       renderSide(CUR);
@@ -1410,5 +1473,5 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 }
 if (typeof module !== "undefined") {
   module.exports = { md, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
-    nextPart, weekNum, safeRetour, query };
+    nextPart, weekNum, safeRetour, query, answeredIds, isAnswered };
 }
