@@ -10,7 +10,6 @@ Valeurs attendues calculées à la main à partir de tests/fixture-quiz.json
 (A1 single 1 pt, A2 multi 2, A3 tf 1, A4 open 2 [r1 1, r2 1], B1 tf 1+2 [r1 1, r2 1], B2 numeric 2, B3 open 4
 [r1 1, r2 2, r3 1])."""
 import copy
-import glob
 import itertools
 import json
 import math
@@ -25,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 sys.path.insert(0, str(HERE))
 import quizlib as ql  # noqa: E402
+import sandbox  # noqa: E402
 import stats  # noqa: E402
 import test_quiz as base  # noqa: E402  (module importé, pas ses classes : pas de double exécution)
 
@@ -522,26 +522,43 @@ class TestNoRegression(unittest.TestCase):
         self.assertEqual(t["by_part"]["core"], {"score": 5.0, "max": 6.0, "pending": 0.0, "percent": 83.3})
         self.assertEqual(t["by_part"]["deep"], {"score": 7.0, "max": 9.0, "pending": 0.0, "percent": 77.8})
 
-    @unittest.skipUnless(SEED.is_dir() and glob.glob(str(SEED / "*" / "*" / "quizzes" / "*" / "attempts" / "*.json")),
+    @unittest.skipUnless(SEED.is_dir() and sandbox.quiz_trees(SEED),
                          "pas de tentatives réelles à comparer (QUIZ_TEST_SEED ou ~/Documents/EPFL)")
     def test_real_attempts_unchanged(self):
-        """Toutes les tentatives réelles (lecture seule) : mêmes scores que le calcul d'origine."""
+        """Tentatives réelles, copiées dans un dossier temporaire (la source reste en lecture seule) : mêmes scores
+        que le calcul d'origine. Les tentatives qui portent déjà des demi-points sont écartées (le calcul d'origine
+        ne les connaît pas : ce sont justement celles qui doivent différer)."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
         n = 0
-        for qpath in sorted(glob.glob(str(SEED / "*" / "*" / "quizzes" / "*" / "quiz.json"))):
+        for tree in sandbox.quiz_trees(SEED):
+            for qdir in sorted((SEED / tree).iterdir()):
+                if not (qdir / "quiz.json").is_file():
+                    continue
+                dest = tmp / tree / qdir.name
+                (dest / "attempts").mkdir(parents=True)
+                shutil.copy2(qdir / "quiz.json", dest / "quiz.json")
+                for apath in sorted((qdir / "attempts").glob("*.json")):
+                    shutil.copy2(apath, dest / "attempts" / apath.name)
+        for qpath in sorted(tmp.glob("**/quiz.json")):
             try:
-                quiz = ql.load_json(Path(qpath))
+                quiz = ql.load_json(qpath)
             except (OSError, ValueError):
                 continue
-            for apath in sorted(glob.glob(str(Path(qpath).parent / "attempts" / "*.json"))):
+            for apath in sorted((qpath.parent / "attempts").glob("*.json")):
                 try:
-                    attempt = ql.load_json(Path(apath))
+                    attempt = ql.load_json(apath)
                 except (OSError, ValueError):
                     continue
-                if not isinstance(attempt.get("answers"), dict):
+                grading = attempt.get("grading") if isinstance(attempt.get("grading"), dict) else {}
+                uses_partial = any(isinstance(g, dict) and isinstance(g.get("claude"), dict)
+                                   and g["claude"].get("partial") for g in grading.values())
+                if uses_partial or not isinstance(attempt.get("answers"), dict):
                     continue
-                assert_same_as_old(self, quiz, attempt, os.path.relpath(apath, SEED))
+                assert_same_as_old(self, quiz, attempt, str(apath.relative_to(tmp)))
                 n += 1
-        self.assertGreater(n, 0)
+        if not n:
+            self.skipTest("aucune tentative sans demi-points dans la source")
 
 
 if __name__ == "__main__":

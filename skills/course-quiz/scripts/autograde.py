@@ -68,8 +68,10 @@ TYPE_LABEL = {"single": "QCM (une réponse)", "multi": "QCM (plusieurs réponses
 NONE_WORDS = {"aucun", "aucune", "none", "-", "—", "∅", "rien", "vide"}
 HALF = 0.5                     # seul crédit partiel que le correcteur peut donner
 HALF_WORDS = {"½", "demi", "demie", "half", "moitié", "moitie"}
-FULL_WORDS = {"plein", "pleine", "full", "complet", "complète", "entier"}
-ZERO_WORDS = {"zero", "zéro", "nul", "nulle"}
+FULL_WORDS = {"plein", "pleine", "full", "complet", "complète", "entier", "rempli", "remplie"}
+ZERO_WORDS = {"zero", "zéro", "nul", "nulle", "absent", "absente"}
+# « à moitié rempli », « moitié remplie »… (les niveaux nommés par le prompt) → ½ avant la lecture de la ligne
+HALF_PHRASE_RE = re.compile(r"(?<!\w)(?:(?:à|a)\s+)?moiti[eé](?:\s+remplie?)?(?!\w)", re.IGNORECASE)
 
 
 def enabled() -> bool:
@@ -248,21 +250,22 @@ CALIBRATION_QUESTION = ("Un fabricant de smartphones dépend d'un seul fournisse
                         "forces du pouvoir du fournisseur, et pourquoi ?")
 CALIBRATION_RUBRIC = [
     ("r1", "Le pouvoir de négociation du fournisseur est élevé"),
-    ("r2", "Explique pourquoi : les coûts de changement sont élevés (le fabricant ne peut pas facilement changer de "
-           "fournisseur)"),
+    ("r2", "Explique pourquoi : peu d'alternatives pour le fabricant ET coûts de changement élevés"),
     ("r3", "Conséquence : le fournisseur peut imposer ses prix au fabricant"),
 ]
 CALIBRATION = [  # (réponse de l'étudiant, ligne CRITERES attendue, pourquoi)
-    ("Le fournisseur a un fort pouvoir : changer de puce coûterait très cher au fabricant, donc il peut augmenter "
-     "ses prix.",
+    ("Le fournisseur a un fort pouvoir : il est le seul et changer de puce coûterait très cher au fabricant, donc "
+     "il peut augmenter ses prix.",
      "r1, r2, r3", "les trois idées sont écrites."),
-    ("Le fournisseur a beaucoup de pouvoir, parce que la puce est une pièce essentielle du téléphone.",
-     "r1, r2=0.5", "r1 est écrit ; pour r2 la raison avancée (pièce essentielle) est juste mais n'est pas le "
-                   "mécanisme demandé (les coûts de changement) : moitié ; r3 est absent."),
+    ("Le fournisseur a un fort pouvoir parce qu'il est le seul à fabriquer ces puces.",
+     "r1, r2=0.5", "r1 est écrit ; r2 demande deux volets (peu d'alternatives ET coûts de changement) et l'étudiant "
+                   "n'en donne qu'un, le fournisseur unique : moitié du raisonnement, donc 0.5 et non 0 ; r3 est "
+                   "absent."),
     ("Si changer de fournisseur coûte très cher, le fabricant n'a pas le choix : il acceptera les prix que le "
      "fournisseur impose.",
      "r1, r2, r3", "r1 n'est écrit nulle part mais un acheteur captif qui subit les prix implique un fournisseur "
-                   "puissant : rempli, sur l'idée implicite ; r2 et r3 sont écrits."),
+                   "puissant : rempli, sur l'idée implicite ; r2 (coûts de changement, « pas le choix ») et r3 sont "
+                   "écrits."),
 ]
 
 
@@ -447,7 +450,8 @@ GAP_RE = re.compile(r"[\s,;]*")
 def parse_credit(text) -> float:
     """Crédit d'un critère : 1 (plein), 0.5 (moitié) ou 0 ; ValueError pour toute autre valeur.
 
-    Lit `1`, `0`, `0.5`, `.5`, `0,5`, `½`, `1/2`, `50%`, `demi`, `half`, `moitié`, `plein`… (casse ignorée)."""
+    Lit `1`, `0`, `0.5`, `.5`, `0,5`, `½`, `1/2`, `50%`, `demi`, `half`, `moitié`, `plein`, `rempli`, `absent`…
+    (casse ignorée)."""
     t = str(text).strip().casefold().rstrip(".")
     if t in HALF_WORDS:
         value = HALF
@@ -483,6 +487,7 @@ def parse_credits(raw, q) -> tuple[list[str], dict[str, float]]:
     rubric_ids = ", ".join(r["id"] for r in ql.rubric_of(q))
     text = str(raw or "").replace("*", "").replace("`", "")
     text = re.sub(r"([=:(]\s*\d+),(\d+)", r"\1.\2", text)          # r2=0,5 → r2=0.5 (la virgule sépare sinon)
+    text = HALF_PHRASE_RE.sub("½", text)                                 # r2=à moitié rempli → r2=½
     grades, unknown, problems, pos = {}, [], [], 0
     for m in ITEM_RE.finditer(text):
         if not GAP_RE.fullmatch(text[pos:m.start()]):

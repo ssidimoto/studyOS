@@ -221,7 +221,7 @@ La correction par Claude (automatique à la soumission, ou `review-apply`) peut 
 - `score` = `Σ points × crédit` (1 pour `criteria`, le crédit pour `partial`), arrondi à 0,01 ; les totaux (`by_part`, `by_theme`, `by_concept`, `calibration.claude`) et les stats portent donc des valeurs décimales (x.5). `partial` n'est lu que si `criteria` est une liste ;
 - la couche `self` reste **binaire** (aucun `partial`, jamais lu) ; un `tf` au verdict faux reste plafonné à 0 sur la justification, avec ou sans `partial`.
 
-**`grading.<qid>.result.rubric_credit`** (recalculé par `compute`, jamais édité) : pour une question à barème, `{id du barème: 1 | crédit | 0}` pour **chaque** critère (`1` plein, `0.5` moitié, `0` absent) quand la portion est notée (`rubric_by` = `claude`, `self`, `cap` ou `empty` ; tout à `0` pour les deux derniers), **`null`** tant qu'elle est en attente ; clé absente pour une question sans barème. `GET /api/attempts/<id>` recalcule à la volée : les anciennes tentatives l'exposent aussi, sans que leur fichier change.
+**`grading.<qid>.result.rubric_credit`** (recalculé par `compute`, jamais édité) : pour une question à barème, `{id du barème: 1 | crédit | 0}` pour **chaque** critère (`1` plein, `0.5` moitié, `0` absent) quand la portion est notée (`rubric_by` = `claude`, `self`, `cap` ou `empty` ; tout à `0` pour les deux derniers), **`null`** tant qu'elle est en attente ; clé absente pour une question sans barème. `GET /api/attempts/<id>` recalcule à la volée (fichier inchangé, sauf tentative illisible : retour du fichier tel quel) : les anciennes tentatives exposent aussi `rubric_credit` ; un client replie sur `claude.criteria` / `claude.partial` s'il manque.
 
 **`review.json`** : par question, `partial` à côté de `criteria` : `{"B3": {"criteria": ["r2"], "partial": {"r1": 0.5}, "feedback": "…"}}`. Refusée si `partial` n'est pas un objet, cite un id hors du barème ou déjà dans `criteria`, un crédit hors de ]0,1[ (ou non numérique), s'il est donné sans `criteria`, ou sur une question sans barème ; le score d'une question ne dépasse jamais son barème.
 
@@ -235,7 +235,7 @@ Feedback…
 ```
 
 - `r1` = rempli, `r2=0.5` = à moitié rempli, critère non listé = absent ; `CRITERES: aucun` = aucun crédit ;
-- lecture tolérante (`autograde.parse_credits`, casse et espaces ignorés) : `r2=0.5`, `r2:0.5`, `r2 = 0,5`, `r2 (0.5)`, `r2=½`, `r2 (½)`, `r2=1/2`, `r2=50%`, `r2=demi`, `r2=half` ; `r2=1` = plein ; `r2=0` = ignoré ;
+- lecture tolérante (`autograde.parse_credits`, casse et espaces ignorés) : `r2=0.5`, `r2:0.5`, `r2 = 0,5`, `r2 (0.5)`, `r2=½`, `r2 (½)`, `r2=1/2`, `r2=50%`, `r2=demi`, `r2=half`, `r2=à moitié rempli` (et `r1=rempli`, `r3=absent`) ; `r2=1` = plein ; `r2=0` = ignoré ;
 - **bloc refusé** (la question repart au second essai, avec la raison) : id inconnu, crédit autre que 1, 0.5 ou 0 (le correcteur ne donne jamais 0.25 ni 0.75), valeur illisible, même id donné avec deux niveaux.
 
 **Règles de notation données au correcteur** (`autograde.build_prompt`, mêmes règles que « 3. Noter » de `SKILL.md`) :

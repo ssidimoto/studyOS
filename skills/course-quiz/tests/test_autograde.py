@@ -271,12 +271,15 @@ class TestSelection(unittest.TestCase):
         for raw in ("r1, r2=0.5, r3", "R1 , R2 = 0.5 , R3", "r1; r2:0.5; r3", "r1 r2:0.5 r3", "r1, r2 (0.5), r3",
                     "r1, r2=½, r3", "r1, r2 (½), r3", "r1, r2=1/2, r3", "r1, r2=demi, r3", "r1, r2=Half, r3",
                     "r1, r2=0,5, r3", "r1, r2 = 0.50, r3", "r1, r2=.5, r3", "r1, r2=50%, r3", "**r1, r2=0.5, r3**",
-                    "`r1`, `r2`=0.5, `r3`", "r1, r2=0.5, r3.", "r1, `r2=0.5`, r3 ", "r1,r2=0.5,r3", "R2：0.5".replace("：", ":") + ", r1, r3"):
+                    "`r1`, `r2`=0.5, `r3`", "r1, r2=0.5, r3.", "r1, `r2=0.5`, r3 ", "r1,r2=0.5,r3", "R2:0.5, r1, r3",
+                    "r1, r2 (à moitié rempli), r3", "r1, r2=à moitié, r3", "r1=rempli, r2 = A moitie remplie, r3=rempli",
+                    "r1, r2: moitié, r3=1, r1=1"):
             full, partial = ag.parse_credits(raw, q)
             self.assertEqual((sorted(full), partial), (["r1", "r3"], {"r2": 0.5}), raw)
         self.assertEqual(ag.parse_credits("r3, r1=0.5", q), (["r3"], {"r1": 0.5}))      # ordre d'apparition
         self.assertEqual(ag.parse_credits("r1=1, r2=0, r3=1.0", q), (["r1", "r3"], {}))  # =1 plein, =0 ignoré
         self.assertEqual(ag.parse_credits("r1=1/1, r2=0.0", q), (["r1"], {}))
+        self.assertEqual(ag.parse_credits("r1 (rempli), r2 (absent), r3=absente", q), (["r1"], {}))
         for none in ("aucun", "Aucune", "none", "", "—", "r1=0", "r1=0, r2=0"):
             self.assertEqual(ag.parse_credits(none, q), ([], {}), none)
         self.assertEqual(ag.parse_credits("aucun, r2=0.5", q), ([], {"r2": 0.5}))
@@ -588,6 +591,24 @@ class TestServer(Base):
         self.assertEqual(themes["loss-functions"]["mastery"]["score"], 5.0)              # A3 1 + A4 1.5 + B3 2.5
         self.assertEqual(themes["gradient-descent"]["mastery"]["score"], 7.5)            # A1 1 + A2 2 + B1 2.5 + B2 2
         self.assertEqual(stats["errors"], [])
+
+    def test_get_recomputes_rubric_credit_for_old_attempts(self):
+        """Une tentative écrite avant les demi-points (couche claude sans partial, result sans rubric_credit) expose
+        rubric_credit via GET, sans que son fichier change."""
+        attempt_id, path = self.new_attempt()
+        stored = ql.load_json(path)
+        stored["grading"]["A4"]["claude"] = {"criteria": ["r1"], "score": 1.0, "feedback": "f", "at": "x"}
+        for layers in stored["grading"].values():                                   # fichier « d'avant » : result à 4 clés
+            layers.get("result", {}).pop("rubric_credit", None)
+        ql.write_json_atomic(path, stored)
+        raw = path.read_bytes()
+        self.assertNotIn("rubric_credit", raw.decode())
+        st, got = self.req("GET", f"/api/attempts/{attempt_id}")
+        self.assertEqual(st, 200)
+        result = got["attempt"]["grading"]["A4"]["result"]
+        self.assertEqual((result["score"], result["rubric_credit"]), (1.0, {"r1": 1, "r2": 0}))
+        self.assertEqual(got["attempt"]["grading"]["B3"]["result"]["rubric_credit"], None)   # en attente
+        self.assertEqual(path.read_bytes(), raw)
 
     def test_nothing_to_grade(self):
         res = self.submit(MCQ_ONLY)
