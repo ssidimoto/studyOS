@@ -282,10 +282,18 @@ class TestResultCardSource(unittest.TestCase):
         # le verdict d'une option ne passe jamais par les classes globales .ok / .ko / .mid (couleur de texte)
         self.assertNotRegex(APP_SRC, r'class: `opt-row (ok|ko|mid)')
 
-    def test_src_block_untouched_by_this_feature(self):
-        """Le bloc .src appartient à l'agent « slides » : il doit rester celui de la fondation."""
+    def test_src_block_keeps_text_fallback(self):
+        """Le bloc .src garde la structure de la fondation et son repli texte « Reread ».
+
+        Les slides cliquables (slides.js) remplacent le span .reread par des pastilles, mais seulement
+        quand les slides sont disponibles : sans manifest ni deck, le texte « Reread: … » doit rester
+        affiché tel quel (titres et pages), avec la ligne « Theme: » au-dessus.
+        """
         self.assertIn('card.append(el("p", { class: "src" },', APP_SRC)
         self.assertIn('opts.themeLink ? el("span", {}, "Theme: ", opts.themeLink) : null,', APP_SRC)
+        # le hook des slides s'accroche au span .reread ; son contenu texte reste le repli
+        self.assertIn('el("span", { class: "reread" }, `Reread: ${heads.join("; ")}', APP_SRC)
+        self.assertIn('${ref.pages ? (heads.length ? ` (${ref.pages})` : ref.pages) : ""}', APP_SRC)
 
 
 if __name__ == "__main__":
