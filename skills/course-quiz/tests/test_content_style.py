@@ -1,0 +1,637 @@
+"""Génération de quiz en content_style 2 : plus d'image des slides, explication complète.
+
+Couvre : champ `content_style` (skeleton, validate), lint « slides » et « explication » (erreurs seulement avec
+lint=True ET content_style 2, avertissements sinon, jamais d'erreur sur le chemin serveur), rendu sans « Model answer »,
+CLI `quiz.py validate`, durcissement de `check_label`, non-régression sur les quiz réels (copie, lecture seule).
+
+    python3 -m unittest discover -s tests -p 'test_content_style.py'
+"""
+import copy
+import http.client
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+sys.path.insert(0, str(HERE))
+os.environ.setdefault("QUIZ_AUTOGRADE", "0")
+import quizlib as ql  # noqa: E402
+import render as rd  # noqa: E402
+import serve  # noqa: E402
+import test_quiz as base  # noqa: E402
+
+SCRIPTS = HERE.parent / "scripts"
+QUIZ_PY = SCRIPTS / "quiz.py"
+SLIDE_PROMPT = ("A bar chart on the slides compares a cost leader with potential competitors that all sell at the same price, "
+                "showing the costs and the margin per unit. What does the chart show about the cost leader?")
+
+
+def q_by_id(quiz, qid):
+    return next(q for q in quiz["questions"] if q["id"] == qid)
+
+
+def rubric_holder(q):
+    return q["answer"]["justify"] if q["type"] == "tf" else q["answer"]
+
+
+def style2_quiz():
+    """Fixture propre en content_style 2 : l'explication des questions à barème reprend la réponse modèle (donc plus longue)."""
+    quiz = base.fixture()
+    quiz["content_style"] = 2
+    for q in quiz["questions"]:
+        if q["type"] in ("open", "tf") and ql.rubric_max(q) > 0:
+            q["explanation"] = q["explanation"] + " " + rubric_holder(q)["model_answer"]
+    return quiz
+
+
+def lint_messages(quiz, **kw):
+    errors, warnings, _ = ql.validate(quiz, None, check_note=False, **kw)
+    return errors, warnings
+
+
+def only_lint(msgs, tag="lint "):
+    return [m for m in msgs if tag in m]
+
+
+def run_cli(*args):
+    return subprocess.run([sys.executable, str(QUIZ_PY), *args], capture_output=True, text=True, timeout=60)
+
+
+class TestCheckLabel(unittest.TestCase):
+    VALID = ("W01", "W01-W02", "W01-W07-terms", "W01-W11-weak", "W08-W11-terms", "W01-W03-W05", "W01-v2", "W02-v10",
+             "mon-quiz", "Week 3 draft", "Révision", "slides2", "my-slides", "x" * ql.MAX_LABEL)
+    INVALID = ("a/slides", "x/../y", "..", ".", "../../etc", "/abs", "slides/../W01", "a\\b", "a\x00b", "a\nb", "a\tb", "",
+               "   ", "W01 ", " W01", "W01.", "x" * (ql.MAX_LABEL + 1), "!!!", "…", None, 3, ["W01"], b"W01")
+    RESERVED = ("slides", "SLIDES", "Slides", ".trash", ".hidden", ".cheatsheet-history", "cheatsheet", "Cheatsheet-W01")
+
+    def test_valid_labels_pass(self):
+        for label in self.VALID:
+            self.assertEqual(ql.check_label(label), label)
+
+    def test_path_tricks_refused_as_invalid(self):
+        for label in self.INVALID:
+            with self.assertRaises(ValueError, msg=repr(label)) as cm:
+                ql.check_label(label)
+            self.assertIn("invalide", str(cm.exception), repr(label))
+
+    def test_reserved_names_still_reported_as_reserved(self):
+        for label in self.RESERVED:
+            with self.assertRaises(ValueError, msg=label) as cm:
+                ql.check_label(label)
+            self.assertIn("réservé", str(cm.exception))
+
+    def test_reservation_cannot_be_bypassed_with_a_separator(self):
+        """« a/slides », « x/../slides », « slides/ » : refusés (un seul composant exigé), jamais acceptés comme quiz."""
+        for label in ("a/slides", "x/../slides", "slides/", "./slides", "a/.trash", "a/../.trash", "cheatsheet/x"):
+            with self.assertRaises(ValueError, msg=label):
+                ql.check_label(label)
+
+    def test_is_reserved_label_unchanged(self):
+        """is_reserved_label reste le test d'un NOM de dossier (scan, index) : « », None et les entiers ne sont pas réservés."""
+        for label in ("", None, 3, "W01"):
+            self.assertFalse(ql.is_reserved_label(label), repr(label))
+        self.assertTrue(ql.is_reserved_label("Slides"))
+
+    def test_slot_and_skeleton_refuse_invalid_labels_without_writing(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        course = tmp / "Ma1" / "X"
+        before = sorted(p.relative_to(tmp) for p in tmp.rglob("*"))
+        for label in ("a/slides", "x/../y", "../../out", "a\x00b", ".."):
+            with self.assertRaises(ValueError, msg=repr(label)):
+                ql.slot(course, [1], label, tmp)
+            with self.assertRaises(ValueError, msg=repr(label)):
+                ql.skeleton(course, base.NOTE, [1], label=label, root=tmp, vault=HERE)
+        self.assertEqual(sorted(p.relative_to(tmp) for p in tmp.rglob("*")), before)       # rien n'a été créé
+        self.assertEqual(ql.slot(course, [1], "Week 3 draft", tmp)["label"], "Week 3 draft")
+        for w, expected in (([1], "W01"), ([1, 2], "W01-W02"), ([1, 3, 5], "W01-W03-W05")):
+            self.assertEqual(ql.slot(course, w, None, tmp)["label"], expected)
+
+    def test_cli_refuses_invalid_label(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        course = tmp / "Ma1" / "X"
+        for label in ("a/slides", "x/../y"):
+            res = run_cli("slot", str(course), "--week", "1", "--label", label, "--root", str(tmp))
+            self.assertNotEqual(res.returncode, 0, label)
+            self.assertIn("invalide", res.stderr + res.stdout)
+        self.assertEqual(list(tmp.rglob("*")), [])
+
+
+class TestContentStyleField(unittest.TestCase):
+    def test_skeleton_writes_content_style_2(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        quiz, _ = ql.skeleton(tmp / "Ma1" / "Test", base.NOTE, [1], language="en", root=tmp, vault=HERE)
+        self.assertEqual(quiz["content_style"], 2)
+        self.assertIs(type(quiz["content_style"]), int)
+        keys = list(quiz)
+        self.assertLess(keys.index("language"), keys.index("content_style"))
+        self.assertLess(keys.index("keywords"), keys.index("themes"))
+        self.assertLess(keys.index("themes"), keys.index("concepts"))
+        errors, _, _ = ql.validate(quiz, None, check_note=False, lint=True)
+        self.assertFalse([e for e in errors if "content_style" in e], errors)
+        self.assertTrue(ql.is_style2(quiz))
+
+    def test_valid_values(self):
+        for value in (None, 1, 2):
+            quiz = base.fixture()
+            if value is not None:
+                quiz["content_style"] = value
+            errors, _ = lint_messages(quiz)
+            self.assertEqual(errors, [], value)
+        quiz = base.fixture()
+        quiz["content_style"] = None                       # null JSON = absent
+        self.assertEqual(lint_messages(quiz)[0], [])
+
+    def test_invalid_values_are_errors(self):
+        for value in ("2", 2.0, 3, 0, -1, True, False, [2], {"v": 2}):
+            quiz = base.fixture()
+            quiz["content_style"] = value
+            errors, _ = lint_messages(quiz)
+            self.assertTrue(any("content_style" in e for e in errors), (value, errors))
+
+    def test_is_style2(self):
+        self.assertTrue(ql.is_style2({"content_style": 2}))
+        for quiz in ({}, {"content_style": 1}, {"content_style": "2"}, {"content_style": True}, {"content_style": 2.0}, None, [], "x"):
+            self.assertFalse(ql.is_style2(quiz), quiz)
+
+    def test_student_view_keeps_the_flag(self):
+        self.assertEqual(ql.student_view(style2_quiz())["content_style"], 2)
+        self.assertNotIn("content_style", ql.student_view(base.fixture()))
+
+
+class TestLintSlides(unittest.TestCase):
+    POSITIVES = (
+        SLIDE_PROMPT,                                                             # w04 A5, la question à l'origine de la demande
+        "Which statements about the slides' examples of cost-advantage sources are correct? Select all that apply.",
+        "Which force is positive on the lecture slide?",
+        "According to the lecture slides, what is a core competence?",
+        "Slide 12 shows a cost curve. What does it imply?",
+        "As shown on the slides, the leader keeps a margin.",
+        "As shown in the figure, costs fall with volume.",
+        "as shown in the lecture, the market is a duopoly",
+        "How does the cost leader's position appear in the course chart?",          # w01-w07-terms A40
+        "In the course's figure, what are these two initiatives?",                  # w01-w11-weak A22
+        "In the course’s figure, what are these two initiatives?",                  # apostrophe typographique
+        "Statement: in Porter's generic value chain (the figure of the course), each support activity is attached to one primary one.",
+        "Based on the R output and figure in the course (life expectancy in years on GDP per capita), which intercept is right?",
+        "Which statements match the notes' picture of machine learning among neighbouring fields?",     # ml A3
+        "The note reproduces a chart of the average return on equity by industry. Which sector leads?",  # w02 A1
+        "The note plots US business bankruptcy filings from 2002 to 2011.",
+        "Four losses of the residual e, plotted in the notes: least squares, absolute…",
+        "In the SWOT figure, internal analysis and environmental assessment converge. On what?",        # w01-w07-terms A6
+        "Answer the CEO using the performance-curve figure (types of change) and Lewin's stages.",       # w11 B6
+        "On the figure, which firm has the lowest unit cost?",
+        "In the lecture figure, which curve is steeper?",
+        "The chart above shows three firms.",
+        "Based on the figure below, which firm is the cost leader?",
+        "La figure du cours montre la chaîne de valeur : quelle activité est de soutien ?",
+        "Sur la diapo 12, quelle force est positive ?",
+        "Dans les slides, quel exemple illustre la différenciation ?",
+        "Quelle courbe est tracée dans le graphique du cours ?",
+        "Que montre la figure ci-dessous ?",
+    )
+    NEGATIVES = (
+        "The iterates slide into the saddle point, so only the second weight moves.",       # verbe « to slide » (ml B9)
+        "As the price falls, the demand curve slides to the left. Why?",
+        "The firm's position slides down the learning curve.",
+        "FIAT's net profit returned to positive figures after 2013.",                       # « figures » = des chiffres
+        "The phase table is rounded; for 2017 the detailed figures are Lenovo 15.2 % and Apple 14.8 %.",
+        "Course figures, airlines 2013. Unit cost = total cost ÷ ASK.",
+        "Dell's curve is drawn against the dominant desktop players.",                      # « curve » nu : concept du cours
+        "Which description of that value curve is correct?",
+        "Step 2 draws the value curve of the new offer, to compare it with the industry's.",
+        "On the graph of f, which point is a minimum?",                                      # théorie des graphes / maths
+        "In the graph G, find the shortest path from u to v.",
+        "Draw a class diagram for the library system.",                                      # diagramme de classes UML
+        "The course describes five forces. Which one is added by the Internet?",
+        "The notes mention Porter's article. Which two forces does it rank first?",
+        "Which of these is an image benefit of helping patients?",
+        "A manager says the chart shows growth, so the market is attractive. What is wrong?",  # figure racontée, pas renvoi
+        "The table below shows three firms.",
+        "Using the notes, define a core competence.",
+        "Lecture notes are not the exam.",
+        "What conclusion does the note draw from it?",                                      # « draw a conclusion », pas un dessin
+        "The notes describe three generic strategies.",
+    )
+
+    @staticmethod
+    def hits(prompt, context=None, options=None):
+        q = {"id": "A1", "prompt": prompt}
+        if context:
+            q["context"] = context
+        if options:
+            q["options"] = [{"id": "abcdefgh"[i], "text": t} for i, t in enumerate(options)]
+        return ql.lint_slides(q)
+
+    def test_positives(self):
+        for text in self.POSITIVES:
+            self.assertTrue(self.hits(text), text)
+
+    def test_negatives(self):
+        for text in self.NEGATIVES:
+            self.assertEqual(self.hits(text), [], text)
+
+    def test_fields_scanned_are_prompt_context_and_option_texts(self):
+        self.assertEqual([f for f, _ in self.hits("Q?", context="The slides give the data.")], ["context"])
+        self.assertEqual([f for f, _ in self.hits("Q?", options=["fine", "as on the slides", "fine"])], ["option b"])
+        self.assertEqual([f for f, _ in self.hits(SLIDE_PROMPT, context="slide data")], ["prompt", "context"])
+        (field, excerpts), = self.hits(SLIDE_PROMPT)
+        self.assertIn("on the slides", excerpts[0])                 # extrait avec son contexte, pas le mot seul
+
+    def test_other_fields_never_scanned(self):
+        """explication, retours d'option, réponse modèle, critères, coverage.skipped peuvent citer une slide."""
+        quiz = style2_quiz()
+        q = q_by_id(quiz, "A1")
+        q["explanation"] += " The slide prints 80.8, which is a typo."
+        q["option_feedback"] = {"a": "Tempting because of the slides, but wrong.", "c": "x", "d": "y"}
+        q_by_id(quiz, "A4")["answer"]["model_answer"] += " (see the slides)"
+        q_by_id(quiz, "A4")["answer"]["rubric"][0]["criterion"] += " as on the slide"
+        quiz["coverage"]["skipped"].append({"heading": "Additional notes", "reason": "The notes mention slides only."})
+        self.assertEqual(ql.lint_issues(quiz), [])
+
+    def test_figure_below_needs_data(self):
+        table = "| Firm | Unit cost |\n|---|---|\n| A | 4 |\n| B | 6 |"
+        self.assertTrue(self.hits("Which firm leads on the chart below?"))
+        self.assertEqual(self.hits("Which firm leads on the chart below?", context=table), [])
+        self.assertEqual(self.hits("Which firm leads on the chart below?\n\n" + table), [])
+        self.assertEqual(self.hits("Which firm leads in the diagram below?", context="```\nA -> B\n```"), [])
+        # un renvoi à un support DU COURS reste une faute même avec des données : on ne pointe pas la figure d'origine
+        self.assertTrue(self.hits("In the course chart (data below), which firm leads?", context=table))
+        # le tableau doit être dans prompt ou context, pas dans une option
+        self.assertTrue(self.hits("Which firm leads on the chart below?", options=["| a | b |", "x"]))
+
+    def test_messages_are_tagged_and_documented(self):
+        quiz = style2_quiz()
+        q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT
+        (rule, message), = ql.lint_issues(quiz)
+        self.assertEqual(rule, "slides")
+        for needle in ("question A1 › prompt", "lint slides", "on the slides", "context", "Fictional case", "question-design.md"):
+            self.assertIn(needle, message)
+
+    def test_robust_on_malformed_questions(self):
+        junk = {"questions": [None, 3, "x", {"prompt": 5, "context": ["a"], "options": "abc"}, {"options": [None, 4, {"text": 7}]},
+                              {"id": 9, "prompt": "On the slides", "answer": "no"}, {"type": "open", "answer": {"justify": 1}}]}
+        issues = ql.lint_issues(junk)
+        self.assertEqual([r for r, _ in issues], ["slides"])           # seule la question lisible est signalée, sans exception
+        for bad in (None, [], "x", {"questions": "nope"}, {}):
+            self.assertEqual(ql.lint_issues(bad), [])
+        self.assertEqual(ql.lint_slides("not a dict"), [])
+        self.assertIsNone(ql.lint_explanation(None))
+
+
+class TestLintExplanation(unittest.TestCase):
+    @staticmethod
+    def open_q(n_model, n_expl, qtype="open"):
+        model, expl = " ".join(["word"] * n_model), " ".join(["term"] * n_expl)
+        if qtype == "open":
+            return {"type": "open", "answer": {"model_answer": model, "rubric": []}, "explanation": expl}
+        return {"type": "tf", "answer": {"value": True, "verdict_points": 1, "justify": {"model_answer": model, "rubric": []}},
+                "explanation": expl}
+
+    def test_ratio_threshold_is_70_percent(self):
+        self.assertIsNone(ql.lint_explanation(self.open_q(20, 14)))        # 14 = 70 % : accepté
+        self.assertEqual(ql.lint_explanation(self.open_q(20, 13)), (13, 20))
+        self.assertIsNone(ql.lint_explanation(self.open_q(20, 40)))
+        self.assertEqual(ql.EXPLANATION_RATIO, 0.7)
+
+    def test_tf_uses_justify_model_answer(self):
+        self.assertEqual(ql.lint_explanation(self.open_q(30, 10, "tf")), (10, 30))
+        self.assertIsNone(ql.lint_explanation(self.open_q(30, 30, "tf")))
+
+    def test_short_model_answers_are_exempt(self):
+        self.assertIsNone(ql.lint_explanation(self.open_q(ql.EXPLANATION_MIN_WORDS - 1, 1)))
+        self.assertIsNotNone(ql.lint_explanation(self.open_q(ql.EXPLANATION_MIN_WORDS, 1)))
+
+    def test_not_applicable_to_other_types(self):
+        quiz = base.fixture()
+        for qid in ("A1", "A2", "B2"):
+            self.assertIsNone(ql.lint_explanation(q_by_id(quiz, qid)))
+        tf_no_justify = {"type": "tf", "answer": {"value": True, "verdict_points": 1}, "explanation": "x"}
+        self.assertIsNone(ql.lint_explanation(tf_no_justify))
+        self.assertIsNone(ql.lint_explanation({"type": "open", "answer": {"model_answer": "a " * 30}}))     # pas d'explication
+
+    def test_only_the_length_ratio_counts(self):
+        """Pas de recherche de termes clés par critère (trop fragile) : une explication assez longue passe, quel que soit son contenu."""
+        q = self.open_q(20, 20)
+        q["explanation"] = "completely unrelated words " * 7
+        self.assertIsNone(ql.lint_explanation(q))
+
+
+class TestValidateModes(unittest.TestCase):
+    def test_clean_style2_fixture(self):
+        errors, warnings, _ = ql.validate(style2_quiz(), None, check_note=True, lint=True)
+        self.assertEqual((errors, warnings), ([], []))
+
+    def test_slide_question_style2_lint_is_an_error(self):
+        quiz = style2_quiz()
+        q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT
+        errors, warnings = lint_messages(quiz, lint=True)
+        self.assertEqual(len(only_lint(errors, "lint slides")), 1, errors)
+        self.assertIn("question A1 › prompt", errors[0])
+        self.assertEqual(only_lint(warnings), [])
+
+    def test_slide_question_without_lint_is_a_warning(self):
+        quiz = style2_quiz()
+        q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT
+        for kw in ({}, {"lint": False}):
+            errors, warnings = lint_messages(quiz, **kw)
+            self.assertEqual(errors, [], kw)
+            self.assertEqual(len(only_lint(warnings, "lint slides")), 1, kw)
+
+    def test_old_quiz_only_warns_even_with_lint(self):
+        for style in (None, 1):
+            quiz = base.fixture()
+            if style:
+                quiz["content_style"] = style
+            q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT
+            for lint in (False, True):
+                errors, warnings = lint_messages(quiz, lint=lint)
+                self.assertEqual(errors, [], (style, lint))
+                self.assertEqual(len(only_lint(warnings, "lint slides")), 1, (style, lint))
+
+    def test_explanation_rule_only_in_style2(self):
+        quiz = base.fixture()                           # explications plus courtes que les réponses modèles (ancien format normal)
+        quiz["content_style"] = 2
+        errors, warnings = lint_messages(quiz, lint=True)
+        flagged = {re.search(r"question (\w+)", e).group(1) for e in only_lint(errors, "lint explication")}
+        self.assertEqual(flagged, {"B1", "B3"})              # A4 : 12 mots (math compris) pour 16, soit 75 % : accepté
+        errors, warnings = lint_messages(quiz)          # lint=False : avertissements, pas d'erreur
+        self.assertEqual(errors, [])
+        self.assertEqual(len(only_lint(warnings, "lint explication")), 2)
+        old = base.fixture()
+        for lint in (False, True):
+            errors, warnings = lint_messages(old, lint=lint)
+            self.assertEqual((errors, warnings), ([], []), "ancien format : aucune règle d'explication")
+
+    def test_explanation_message_documents_the_rule(self):
+        quiz = base.fixture()
+        quiz["content_style"] = 2
+        errors, _ = lint_messages(quiz, lint=True)
+        msg = next(e for e in errors if "question B3" in e)
+        for needle in ("lint explication", "9 mots pour 22", "model_answer", "70 %", "question-design.md"):
+            self.assertIn(needle, msg)
+
+    def test_both_rules_together(self):
+        quiz = base.fixture()
+        quiz["content_style"] = 2
+        q_by_id(quiz, "A2")["prompt"] = "Select all that apply on the slides."
+        errors, _ = lint_messages(quiz, lint=True)
+        self.assertEqual(len(only_lint(errors, "lint slides")), 1)
+        self.assertEqual(len(only_lint(errors, "lint explication")), 2)
+
+    def test_lint_never_changes_the_other_diagnostics(self):
+        quiz = style2_quiz()
+        q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT
+        q_by_id(quiz, "A2")["answer"]["correct"] = ["a", "b", "c", "d"]       # une vraie erreur de schéma
+        e0, w0 = lint_messages(quiz)
+        e1, w1 = lint_messages(quiz, lint=True)
+        self.assertEqual([e for e in e1 if "lint" not in e], e0)
+        self.assertEqual([w for w in w0 if "lint" not in w], [w for w in w1 if "lint" not in w])
+
+    def test_check_note_path_still_works(self):
+        errors, warnings, info = ql.validate(style2_quiz(), None, check_note=True, lint=True)
+        self.assertEqual(info["coverage"], {"leaves": 3, "covered": 3, "skipped": 0})
+
+
+class TestServerPathNeverLints(unittest.TestCase):
+    """Un faux positif du lint ne doit jamais rendre un quiz injouable : GET /api/quizzes/<id> répond 422 à toute erreur et
+    index() marque le quiz en erreur. Seule la CLI `quiz.py validate` passe lint."""
+
+    def test_no_server_side_caller_lints(self):
+        callers = {p.name: p.read_text(encoding="utf-8") for p in SCRIPTS.glob("*.py")}
+        for name, src in callers.items():
+            if name in ("quizlib.py", "quiz.py"):
+                continue
+            self.assertNotIn("lint", src.replace("lint_issues", "").replace("lint_slides", ""), name)
+        for call in re.findall(r"(?<!def )\bvalidate\((?:quiz|entry)[^)]*\)", callers["quizlib.py"]):      # index() : jamais de lint
+            self.assertNotIn("lint", call)
+        calls = re.findall(r"ql\.validate\([^)]*\)", callers["quiz.py"])
+        self.assertEqual(len(calls), 3)                                   # validate, render, regrade
+        self.assertEqual([c for c in calls if "lint" in c], ["ql.validate(quiz, path, check_note=not args.no_note, lint=not args.no_lint)"])
+        for name in ("serve.py", "stats.py", "autograde.py"):
+            for call in re.findall(r"validate\([^)]*\)", callers[name]):
+                self.assertNotIn("lint", call, name)
+
+    def test_style2_quiz_with_slide_prompt_stays_playable(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        quiz = base.fixture()
+        quiz["content_style"] = 2
+        q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT                      # lint + explications courtes : erreurs en CLI seulement
+        qdir = tmp / "Ma1" / "Test" / "quizzes" / "W01"
+        qdir.mkdir(parents=True)
+        ql.write_json_atomic(qdir / "quiz.json", quiz)
+        self.assertGreater(len(lint_messages(quiz, lint=True)[0]), 0)
+
+        entry = ql.index(tmp)["courses"][0]["quizzes"][0]
+        self.assertIsNone(entry["error"])
+
+        os.environ["QUIZ_QUIET"] = "1"
+        server = serve.make_server(tmp, 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+
+        def call(method, path, body=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            headers = {"Host": f"127.0.0.1:{port}"}
+            data = None
+            if body is not None:
+                data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+            c.request(method, path, body=data, headers=headers)
+            r = c.getresponse()
+            raw = r.read()
+            c.close()
+            return r.status, json.loads(raw)
+
+        status, view = call("GET", "/api/quizzes/ma1-test-w01")
+        self.assertEqual(status, 200, view)
+        self.assertEqual(view["content_style"], 2)
+        status, res = call("POST", "/api/quizzes/ma1-test-w01/attempts", {"answers": {"A1": {"choice": "b"}}})
+        self.assertEqual(status, 201, res)
+
+
+class TestRenderStyle(unittest.TestCase):
+    MODEL_A4 = "Squaring the error gives large errors a disproportionate weight"
+    MODEL_B1 = "step size"
+
+    def test_style2_has_no_model_answer(self):
+        quiz = base.fixture()
+        quiz["content_style"] = 2
+        cmd = rd.correction_md(quiz)
+        self.assertNotIn("**Model answer**", cmd)
+        self.assertNotIn(self.MODEL_A4, cmd)                              # open
+        self.assertNotIn(rubric_holder(q_by_id(quiz, "B1"))["model_answer"], cmd)       # tf justifié
+        self.assertNotIn(rubric_holder(q_by_id(quiz, "B3"))["model_answer"], cmd)
+        self.assertEqual(cmd.count("**Grading rubric**"), 3)              # le barème reste
+        self.assertIn("Mentions that errors are squared", cmd)
+        self.assertEqual(cmd.count("**Explanation**"), 7)                 # l'explication reste, pour les 7 questions
+        self.assertIn("A \\$100 error counts", cmd)
+
+    def test_absent_or_1_keeps_the_model_answer(self):
+        for style in (None, 1):
+            quiz = base.fixture()
+            if style:
+                quiz["content_style"] = style
+            cmd = rd.correction_md(quiz)
+            self.assertEqual(cmd.count("**Model answer**"), 3, style)
+            self.assertIn(self.MODEL_A4, cmd)
+
+    def test_french_label(self):
+        quiz = base.fixture()
+        quiz["language"] = "fr"
+        self.assertIn("**Réponse modèle**", rd.correction_md(quiz))
+        quiz["content_style"] = 2
+        self.assertNotIn("Réponse modèle", rd.correction_md(quiz))
+        self.assertIn("**Barème**", rd.correction_md(quiz))
+
+    def test_quiz_md_is_unchanged(self):
+        old, new = base.fixture(), base.fixture()
+        new["content_style"] = 2
+        self.assertEqual(rd.quiz_md(old), rd.quiz_md(new))
+        self.assertNotIn("Squaring the error", rd.quiz_md(new))
+
+    def test_other_parts_of_correction_are_unchanged(self):
+        old, new = base.fixture(), base.fixture()
+        new["content_style"] = 2
+        strip = lambda md: re.sub(r"\*\*Model answer\*\*:\n\n[^\n]*\n\n", "", md)       # noqa: E731
+        self.assertEqual(strip(rd.correction_md(old)), rd.correction_md(new))
+
+
+class TestCliValidate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def write(self, quiz):
+        path = self.tmp / "quiz.json"
+        ql.write_json_atomic(path, quiz)
+        return str(path)
+
+    def test_clean_style2_exit_0(self):
+        res = run_cli("validate", self.write(style2_quiz()), "--no-note")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertIn("règles « slides » et « explication » en erreurs", res.stdout)
+
+    def test_style2_slide_question_exit_1(self):
+        quiz = style2_quiz()
+        q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT
+        res = run_cli("validate", self.write(quiz), "--no-note")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("ERREUR: question A1 › prompt: lint slides", res.stdout)
+        self.assertIn("1 erreur(s)", res.stdout)
+
+    def test_style2_short_explanation_exit_1(self):
+        quiz = base.fixture()
+        quiz["content_style"] = 2
+        res = run_cli("validate", self.write(quiz), "--no-note")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertEqual(res.stdout.count("lint explication"), 2)
+
+    def test_no_lint_downgrades_to_warnings(self):
+        quiz = style2_quiz()
+        q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT
+        res = run_cli("validate", self.write(quiz), "--no-note", "--no-lint")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertIn("ATTENTION: question A1 › prompt: lint slides", res.stdout)
+        self.assertIn("désactivé (--no-lint)", res.stdout)
+
+    def test_old_quiz_exit_0_with_warning(self):
+        quiz = base.fixture()
+        q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT
+        res = run_cli("validate", self.write(quiz), "--no-note")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertIn("ATTENTION: question A1 › prompt: lint slides", res.stdout)
+        self.assertNotIn("Lint content_style 2", res.stdout)
+
+    def test_render_and_regrade_do_not_lint(self):
+        quiz = style2_quiz()
+        q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT
+        path = self.write(quiz)
+        res = run_cli("render", path)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        correction = (self.tmp / "correction.md").read_text(encoding="utf-8")
+        self.assertNotIn("**Model answer**", correction)
+        self.assertEqual(run_cli("regrade", path).returncode, 0)
+
+
+class TestRealQuizzes(unittest.TestCase):
+    """Non-régression sur les quiz réels (quiz.json seuls, COPIÉS dans une racine temporaire ; la source n'est jamais modifiée)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.entries = []
+        for entry in ql.scan(ql.EPFL_ROOT):
+            if entry["quiz"] is None:
+                continue
+            target = cls.tmp / entry["path"].relative_to(ql.EPFL_ROOT)
+            target.parent.mkdir(parents=True)
+            shutil.copy2(entry["path"], target)
+            cls.entries.append(ql.load_json(target))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, True)
+
+    def setUp(self):
+        if not self.entries:
+            self.skipTest("aucun quiz réel sous ql.EPFL_ROOT")
+
+    def test_existing_labels_stay_valid(self):
+        labels = {p.parent.name for pattern in ("*/quizzes/*/quiz.json", "*/*/quizzes/*/quiz.json") for p in self.tmp.glob(pattern)}
+        self.assertTrue(labels)
+        for label in labels:
+            self.assertEqual(ql.check_label(label), label)
+        for quiz in self.entries:
+            self.assertEqual(ql.check_label(quiz["scope"]["label"]), quiz["scope"]["label"])
+
+    def test_lint_adds_no_error_to_unflagged_quizzes(self):
+        """Sans content_style 2, lint=True et lint=False donnent les mêmes erreurs (donc aucune nouvelle erreur), et la règle
+        d'explication ne produit aucun avertissement."""
+        for quiz in self.entries:
+            if ql.is_style2(quiz):
+                continue
+            e0, w0, _ = ql.validate(quiz, None, check_note=False)
+            e1, w1, _ = ql.validate(quiz, None, check_note=False, lint=True)
+            self.assertEqual(e0, e1, quiz["id"])
+            self.assertEqual(w0, w1, quiz["id"])
+            self.assertEqual(only_lint(w0, "lint explication"), [], quiz["id"])
+            for w in only_lint(w0, "lint slides"):
+                self.assertRegex(w, r"^question [AB]\d+ › (prompt|context|option [a-h]): lint slides", quiz["id"])
+
+    def test_style2_real_quizzes_pass_the_lint(self):
+        """Un quiz réel déjà migré en content_style 2 (migration démo de ma1-corpstrat-w04) doit passer `quiz.py validate`."""
+        for quiz in self.entries:
+            if ql.is_style2(quiz):
+                errors, _, _ = ql.validate(quiz, None, check_note=False, lint=True)
+                self.assertEqual(errors, [], quiz["id"])
+
+    def test_slide_hits_are_image_questions(self):
+        """Les avertissements « slides » visent des questions qui renvoient réellement à une slide ou à une figure : chaque
+        extrait contient un mot d'image ou de slide, jamais le verbe « slide » ou un nombre « figures »."""
+        word = re.compile(r"slide|diapo|chart|graph|diagram|plot|picture|image|illustration|figure|note|lecture|course|cours|schéma|"
+                          r"graphique|courbe|reproduce|draw|depict", re.I)
+        for quiz in self.entries:
+            if ql.is_style2(quiz):
+                continue
+            for q in quiz["questions"]:
+                for _field, hits in ql.lint_slides(q):
+                    for h in hits:
+                        self.assertRegex(h, word, (quiz["id"], q["id"]))
+                        self.assertNotRegex(h, r"(?i)slides?\s+(into|down|up|along|off|back|toward)", (quiz["id"], q["id"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

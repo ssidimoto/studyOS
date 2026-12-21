@@ -40,6 +40,10 @@ SKIP_DIRS = {".obsidian", ".git", ".trash", "node_modules", ".claude"}
 # Noms de dossier de <cours>/quizzes/ qui ne sont PAS des quiz : slides (PDF copiés), corbeille, cheat sheet et son
 # historique. Jamais un label de quiz ; tout nom qui commence par « . » ou « cheatsheet » l'est aussi.
 RESERVED_LABELS = {"slides", ".trash", "cheatsheet", ".cheatsheet-history"}
+# Format de contenu d'un quiz (champ facultatif `quiz.content_style`, schema.md) : 2 = nouveaux quiz (explication complète
+# qui remplace la réponse modèle à l'affichage, aucune question sur une image des slides) ; absent ou 1 = ancien format.
+CONTENT_STYLE = 2
+CONTENT_STYLES = (1, CONTENT_STYLE)
 
 
 def is_reserved_label(label):
@@ -51,8 +55,31 @@ def is_reserved_label(label):
     return name in RESERVED_LABELS or name.startswith(".") or name.startswith("cheatsheet")
 
 
+MAX_LABEL = 64
+
+
 def check_label(label):
-    """Refuse (ValueError en français) un label de quiz réservé ; renvoie le label sinon."""
+    """Refuse (ValueError en français) un label de quiz invalide ou réservé ; renvoie le label sinon.
+
+    Un label nomme UN SEUL dossier sous quizzes/ : ni séparateur (`/`, `\\`), ni `.` / `..`, ni caractère de contrôle
+    (octet nul compris), ni espace ou point en bordure, non vide, ≤ MAX_LABEL caractères, avec au moins une lettre ou
+    un chiffre (l'id du quiz en dérive par slugify). La réservation (RESERVED_LABELS, « . » initial, cheatsheet…) se teste
+    ensuite sur ce composant unique, sans tenir compte de la casse : « a/slides » ou « x/../y » ne la contournent plus."""
+    if not isinstance(label, str):
+        raise ValueError(f"label invalide ({label!r}) : une chaîne est attendue")
+    shown = label.encode("unicode_escape").decode("ascii")[:80]
+    if not label.strip():
+        raise ValueError("label invalide : vide")
+    if len(label) > MAX_LABEL:
+        raise ValueError(f"label invalide « {shown} » : plus de {MAX_LABEL} caractères")
+    if any(ord(c) < 32 or ord(c) == 127 for c in label):
+        raise ValueError(f"label invalide « {shown} » : caractère de contrôle (octet nul, retour à la ligne…)")
+    if "/" in label or "\\" in label or label in (".", ".."):
+        raise ValueError(f"label invalide « {shown} » : un label nomme un seul dossier (ni « / », ni « \\ », ni « . » / « .. »)")
+    if label != label.strip() or label.endswith("."):
+        raise ValueError(f"label invalide « {shown} » : ni espace en bordure, ni point final")
+    if not slugify(label):
+        raise ValueError(f"label invalide « {shown} » : au moins une lettre ou un chiffre est requis")
     if is_reserved_label(label):
         raise ValueError(f"label « {label} » réservé : un quiz ne peut s'appeler ni slides, ni cheatsheet…, ni commencer par "
                          "« . » (ces dossiers de quizzes/ contiennent les slides, la cheat sheet et la corbeille) — "
@@ -531,6 +558,8 @@ def slot(course_dir, weeks=None, label=None, root=EPFL_ROOT):
     for v in range(1, 100):
         name = label if v == 1 else f"{label}-v{v}"
         d = base / name
+        if d.parent != base:        # ceinture et bretelles : check_label garantit déjà un seul composant
+            raise ValueError(f"label invalide « {label} » : le dossier du quiz sortirait de quizzes/")
         attempts = sorted((d / "attempts").glob("*.json")) if d.is_dir() else []
         if d.exists() and attempts:
             continue
@@ -571,6 +600,7 @@ def skeleton(course_dir, note, weeks=None, line_ranges=None, language="en", cour
         "errata": [],
         "title": title or "",
         "language": language,
+        "content_style": CONTENT_STYLE,
         "created_at": now_iso(),
         "course": {"id": slugify(course_dir.name), "name": course_name or course_dir.name,
                    "semester": semester, "dir": str(rel), "moc": moc},
@@ -929,8 +959,146 @@ def _check_themes(quiz, concept_ids, errors, warnings):
     return out
 
 
-def validate(quiz, quiz_path=None, check_note=True):
-    """(erreurs, avertissements, infos)."""
+# --------------------------------------------------------------------------- lint du contenu (content_style 2)
+#
+# Règles HEURISTIQUES de génération (question-design.md § « Figures, graphiques et slides » et « Explication complète »).
+# Elles tolèrent des faux positifs : elles ne sont donc des ERREURS que dans `quiz.py validate` (lint=True) et pour un quiz
+# `content_style == 2` ; partout ailleurs (serveur, index, regrade, render, ancien quiz) elles restent des AVERTISSEMENTS,
+# car GET /api/quizzes/<id> répond 422 à toute erreur et index() marque le quiz en erreur : un faux positif rendrait
+# un quiz injouable. Jamais d'appel à validate(lint=True) hors de la CLI quiz.py validate.
+
+EXPLANATION_RATIO = 0.7        # explication < 70 % des mots de la réponse modèle → trop courte
+EXPLANATION_MIN_WORDS = 12     # en dessous, une réponse modèle est trop courte pour que le ratio ait un sens
+
+_FIG = r"(?:figure|(?:chart|graph|diagram|plot|picture|illustration|image)s?)"   # « figures » seul = des chiffres
+_SRC = r"(?:course|lecture|notes?)"                                               # pas « class » (class diagram UML)
+_FIG_FR = r"(?:figure|graphique|schéma|courbe|image|illustration)s?"
+# Règles toujours fautives : la question renvoie à un support que l'élève n'a pas.
+LINT_SLIDE_RULES = (
+    ("slide", re.compile(r"\b(?:slides?|diapos?|diapositives?)\b(?!\s+(?:into|toward|towards|down|up|along|off|back|across"
+                         r"|past|over|out|apart|away|around|through|to)\b)", re.I)),          # le verbe « to slide » est exclu
+    ("figure du cours", re.compile(rf"\b{_SRC}(?:['’]s?)?\s+{_FIG}\b", re.I)),                  # course chart, course's figure, notes' picture
+    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:of|in|from|on)\s+(?:the|this|our)\s+(?:course|lecture|notes?)\b", re.I)),
+    ("figure du cours", re.compile(r"\bas\s+(?:shown|seen|illustrated|depicted|drawn|plotted)\s+(?:on|in)\s+(?:the|this|our)\s+"
+                                   r"(?:course|lecture)\b", re.I)),
+    ("figure du cours", re.compile(r"\b(?:the|this)\s+(?:notes?|lecture|course)\s+(?:reproduces?|plots?|plotted|depicts?)\b"
+                                   r"|\b(?:plotted|drawn|depicted|reproduced)\s+in\s+the\s+(?:notes?|lecture|course)\b", re.I)),
+    ("figure du cours", re.compile(rf"\b(?:la|le|les|cette|ce)\s+{_FIG_FR}\s+(?:du|de la|des)\s+(?:cours|polycopié|notes?|lecture|support"
+                                   r"|présentation)\b", re.I)),
+)
+# Règles qui ne s'appliquent qu'en l'absence de données dans l'énoncé (tableau Markdown ou bloc ``` dans prompt/context) :
+# « the chart below » est légitime si le tableau est là.
+LINT_FIGURE_RULES = (
+    ("figure sans données", re.compile(r"\bon\s+the\s+(?:figure|chart|diagram)\b", re.I)),
+    ("figure sans données", re.compile(r"\bas\s+(?:shown|seen|illustrated|depicted|drawn|plotted)\s+(?:on|in)\s+(?:the|this|our)\s+"
+                                       r"(?:figure|chart|graph|diagram|plot)\b", re.I)),
+    ("figure sans données", re.compile(r"\b(?:the|this|following)\s+(?:figure|chart|graph|diagram|plot|picture|image)\s+(?:above|below)\b", re.I)),
+    ("figure sans données", re.compile(rf"\b(?:la|le|cette|ce)\s+{_FIG_FR}\s+ci-(?:dessus|dessous)\b", re.I)),
+    ("figure sans données", re.compile(r"\b(?:in|on|from|of)\s+the\s+(?-i:(?:[A-Z][\w&'’-]*\s+){1,3})(?:figure|chart|diagram)\b", re.I)),
+    ("figure sans données", re.compile(r"\b(?:using|use|apply|applying|reading|read|refer(?:ring)?\s+to|according\s+to|based\s+on|from)\s+"
+                                       r"(?:the|this)\s+(?:[\w-]+\s+){0,3}(?:figure|chart|diagram)\b", re.I)),
+    ("figure sans données", re.compile(rf"\b(?:sur|dans)\s+(?:la|le|cette|ce)\s+{_FIG_FR}\b", re.I)),
+)
+_DATA = re.compile(r"^\s*\|.*\|.*$|```", re.MULTILINE)   # ligne de tableau Markdown ou bloc de code
+
+
+def _question_texts(q):
+    """[(champ, texte)] de ce que l'élève lit pour répondre : prompt, context, textes des options. Ni l'explication, ni
+    les retours, ni le barème (une correction peut citer une slide : « la slide imprime 222, c'est une coquille »)."""
+    out = [("prompt", q.get("prompt")), ("context", q.get("context"))]
+    out += [(f"option {o.get('id')}", o.get("text")) for o in q.get("options") or [] if isinstance(o, dict)]
+    return [(name, t) for name, t in out if isinstance(t, str) and t.strip()]
+
+
+def _excerpt(text, start, end, pad=28):
+    """Le passage text[start:end] avec ~`pad` caractères de contexte de chaque côté (mots entiers), espaces normalisés."""
+    a, b = max(0, start - pad), min(len(text), end + pad)
+    while 0 < a < start and not text[a - 1].isspace():              # ne pas couper un mot : avancer jusqu'à un début de mot
+        a += 1
+    while len(text) > b > end and not text[b].isspace():             # …et reculer jusqu'à une fin de mot
+        b -= 1
+    return ("… " if a > 0 else "") + " ".join(text[a:b].split()) + (" …" if b < len(text) else "")
+
+
+def lint_slides(q):
+    """Renvois d'une question à une slide ou à une figure du cours, dans prompt / context / options :
+    [(champ, [extraits…])]. Voir LINT_SLIDE_RULES / LINT_FIGURE_RULES."""
+    if not isinstance(q, dict):
+        return []
+    texts = _question_texts(q)
+    has_data = any(_DATA.search(t) for name, t in texts if name in ("prompt", "context"))
+    rules = LINT_SLIDE_RULES + (() if has_data else LINT_FIGURE_RULES)
+    found = []
+    for name, text in texts:
+        spans = sorted(m.span() for _label, rx in rules for m in rx.finditer(text))
+        merged = []
+        for a, b in spans:                                   # plusieurs règles sur le même passage : un seul extrait
+            if merged and a < merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        hits = list(dict.fromkeys(_excerpt(text, a, b) for a, b in merged))
+        if hits:
+            found.append((name, hits))
+    return found
+
+
+def lint_explanation(q):
+    """Explication d'une question à barème (open, tf justifié) nettement plus courte que la réponse modèle, dans le
+    rapport (nb de mots de l'explication, nb de mots de la réponse modèle) ; None si la règle ne s'applique pas ou est
+    respectée. Seul le ratio de longueur est testé (chercher des termes clés par critère serait trop fragile)."""
+    if not isinstance(q, dict) or q.get("type") not in ("open", "tf"):
+        return None
+    ans = q.get("answer") if isinstance(q.get("answer"), dict) else {}
+    holder = ans.get("justify") if q.get("type") == "tf" else ans
+    if not isinstance(holder, dict) or not isinstance(holder.get("model_answer"), str) or not isinstance(q.get("explanation"), str):
+        return None
+    n_model, n_expl = len(WORD.findall(holder["model_answer"])), len(WORD.findall(q["explanation"]))
+    if n_model >= EXPLANATION_MIN_WORDS and n_expl < EXPLANATION_RATIO * n_model:
+        return n_expl, n_model
+    return None
+
+
+def lint_issues(quiz):
+    """[(règle, message)] du lint, règle ∈ {"slides", "explication"}. La règle « slides » vaut pour tout quiz ; la règle
+    « explication » seulement pour content_style 2 (dans l'ancien format l'explication reste distincte de la réponse
+    modèle, affichée à part : une explication plus courte y est normale). Ne lève jamais, même sur un quiz malformé."""
+    out = []
+    style2 = is_style2(quiz)
+    for q in (quiz.get("questions") if isinstance(quiz, dict) and isinstance(quiz.get("questions"), list) else []):
+        if not isinstance(q, dict):
+            continue
+        qid = q.get("id") if isinstance(q.get("id"), str) else "?"
+        for field, hits in lint_slides(q):
+            quoted = " ; ".join(f"« {h} »" for h in hits[:3])
+            out.append(("slides", f"question {qid} › {field}: lint slides — renvoi à une slide ou à une figure du cours ({quoted}). "
+                                  "Écrire les données dans le context (tableau, valeurs, scénario *Fictional case*) et demander de les "
+                                  "interpréter avec les notions du cours, jamais de décrire ou retrouver une image "
+                                  "(question-design.md § Figures, graphiques et slides)"))
+        if style2:
+            short = lint_explanation(q)
+            if short:
+                out.append(("explication", f"question {qid} › explanation: lint explication — {short[0]} mots pour {short[1]} dans "
+                                           f"model_answer (< {EXPLANATION_RATIO * 100:.0f} %). En content_style 2 l'explication est la correction "
+                                           "complète lue seule : elle reprend chaque critère et chaque point de la réponse modèle "
+                                           "(question-design.md § Explication complète)"))
+    return out
+
+
+def is_style2(quiz):
+    """Vrai si le quiz suit le format de contenu 2 (`content_style: 2`, entier). Absent, 1 ou autre : ancien format."""
+    if not isinstance(quiz, dict):
+        return False
+    v = quiz.get("content_style")
+    return type(v) is int and v == CONTENT_STYLE
+
+
+def validate(quiz, quiz_path=None, check_note=True, lint=False):
+    """(erreurs, avertissements, infos).
+
+    `lint` : durcit les règles heuristiques de contenu (lint_issues) en ERREURS pour un quiz `content_style: 2`.
+    Faux par défaut : tout appelant serveur (GET /api/quizzes, index, POST de tentative), render et regrade les voient
+    en AVERTISSEMENTS, de sorte qu'un faux positif ne rende jamais un quiz injouable. Seule `quiz.py validate` passe True."""
     errors, warnings, info = [], [], {}
     if not isinstance(quiz, dict):
         return ["le fichier doit contenir un objet JSON"], [], info
@@ -954,6 +1122,9 @@ def validate(quiz, quiz_path=None, check_note=True):
         errors.append("source {note, ranges, sha256} incomplet")
     if not isinstance(quiz.get("errata", []), list):
         errors.append("errata doit être une liste")
+    if quiz.get("content_style") is not None and not (type(quiz["content_style"]) is int and quiz["content_style"] in CONTENT_STYLES):
+        errors.append(f"content_style doit valoir {CONTENT_STYLE} (explication complète, aucune image des slides) "
+                      f"ou 1 (ancien format), ou être absent ; reçu {quiz['content_style']!r}")
 
     concepts = quiz.get("concepts")
     concept_ids = set()
@@ -1001,6 +1172,10 @@ def validate(quiz, quiz_path=None, check_note=True):
                 errors.append(f"id de question dupliqué {q['id']}")
             seen.add(q["id"])
     qs = [q for q in questions if isinstance(q, dict) and q.get("type") in TYPES and _num(q.get("points"))]
+
+    # lint du contenu : erreurs seulement pour un quiz content_style 2 vérifié par la CLI, avertissements sinon
+    for _rule, message in lint_issues(quiz):
+        (errors if lint and is_style2(quiz) else warnings).append(message)
 
     # thématiques des questions
     for q in questions:

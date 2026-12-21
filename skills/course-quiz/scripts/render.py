@@ -248,7 +248,8 @@ def correction_md(quiz):
             if holder and holder.get("rubric"):
                 if q["type"] == "tf":
                     out += [f"*{T['verdict']}{T['c']} {pts(ans['verdict_points'], T)}{T['sep']}{T['justify']}{T['c']} {pts(ql.rubric_max(q), T)} ({T['cap']})*", ""]
-                out += [f"**{T['model']}**{T['c']}", "", holder["model_answer"].strip(), ""]
+                if not ql.is_style2(quiz):      # content_style 2 : l'explication est la correction complète, sans réponse modèle
+                    out += [f"**{T['model']}**{T['c']}", "", holder["model_answer"].strip(), ""]
                 out += [f"**{T['rubric']}**{T['c']}", ""] + rubric_table(holder, T) + [""]
             out += [source_line(q, T, themes), ""]
     return "\n".join(out).rstrip() + "\n"
