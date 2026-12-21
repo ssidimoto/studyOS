@@ -107,7 +107,7 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
   "schema_version": 1,
   "attempt_id": "ma1-corpstrat-w02@20260915-183012",
   "quiz_id": "ma1-corpstrat-w02", "quiz_revision": 1, "quiz_sha256": "…",
-  "started_at": "…", "submitted_at": "…", "duration_s": 2710,
+  "started_at": "…", "submitted_at": "…", "duration_s": 2710, "duration_kind": "active",
   "status": "submitted | self_graded | reviewed",
   "parts": ["core", "deep"],
   "hints": {"B4": 2},
@@ -229,16 +229,17 @@ La query string ne compte pas pour le routage de la coquille : `/q/<id>/concept?
 | `PUT /api/prefs` | corps `{archived: [slug, …]}` → `200 {archived}` (liste dédoublonnée dans l'ordre) ; chaque slug `^[A-Za-z0-9_.:-]{1,120}$`, au plus 500, sinon 400 ; écriture atomique sous verrou, champs inconnus du fichier conservés ; mêmes garanties que les autres écritures (Host, Origin, 415, 413) |
 | `GET /api/index` | `{schema_version, root, generated_at, courses: [{key, id, name, semester, quizzes: [Q]}]}` |
 | `GET /api/quizzes/<id>` | vue élève : sans `answer`, `explanation`, `option_feedback`, `source_ref`, `concepts`, `skill`, `theme` (par question), `coverage`, `errata` ; avec `themes: [{id, label}]`, `keywords`, `part_summary`, `estimated_minutes`, `max_points` ; 422 si quiz invalide |
-| `POST /api/quizzes/<id>/attempts` | corps `{started_at, quiz_revision?, answers, parts? \| part?, hints?}` → `201 {attempt_id, status, totals, parts, autograde?}` ; `parts` absent = les deux ; partie inconnue → 400 ; `autograde` présent si la correction automatique a été lancée |
+| `POST /api/quizzes/<id>/attempts` | corps `{started_at, active_s?, quiz_revision?, answers, parts? \| part?, hints?}` → `201 {attempt_id, status, totals, parts, autograde?}` ; `parts` absent = les deux ; partie inconnue → 400 ; `autograde` présent si la correction automatique a été lancée ; `active_s` : temps actif en secondes (voir « Temps actif et corbeille ») |
+| `DELETE /api/quizzes/<id>` | déplace le dossier du quiz dans `<cours>/quizzes/.trash/` (rien n'est supprimé) → `200 {quiz_id, trashed_to, attempts}` ; 404 id inconnu ; 409 correction automatique en cours sur une de ses tentatives ; corps ignoré ; Host et Origin vérifiés comme toute écriture |
 | `GET /api/attempts/<attempt_id>` | `{attempt, quiz (complet, + estimated_minutes, part_summary), quiz_changed, note_status, autograde}` ; `attempt` recalculé par `compute` à la volée (fichier non réécrit) ; `autograde` : état de la correction automatique, `null` si aucune depuis le démarrage du serveur |
 | `PATCH /api/attempts/<attempt_id>/self` | corps `{grades: {qid: {criteria: [...] \| null}}}` → `{attempt}` ; qid hors périmètre → 400 (ancienne auto-correction, plus utilisée par la page) |
 | `POST /api/attempts/<attempt_id>/review` | corps `{}` → `202 {autograde}` : (re)lance la correction automatique des réponses rédigées pas encore notées ; 404 tentative inconnue ; 409 correction déjà en file ou en cours, ou review complète déjà là (`claude_review`) ; 422 plus aucune réponse rédigée à noter |
 | `GET /api/stats` | `{schema_version: 1, generated_at, levels: {maitrise: 80, en_cours: 50}, kpis, semesters: [...], errors: [{path, error}]}` (`scripts/stats.py`, `build(root)`) ; `errors` liste les quiz ou tentatives illisibles, ignorés sans faire échouer le calcul |
 | | **Thème** d'un cours (`semesters[].courses[].themes[]`) : `{id, label, keywords, mastery, quizzes, concepts, questions}` ; `questions` = TOUTES les questions du cours rattachées au thème, répondues ou non, dans l'ordre du cours (ordre de `courses[].quizzes`, puis ordre du quiz) : `{quiz_id, question_id, part, type, prompt, max_points, score, pending, correct, attempt_id}` ; `prompt` = Markdown complet ; `score`, `pending`, `correct` (`true`/`false`, `null` si en attente) et `attempt_id` viennent de la tentative retenue de la partie, `null` si la question n'y figure pas. Thème synthétique `_autres` (« Autres ») pour les questions sans thématique déclarée |
 
-**Quiz `Q` de l'index** : `{id, dir, title, language, scope, created_at, revision, questions, max_points, minutes, note_status, concepts, themes: [{id, label}], keywords, part_summary, error, attempts: [A]}`.
+**Quiz `Q` de l'index** : `{id, dir, title, language, scope, created_at, revision, questions, max_points, minutes, note_status, concepts, themes: [{id, label}], keywords, part_summary, error, time_s, attempts: [A]}` ; `time_s` = somme des `time_s` de ses tentatives (0 si aucune durée fiable).
 
-**Tentative `A` de l'index** : `{attempt_id, submitted_at, duration_s, status, score, max, percent, pending_points, by_part, quiz_revision, parts, answered, answered_by_part, hints}` ; `answered` = questions du périmètre répondues, `answered_by_part` = `{partie: n}` pour chaque partie du périmètre, `hints` = total des indices. Les tentatives sont listées dans l'ordre chronologique (horodatage du fichier, puis suffixe de collision `-2`, `-3`…).
+**Tentative `A` de l'index** : `{attempt_id, submitted_at, duration_s, time_s, status, score, max, percent, pending_points, by_part, quiz_revision, parts, answered, answered_by_part, hints}` ; `answered` = questions du périmètre répondues, `answered_by_part` = `{partie: n}` pour chaque partie du périmètre, `hints` = total des indices. Les tentatives sont listées dans l'ordre chronologique (horodatage du fichier, puis suffixe de collision `-2`, `-3`…).
 
 **`part_summary`** : `{core: {questions, points, minutes}, deep: {questions, points, minutes}}`.
 
@@ -357,7 +358,24 @@ Les fonctionnalités `slides` et `cheatsheet` vivent dans `scripts/<nom>.py` (`A
 | Garde-fous communs | `Host` (403), `Origin` pour POST / PUT / PATCH / DELETE (403), segment suspect (non imprimable, `/`, `\`, `.`, `..`) → 404, import ou `matches` qui lève → 500 sur les seules routes de `API_MODULE_ROUTES` du module fautif |
 | `send(…, headers)` | les en-têtes passés remplacent `Cache-Control` et `X-Content-Type-Options` par défaut |
 | `parse_range(header, size)` | `(début, fin)` inclusifs, `None` (pas de plage) ou `"unsatisfiable"` |
-| `DELETE` | `/api/prefs`, `ping`, `index`, `stats` → 405 ; hors modules, tout autre `/api/…` → 404 ; hors `/api/` → 405 |
+| `DELETE` | `/api/quizzes/<id>` : corbeille (voir « Temps actif et corbeille ») ; `/api/prefs`, `ping`, `index`, `stats` → 405 ; hors modules, tout autre `/api/…` → 404 ; hors `/api/` → 405 |
+
+## Temps actif et corbeille (fonctionnalité C)
+
+### Durée d'une tentative : `duration_s`, `duration_kind`, `active_s`, `time_s`
+
+- **Temps actif** : le navigateur mesure le temps passé page du formulaire ouverte (il s'arrête dès qu'on la quitte, reprend au retour ; aucune pause sur onglet masqué ni inactivité ; un pas de tick ne compte jamais plus de 120 s, ce qui borne l'effet d'une mise en veille). À l'envoi, `POST /api/quizzes/<id>/attempts` porte `active_s` (entier, secondes) en plus de `started_at`.
+- **`new_attempt(…, active_s=None)`** : `active_s` entier (ni booléen, ni chaîne, ni flottant) ≥ 0 → `duration_s = active_s` (plafonné à 86 400) et **`duration_kind: "active"`** ; absent ou invalide (négatif, booléen, chaîne…) → comportement d'avant : `duration_s = submitted_at − started_at` (mur-à-mur), **sans** `duration_kind`. `started_at` reste écrit dans les deux cas.
+- **`attempt_time(att)`** (`quizlib`) : temps à retenir en secondes, ou `None`. `duration_kind == "active"` → `duration_s` borné à 86 400 ; tentative **ancienne** (sans `duration_kind`, durée mur-à-mur qui compte aussi les jours où l'onglet est resté ouvert) → `duration_s` **seulement s'il est ≤ 10 800 s (3 h)**, sinon `None`. Valeur absente, négative, non numérique → `None`. Aucune lecture de `duration_s` brut pour un total : l'index, `stats.py` et la page de résultats passent par `attempt_time` (la page de résultats a son miroir JS, `attemptTimeSeconds`).
+- **`time_s`** : par tentative dans l'index (`attempt_time`, ou `null`) ; par quiz dans l'index et dans `GET /api/stats` (`semesters[].courses[].quizzes[].time_s`) = somme des tentatives dont le temps est connu (toutes parties, tentatives remplacées comprises), `0` sinon. `kpis.study_time_s` somme les mêmes valeurs. Les tentatives réelles de durée absurde (11 j, 81 j…) sont donc exclues des totaux, sans que leurs fichiers soient touchés.
+- **Quiz non soumis** : le temps déjà passé vit dans le navigateur, clé `localStorage` **`course-quiz:time:<quiz_id>:<core|deep>`** → `{ms}`, séparée du brouillon (`course-quiz:draft:…`, créé à la première réponse : ouvrir un quiz sans répondre ne le fait pas passer en « draft in progress »). Écrite toutes les ~5 s et à chaque `pagehide`, `visibilitychange` (masquage), `beforeunload` ; effacée à l'envoi réussi, par « Start over » et à la suppression du quiz. La carte du quiz (accueil et page du cours) affiche « ⏱ 54 min total » = `time_s` du serveur + les clés `course-quiz:time:<quiz_id>:*` encore présentes ; rien si le total est nul.
+
+### Corbeille d'un quiz
+
+- **Suppression** : `DELETE /api/quizzes/<id>` → `ql.trash_quiz(root, quiz_id, busy=autograde.GRADER.active)` sous `WRITE_LOCK` : le dossier du quiz (quiz.json, rendus, `attempts/`) est **déplacé** (`os.replace`, jamais de `rmtree`) vers `<cours>/quizzes/.trash/<dossier>-<YYYYmmdd-HHMMSS>/` (suffixe `-2`, `-3`… en cas de collision dans la même seconde). L'id est résolu par `scan` : aucun chemin n'est construit depuis la requête ; un dossier de quiz ou une corbeille qui sortirait de la racine (lien symbolique) est refusé. Réponse `{quiz_id, trashed_to (relatif à la racine), attempts}` ; `409` si une correction automatique est active sur une tentative du quiz (elle écrirait dans un dossier disparu).
+- **La corbeille est invisible** : `quizzes/.trash/**` n'est jamais scanné (nom réservé) : ni l'index, ni les statistiques, ni la CLI, ni `GET /api/quizzes/<id>`, ni `slot` ne le voient ; le label libéré peut resservir.
+- **Restauration** : remettre le dossier à la main (`mv <cours>/quizzes/.trash/W01-20261221-101500 <cours>/quizzes/W01`), ou `quiz.py trash-ls` (liste : nom, id, nombre de tentatives, date) puis `quiz.py trash-restore <nom>` (`ql.trash_ls`, `ql.trash_restore` ; refuse d'écraser un dossier existant ou de dupliquer un id de quiz). Le dossier d'origine se déduit du nom sans le suffixe d'horodatage.
+- **Interface** : clic droit sur un billet de la page du cours ou de l'accueil (`.tk[data-quiz-id]`) ou sur un quiz de la barre latérale (`.qitem[data-quiz-id]`) → menu « Open » / « Delete quiz… » (`CQ.ui.contextMenu`, items `force`). « Delete quiz… » ouvre `CQ.ui.confirm` (titre du quiz, nombre de tentatives, « It will be moved to quizzes/.trash/ and can be restored by moving the folder back. », bouton rouge « Move to trash », Échap = annuler). Après succès : toast « Quiz moved to trash », brouillon et temps du quiz effacés de `localStorage`, `CQ.nav.reload()` puis re-rendu de la page ; sur une page de ce quiz (formulaire ou correction), retour à la page du cours. Erreur serveur : toast d'erreur, rien ne change.
 
 ## Points d'accroche de l'interface (fondation)
 
