@@ -27,6 +27,7 @@ sys.path.insert(0, str(HERE))
 os.environ.setdefault("QUIZ_AUTOGRADE", "0")
 import quizlib as ql  # noqa: E402
 import render as rd  # noqa: E402
+import sandbox  # noqa: E402
 import serve  # noqa: E402
 import test_quiz as base  # noqa: E402
 
@@ -845,7 +846,7 @@ class TestCliValidate(unittest.TestCase):
 # Quiz réels de l'utilisateur (racine REAL_ROOT) : le test ne juge que ceux-là, pour qu'un quiz généré plus tard (qui peut
 # légitimement contenir un renvoi, signalé) ne casse pas la suite ; les questions « image » connues sont tolérées (elles
 # sont réécrites au fil des migrations : « flaggé ⊆ liste » reste vrai quand elles disparaissent).
-REAL_ROOT = Path(os.environ.get("QUIZ_TEST_REAL_ROOT", Path.home() / "Documents" / "EPFL"))
+REAL_ROOT = sandbox.real_root()       # QUIZ_TEST_REAL_ROOT (ou son alias QUIZ_TEST_SEED), sinon ~/Documents/EPFL
 REAL_KNOWN_QUIZZES = frozenset({
     "ma1-corpstrat-w01", "ma1-corpstrat-w01-w07-terms", "ma1-corpstrat-w01-w11-weak", "ma1-corpstrat-w02", "ma1-corpstrat-w03",
     "ma1-corpstrat-w04", "ma1-corpstrat-w07", "ma1-corpstrat-w08", "ma1-corpstrat-w08-w11-terms", "ma1-corpstrat-w09",

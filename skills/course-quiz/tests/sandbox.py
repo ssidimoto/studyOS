@@ -37,6 +37,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
+
+
+def real_root():
+    """Racine « réelle » des tests de rétrocompatibilité (lue en lecture seule, jamais modifiée) : $QUIZ_TEST_REAL_ROOT,
+    sinon son alias $QUIZ_TEST_SEED, sinon ~/Documents/EPFL. Les tests qui en dépendent sont sautés si elle est absente."""
+    given = os.environ.get("QUIZ_TEST_REAL_ROOT") or os.environ.get("QUIZ_TEST_SEED")
+    return Path(given).expanduser() if given else Path.home() / "Documents" / "EPFL"
+
 sys.path.insert(0, str(SCRIPTS))
 
 PREFIX = "course-quiz-sandbox-"

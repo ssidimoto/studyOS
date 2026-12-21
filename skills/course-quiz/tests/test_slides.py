@@ -1080,8 +1080,14 @@ class TestCanonicalUrls(SlidesServerCase):
 
     def test_canonical_urls_answer(self):
         base = f"/api/quizzes/{QUIZ_ID}/slides"
-        for path in (base, f"{base}?attempt={self.attempt_id}", f"{base}/w01-intro.pdf", f"{base}/w01-intro/pages/3.png",
-                     f"{base}/w01-intro/pages/3.png?dpi=80&v=abc"):
+        for path in (base, f"{base}?attempt={self.attempt_id}", f"{base}/w01-intro.pdf"):
+            self.assertEqual(self.raw(path), 200, path)
+
+    @unittest.skipUnless(HAVE_PDFTOPPM, "pdftoppm (poppler-utils) absent : rendu des pages non testé")
+    def test_canonical_page_urls_answer(self):
+        """Les pages PNG se rendent avec pdftoppm : sans lui, le serveur répond 503 (et non 200)."""
+        base = f"/api/quizzes/{QUIZ_ID}/slides"
+        for path in (f"{base}/w01-intro/pages/3.png", f"{base}/w01-intro/pages/3.png?dpi=80&v=abc"):
             self.assertEqual(self.raw(path), 200, path)
 
     def test_aliases_are_404(self):

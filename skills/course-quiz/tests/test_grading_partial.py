@@ -31,7 +31,7 @@ import test_quiz as base  # noqa: E402  (module importé, pas ses classes : pas 
 ANSWERS = {"A1": {"choice": "b"}, "A2": {"choices": ["a", "c"]}, "A3": {"value": True},
            "A4": {"text": "squares"}, "B1": {"value": False, "text": "step size too big"}, "B2": {"raw": "0,25"},
            "B3": {"text": "MAE"}}
-SEED = Path(os.environ.get("QUIZ_TEST_SEED") or Path.home() / "Documents" / "EPFL")
+SEED = sandbox.real_root()           # QUIZ_TEST_REAL_ROOT (ou son alias QUIZ_TEST_SEED), sinon ~/Documents/EPFL
 
 
 def attempt_of(quiz, answers=ANSWERS, parts=None):
@@ -523,7 +523,7 @@ class TestNoRegression(unittest.TestCase):
         self.assertEqual(t["by_part"]["deep"], {"score": 7.0, "max": 9.0, "pending": 0.0, "percent": 77.8})
 
     @unittest.skipUnless(SEED.is_dir() and sandbox.quiz_trees(SEED),
-                         "pas de tentatives réelles à comparer (QUIZ_TEST_SEED ou ~/Documents/EPFL)")
+                         "pas de tentatives réelles à comparer (QUIZ_TEST_REAL_ROOT ou ~/Documents/EPFL)")
     def test_real_attempts_unchanged(self):
         """Tentatives réelles, copiées dans un dossier temporaire (la source reste en lecture seule) : mêmes scores
         que le calcul d'origine. Les tentatives qui portent déjà des demi-points sont écartées (le calcul d'origine

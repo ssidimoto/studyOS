@@ -210,7 +210,7 @@ Le serveur démarre et ton navigateur s'ouvre sur http://127.0.0.1:8765 :
 - **Navigateur de questions** : une colonne de pastilles numérotées à droite, pendant le quiz (répondue ou non) comme dans la correction (juste, partiel, faux, en attente) ; un clic défile jusqu'à la question.
 - **Temps** : le chrono ne compte que le temps où la page du quiz est ouverte ; chaque quiz affiche « ⏱ … total ».
 - **Fin d'une partie** : tu vois la correction sous chaque question. Claude note tes réponses rédigées une par une, avec une barre de progression, et chaque correction s'affiche dès qu'elle est prête. La tentative est enregistrée dans `attempts/`.
-- **Demi-points** : un critère à moitié rempli vaut la moitié de ses points (✓ plein, ½ moitié, ✗ rien), et une idée implicite dans ton raisonnement compte. Pour un QCM, toutes les options sont affichées avec leur étiquette Vrai/Faux. Pour les nouveaux quiz, l'explication est la correction complète, sans « réponse modèle » à part.
+- **Demi-points** : un critère à moitié rempli vaut la moitié de ses points (✓ plein, ½ moitié, ✗ rien), et une idée implicite dans ton raisonnement compte. Pour un QCM, toutes les options sont affichées avec une étiquette True / False (Vrai / Faux pour un quiz en français) : bonne réponse ou non. Pour les nouveaux quiz, l'explication est la correction complète, sans « réponse modèle » à part.
 
 Le serveur n'écoute que sur ta machine (`127.0.0.1`). Un seul serveur sert tous les quiz, et les nouveaux quiz apparaissent sans le redémarrer.
 
@@ -293,10 +293,12 @@ python3 -m unittest discover skills/course-quiz/tests
 
 Les tests écrivent uniquement dans des dossiers temporaires et utilisent une fausse CLI `claude` : ils ne modifient ni tes cours ni ton historique Claude Code. `tests/test_integration.py` vérifie les liens entre les fonctions (version d'API et fonctions annoncées, demi-points, `content_style`, parcours complet sur un serveur de test) et relit une **copie** de tes vrais quiz, s'ils existent, pour s'assurer qu'aucune tentative ne change de score ; `node` est facultatif (les vérifications JavaScript sont sautées sans lui, tout comme celles de `pdftoppm`).
 
+Les tests de rétrocompatibilité lisent (en lecture seule, sur une copie) la racine réelle `~/Documents/EPFL` ; `QUIZ_TEST_REAL_ROOT=<dossier>` la remplace (`QUIZ_TEST_SEED` est un alias accepté). Sans cette racine, ces tests sont sautés avec leur raison : la suite reste verte, mais sans contrôle sur tes anciens quiz. `test_stats.py` lit aussi la racine par défaut de l'application, `QUIZ_ROOT`.
+
 Pour essayer l'interface sans toucher à tes cours : `python3 skills/course-quiz/tests/sandbox.py --port 0 --with-slides` copie tes quiz dans un dossier temporaire, y lance un serveur avec une fausse CLI `claude` et affiche son adresse ; `--stop <pid>` l'arrête et efface la copie.
 
 ## Limites
 
-- Les skills et les fichiers générés (quiz, notes) sont en français ; la page web est en anglais.
+- Les skills et leur documentation sont en français ; la page web est en anglais. Un quiz généré suit la langue de la note du cours (étiquettes Vrai / Faux seulement s'il est en français).
 - Les conventions (semestres `Ba`/`Ma`, MOC `02NN`, sections `# Week N`) viennent d'un vault précis : adapte l'organisation de tes dossiers ou les chemins décrits plus haut.
 - `bin/launch-quizz` et `bin/stop-quizz` utilisent `setsid` et `pgrep` : ils sont prévus pour Linux.

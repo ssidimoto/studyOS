@@ -3,17 +3,18 @@ pas, ces tests contrôlent les COUTURES entre elles.
 
   1. contrat de /api/ping : chaque fonction annoncée dans FEATURES répond réellement (≠ 404) sur un bac à sable ;
   2. un seul écouteur `contextmenu` (ui.js), les modules s'y inscrivent comme fournisseurs ;
-  4. demi-points : ce que le serveur écrit (claude.partial, result.rubric_credit) est ce que app.js et navigator.js lisent
+  3. demi-points : ce que le serveur écrit (claude.partial, result.rubric_credit) est ce que app.js et navigator.js lisent
      (JSON réel du serveur passé à node, de l'autre côté de la frontière Python / JS) ;
-  7. content_style 2 : skeleton écrit à la fois content_style et source.slides ; le lint ne bloque jamais le serveur ;
+  4. content_style 2 : skeleton écrit à la fois content_style et source.slides ; le lint ne bloque jamais le serveur ;
      la réponse modèle reste exigée par le JSON et lue par le correcteur ;
-  8. documentation : champs du contrat présents, aucune section en double, plus de « aucune indulgence » ;
- 10. rétrocompatibilité sur une COPIE des vrais quiz (QUIZ_TEST_SEED ou ~/Documents/EPFL, sautée si absente) : les quiz
+  5. documentation : champs du contrat présents, aucune section en double, plus de « aucune indulgence » ;
+  6. pages : suppression d'un quiz (couture C / D / F), bandeau de score et en-tête de cours sans « null » ;
+  7. rétrocompatibilité sur une COPIE des vrais quiz (QUIZ_TEST_REAL_ROOT ou ~/Documents/EPFL, sautée si absente) : les quiz
      se chargent, aucune tentative ne change de score, un ancien quiz garde son tiroir « Model answer » ;
- 11. parcours complet sur un bac à sable (HTTP) : tentative avec active_s corrigée en demi-points, slides (PNG et PDF en
+  8. parcours complet sur un bac à sable (HTTP) : tentative avec active_s corrigée en demi-points, slides (PNG et PDF en
      Range), cheat sheet (ajout, job, lecture), suppression vers .trash, restauration par la CLI, /api/index à jour.
 
-Tout est hermétique (racines temporaires, faux `claude`, aucun réseau) sauf la couture 10, qui LIT une copie de la racine
+Tout est hermétique (racines temporaires, faux `claude`, aucun réseau) sauf la couture 7, qui LIT une copie de la racine
 réelle. Les rendus PNG sont sautés explicitement quand pdftoppm est absent.
 
     python3 -m unittest tests.test_integration
@@ -317,7 +318,7 @@ assert.strictEqual(decideMenu({ isField: true, selection: "x", groups: [trash, c
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
-# --------------------------------------------------------------------------- 4. demi-points : serveur → page → navigateur
+# --------------------------------------------------------------------------- 3. demi-points : serveur → page → navigateur
 
 PAIR_NODE = r"""
 const assert = require("assert");
@@ -447,7 +448,7 @@ console.log("ok");
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "ok"), p.stderr)
 
 
-# --------------------------------------------------------------------------- 7. content_style 2, lint, correcteur
+# --------------------------------------------------------------------------- 4. content_style 2, lint, correcteur
 
 class TestContentStyleSeam(unittest.TestCase):
     @classmethod
@@ -563,7 +564,7 @@ class TestStyle2OnTheServer(unittest.TestCase):
             self.assertEqual(p.stdout.split(), ["direct", "drawer", "drawer"], p.stderr)
 
 
-# --------------------------------------------------------------------------- 8. documentation
+# --------------------------------------------------------------------------- 5. documentation
 
 class TestDocsAreCoherent(unittest.TestCase):
     README = (SKILL.parent.parent / "README.md").read_text(encoding="utf-8")
@@ -620,7 +621,7 @@ class TestDocsAreCoherent(unittest.TestCase):
         self.assertEqual(sorted(n for n in names - internal if n not in self.README), [])
 
 
-# --------------------------------------------------------------------------- 6. couture C / D / F : suppression d'un quiz, bandeau de score
+# --------------------------------------------------------------------------- 6. pages : suppression d'un quiz (couture C / D / F), bandeau de score, en-tête de cours
 
 class TestPageRegressionsFoundAtIntegration(unittest.TestCase):
     """Deux défauts trouvés en essayant les fonctions ensemble dans un navigateur (clic droit réel, Chrome headless). Le
@@ -637,6 +638,51 @@ class TestPageRegressionsFoundAtIntegration(unittest.TestCase):
         self.assertIn('history.replaceState(null, "", "/")', body)
         self.assertIn("CQ.nav.findCourse(course.slug)", body)
 
+    @unittest.skipUnless(NODE, "node absent")
+    def test_course_head_has_no_empty_entry_for_any_state(self):
+        """courseHead (app.js) est étalé par cheatsheet.js dans replaceChildren(...) : un null y devient le texte « null » à droite
+        du bouton « Home ». Cours non archivé (bannière et bouton d'archivage absents ou présents), cours vide, onglets."""
+        script = r"""
+        const assert = require("assert");
+        const app = require(process.argv[1]);
+        class FNode {}
+        class FText extends FNode { constructor(t) { super(); this.t = String(t); } }
+        class FEl extends FNode {
+          constructor(tag) { super(); this.tag = tag; this.attrs = {}; this.childNodes = []; this.className = ""; }
+          append(...kids) { for (const k of kids) this.childNodes.push(k instanceof FNode ? k : new FText(k)); }
+          setAttribute(k, v) { this.attrs[k] = String(v); }
+          addEventListener() {}
+        }
+        global.Node = FNode;
+        global.document = { createElement: (t) => new FEl(t), createTextNode: (t) => new FText(t) };
+        const course = { slug: "ma1-x", name: "X", semester: "Ma1", quizzes: [], mastery: {} };
+        for (const tab of ["quiz", "themes", "cheatsheet", undefined]) {
+          const head = app.courseHead(course, tab);
+          assert.ok(Array.isArray(head));
+          assert.ok(head.every((n) => n instanceof FNode), JSON.stringify(head.map((n) => typeof n)));
+          assert.deepStrictEqual(head.map((n) => n.tag), ["a", "div", "h1", "div", "nav"]);   // Home, sur-titre, titre, chiffres, onglets
+        }
+        process.stdout.write("ok");
+        """
+        p = run_node(script, APP_JS)
+        self.assertEqual((p.returncode, p.stdout), (0, "ok"), p.stderr)
+
+    @unittest.skipUnless(NODE, "node absent")
+    def test_deleting_the_last_quiz_of_a_course_says_so(self):
+        """Le cours (et sa cheat sheet) quitte l'application avec son dernier quiz : la confirmation le dit."""
+        script = r"""
+        const assert = require("assert");
+        const app = require(process.argv[1]);
+        assert.strictEqual(app.isLastQuiz({ quizzes: [{ id: "a" }] }), true);
+        assert.strictEqual(app.isLastQuiz({ quizzes: [{ id: "a" }, { id: "b" }] }), false);
+        assert.ok(/last quiz/.test(app.LAST_QUIZ_NOTE) && /cheat sheet/.test(app.LAST_QUIZ_NOTE));
+        process.stdout.write("ok");
+        """
+        p = run_node(script, APP_JS)
+        self.assertEqual((p.returncode, p.stdout), (0, "ok"), p.stderr)
+        body = self.APP[self.APP.index("async function deleteQuiz("):]
+        self.assertIn("...(isLastQuiz(course) ? [el(\"p\", {}, LAST_QUIZ_NOTE)] : [])", body[:body.index("\n}\n")])
+
     def test_score_banner_never_receives_a_null_child(self):
         """`replaceChildren(null)` écrit le texte « null » : sur la page d'une tentative des deux parties (pas de « Retake »),
         le bandeau de score se terminait par ce mot."""
@@ -644,14 +690,14 @@ class TestPageRegressionsFoundAtIntegration(unittest.TestCase):
         self.assertNotRegex(self.APP, r"scoreBox\.replaceChildren\([^;]*view\.again \? el\(")
 
 
-# --------------------------------------------------------------------------- 10. rétrocompatibilité sur une copie des vrais quiz
+# --------------------------------------------------------------------------- 7. rétrocompatibilité sur une copie des vrais quiz
 
 def real_seed():
-    seed = Path(os.environ.get("QUIZ_TEST_SEED") or Path.home() / "Documents" / "EPFL")
+    seed = sbx.real_root()                      # QUIZ_TEST_REAL_ROOT (ou son alias QUIZ_TEST_SEED), sinon ~/Documents/EPFL
     return seed if seed.is_dir() and sbx.quiz_trees(seed) else None
 
 
-@unittest.skipUnless(real_seed(), "pas de racine réelle (QUIZ_TEST_SEED ou ~/Documents/EPFL) : rétrocompatibilité non vérifiée")
+@unittest.skipUnless(real_seed(), "pas de racine réelle (QUIZ_TEST_REAL_ROOT ou ~/Documents/EPFL) : rétrocompatibilité non vérifiée")
 class TestRealQuizzesBackwardCompat(unittest.TestCase):
     """Lit une COPIE (jamais l'original) : bac à sable = copie de */quizzes, hors fichiers > 5 Mo."""
 
@@ -729,7 +775,7 @@ class TestRealQuizzesBackwardCompat(unittest.TestCase):
         self.assertGreater(n, 0)
 
 
-# --------------------------------------------------------------------------- 11. parcours complet (HTTP)
+# --------------------------------------------------------------------------- 8. parcours complet (HTTP)
 
 class TestEndToEndSmoke(unittest.TestCase):
     """Un parcours de bout en bout sur un bac à sable (faux claude en mode demi-points), dans l'ordre d'une vraie session."""
