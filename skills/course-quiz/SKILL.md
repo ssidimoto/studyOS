@@ -289,6 +289,8 @@ python3 $SKILL/scripts/serve.py                  # Bash avec run_in_background
   - `/q/<id>/concept` et `/q/<id>/deep` (ancien `/approfondir` accepté) : les deux parties d'un même quiz. Partie faite → sa correction, sous chaque question ; partie à faire → le formulaire (brouillon sauvegardé dans le navigateur). `?retake` (ancien `?nouveau`) : repasser la partie. `/q/<id>` mène à la prochaine partie à faire ;
   - `/a/<attempt_id>` : une tentative précise, toutes parties : correction sous chaque question, notes de Claude au fil de la correction ;
   - `/dashboard…` : ancien tableau de bord, redirigé vers `/` ou `/c/<cours>`.
+- **Temps passé** : le chrono du formulaire ne compte que le temps page ouverte (arrêt dès qu'on la quitte) et l'envoi transmet `active_s` ; chaque billet affiche « ⏱ … total » (tentatives envoyées + parties en cours). Les anciennes durées mur-à-mur de plus de 3 h sont ignorées des totaux (`schema.md`, « Temps actif et corbeille »).
+- **Supprimer un quiz** : clic droit sur son billet (page du cours, accueil) ou dans la barre latérale → « Delete quiz… » ; le dossier va dans `<cours>/quizzes/.trash/` (rien n'est effacé). Restauration : `$Q trash-ls` puis `$Q trash-restore <nom>`, ou déplacer le dossier à la main.
 - **API et contrat** : voir `schema.md`.
 - **Lancement par l'utilisateur** : il peut le démarrer lui-même avec `/launch-quizz` (arrêt : `/stop-quizz`).
 - **Après une mise à jour du skill** : un serveur déjà lancé garde l'ancien code. L'arrêter (`pkill -f course-quiz/scripts/serve.py`) puis le relancer ; `/api/ping` doit répondre `api: 4` (avec `"autograde"` dans `features` pour la correction automatique, `"prefs"` pour l'archivage des cours, `"slides"`, `"cheatsheet"` et `"trash"` pour les nouvelles fonctions).
@@ -306,7 +308,7 @@ Les boutons 💡 Hint (pendant une partie) et 💬 Discuss (dans la correction) 
 ## Garde-fous
 
 - **Écriture** : seulement sous `<dossier du cours>/quizzes/` et dans le scratchpad. **Jamais** dans le vault Obsidian.
-- **Tentatives** : ne jamais supprimer ni réécrire à la main un fichier `attempts/*.json`. Passer par `review-apply` ou `regrade`.
+- **Tentatives** : ne jamais supprimer ni réécrire à la main un fichier `attempts/*.json`. Passer par `review-apply` ou `regrade`. Un quiz entier ne se supprime pas non plus : la page le déplace dans `quizzes/.trash/` (`trash-restore` le remet).
 - **Versions** : un quiz qui a des tentatives ne se régénère pas en place. On crée une nouvelle version (`-v2`) ; seules les corrections de clé passent par `revision` et `errata`.
 - **Git** : aucun commit.
 - **Tests du skill** : `python3 -m unittest discover $SKILL/tests`.

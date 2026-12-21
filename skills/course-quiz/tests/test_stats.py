@@ -408,7 +408,7 @@ class TestStatsBuild(unittest.TestCase):
         self.assertEqual(set(course["themes"][0]["questions"][0]), QT_KEYS)
         self.assertEqual(set(course["themes"][0]["concepts"][0]), {"id", "label", "mastery", "questions"})
         self.assertEqual(set(course["quizzes"][0]), {"id", "title", "label", "created_at", "keywords", "themes",
-                                                     "questions", "max_points", "attempts", "parts", "mastery"})
+                                                     "questions", "max_points", "attempts", "parts", "mastery", "time_s"})
         self.assertEqual(set(course["weakest"][0]), {"concept_id", "label", "theme_id", "mastery", "reread"})
         self.assertEqual(set(course["keywords"][0]), {"word", "quizzes", "themes", "mastery"})
         expected = json.loads(json.dumps(self.data))

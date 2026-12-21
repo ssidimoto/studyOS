@@ -1493,7 +1493,21 @@ def compute(quiz, attempt):
     return attempt
 
 
-def new_attempt(quiz, quiz_path, raw_answers, started_at=None, submitted_at=None, parts=None, hints=None):
+ACTIVE_MAX_S = 86_400        # un jour : plafond d'un temps actif accepté (active_s) ou lu (attempt_time)
+LEGACY_MAX_S = 10_800        # 3 h : au-delà, une durée mur-à-mur d'ancienne tentative n'est pas un temps de travail
+
+
+def sanitize_active_s(value):
+    """Temps actif envoyé par la page (secondes) : entier ≥ 0, plafonné à ACTIVE_MAX_S ; None si absent ou invalide
+    (booléen, chaîne, flottant, négatif : on retombe alors sur la durée mur-à-mur)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return min(value, ACTIVE_MAX_S)
+
+
+def new_attempt(quiz, quiz_path, raw_answers, started_at=None, submitted_at=None, parts=None, hints=None, active_s=None):
+    """Nouvelle tentative. `active_s` (temps passé page ouverte, mesuré par le navigateur) valide → duration_s = active_s
+    et duration_kind = "active" ; sinon (ancien client) duration_s = submitted_at − started_at, sans duration_kind."""
     parts = parse_parts(parts)
     answers = sanitize_answers(quiz, raw_answers, parts)
     submitted = submitted_at or now_iso()
@@ -1503,6 +1517,9 @@ def new_attempt(quiz, quiz_path, raw_answers, started_at=None, submitted_at=None
             duration = max(0, int((datetime.fromisoformat(submitted) - datetime.fromisoformat(started_at)).total_seconds()))
     except (TypeError, ValueError):
         started_at = None
+    active = sanitize_active_s(active_s)
+    if active is not None:
+        duration = active
     attempt = {
         "schema_version": SCHEMA_VERSION,
         "attempt_id": None,
@@ -1512,6 +1529,7 @@ def new_attempt(quiz, quiz_path, raw_answers, started_at=None, submitted_at=None
         "started_at": started_at if isinstance(started_at, str) else None,
         "submitted_at": submitted,
         "duration_s": duration,
+        **({"duration_kind": "active"} if active is not None else {}),
         "parts": parts,
         "hints": sanitize_hints(quiz, hints, parts),
         "status": "submitted",
@@ -1716,6 +1734,24 @@ def hints_total(attempt):
     return sum(n for n in h.values() if isinstance(n, int) and not isinstance(n, bool)) if isinstance(h, dict) else 0
 
 
+def attempt_time(att):
+    """Temps passé sur une tentative, en secondes entières, ou None si inconnu ou peu fiable.
+
+    `duration_kind == "active"` : temps actif mesuré par la page (borné à ACTIVE_MAX_S). Tentative ancienne (sans
+    duration_kind) : durée mur-à-mur submitted_at − started_at, qui compte aussi les jours où l'onglet est resté
+    ouvert ; retenue seulement si elle ne dépasse pas LEGACY_MAX_S (3 h), sinon None. Les totaux (index, stats) et
+    la page de résultats passent par cette fonction, jamais par duration_s brut."""
+    if not isinstance(att, dict):
+        return None
+    d = att.get("duration_s")
+    if isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d) or d < 0:
+        return None
+    d = int(round(d))
+    if att.get("duration_kind") == "active":
+        return min(d, ACTIVE_MAX_S)
+    return d if d <= LEGACY_MAX_S else None
+
+
 def quiz_changed(entry, attempt):
     """Le quiz a-t-il changé depuis la tentative (ni son sha256 d'origine, ni celui du dernier regrade) ?"""
     sha = sha256_file(entry["path"])
@@ -1737,7 +1773,7 @@ def index(root=EPFL_ROOT):
         key = course.get("dir") or str(qdir.parent.parent.relative_to(root))
         c = courses.setdefault(key, {"key": key, "id": course.get("id"), "name": course.get("name") or key,
                                      "semester": course.get("semester"), "quizzes": []})
-        attempts = []
+        attempts, time_total = [], 0
         for ap in attempt_paths(qdir):
             try:
                 att = load_json(ap)
@@ -1745,9 +1781,11 @@ def index(root=EPFL_ROOT):
                 attempts.append({"file": ap.name, "error": str(exc)})
                 continue
             t = att.get("totals") or {}
+            time_s = attempt_time(att)
+            time_total += time_s or 0
             attempts.append({
                 "attempt_id": att.get("attempt_id"), "submitted_at": att.get("submitted_at"),
-                "duration_s": att.get("duration_s"), "status": att.get("status"),
+                "duration_s": att.get("duration_s"), "time_s": time_s, "status": att.get("status"),
                 "score": t.get("score"), "max": t.get("max"), "percent": t.get("percent"),
                 "pending_points": t.get("pending_points"),
                 "by_part": t.get("by_part"), "quiz_revision": att.get("quiz_revision"),
@@ -1766,7 +1804,7 @@ def index(root=EPFL_ROOT):
             "minutes": estimate_minutes(quiz), "note_status": note_status(quiz),
             "concepts": quiz.get("concepts") or [], "themes": theme_labels(quiz), "keywords": keywords_of(quiz),
             "part_summary": part_summary(quiz), "error": "; ".join(errors[:3]) if errors else None,
-            "attempts": attempts,
+            "time_s": time_total, "attempts": attempts,
         })
     out = sorted(courses.values(), key=lambda c: (c.get("semester") or "~", c["name"]))
     for c in out:
@@ -1863,3 +1901,119 @@ def find_course(root, slug):
         return {"key": key, "id": match[1], "name": name, "semester": match[0], "dir": course_dir,
                 "quizzes_dir": quizzes_dir}
     return None
+
+
+# --------------------------------------------------------------------------- corbeille
+
+TRASH_DIR = ".trash"
+TRASH_STAMP = re.compile(r"-(\d{8})-(\d{6})(?:-\d+)?$")      # suffixe « -<YYYYmmdd>-<HHMMSS>[-n] » d'un dossier de la corbeille
+
+
+class QuizNotFound(LookupError):
+    """Aucun quiz (ou aucun dossier de la corbeille) de ce nom."""
+
+
+class QuizBusy(RuntimeError):
+    """Une correction automatique est en cours sur une tentative du quiz : la déplacer ferait écrire dans le vide."""
+
+
+def trash_quiz(root, quiz_id, busy=None, stamp=None):
+    """Déplace le dossier d'un quiz vers `<quizzes du cours>/.trash/<dossier>-<YYYYmmdd-HHMMSS>/` ; renvoie
+    {quiz_id, trashed_to (chemin relatif à root), attempts (nombre de tentatives emportées)}.
+
+    Rien n'est supprimé (jamais de rmtree) : tentatives, quiz.json et rendus partent tels quels, la restauration est un
+    simple déplacement en sens inverse (trash_restore, ou à la main). Le quiz est retrouvé par scan() : aucun chemin
+    n'est construit à partir de `quiz_id`. `busy(attempt_id)` → vrai si une correction automatique tourne sur cette
+    tentative : QuizBusy (le serveur répond 409). QuizNotFound si l'id est inconnu. À appeler sous le verrou d'écriture
+    du serveur (WRITE_LOCK). Collision de nom (même seconde) : suffixe -2, -3…"""
+    entry = find_quiz(root, quiz_id) if isinstance(quiz_id, str) and quiz_id else None
+    if entry is None:
+        raise QuizNotFound(quiz_id)
+    root_real = Path(root).resolve()
+    quiz_dir = Path(entry["dir"])
+    quizzes_dir = quiz_dir.parent
+    if _under(quiz_dir, root_real) is None or _under(quizzes_dir, root_real) is None:
+        raise ValueError("dossier du quiz hors de la racine")
+    paths = attempt_paths(quiz_dir)
+    if busy is not None and any(busy(f"{quiz_id}@{ap.stem}") for ap in paths):
+        raise QuizBusy(f"correction automatique en cours sur une tentative de {quiz_id}")
+    trash = quizzes_dir / TRASH_DIR
+    if trash.is_symlink() or (trash.exists() and not trash.is_dir()):
+        raise ValueError(f"{TRASH_DIR} n'est pas un dossier")
+    trash.mkdir(exist_ok=True)
+    if _under(trash, root_real) is None:
+        raise ValueError(f"{TRASH_DIR} hors de la racine")
+    base = f"{quiz_dir.name}-{stamp or datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    for n in range(1, 1000):
+        dest = trash / (base if n == 1 else f"{base}-{n}")
+        try:
+            dest.mkdir()                       # réserve le nom (échoue s'il existe) ; os.replace le remplace, vide
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise OSError(f"aucun nom libre dans {trash}")
+    try:
+        os.replace(quiz_dir, dest)
+    except OSError:
+        try:
+            dest.rmdir()
+        except OSError:
+            pass
+        raise
+    return {"quiz_id": quiz_id, "trashed_to": os.path.relpath(dest, root), "attempts": len(paths)}
+
+
+def trash_label(name):
+    """Dossier d'origine d'un élément de la corbeille : son nom sans le suffixe d'horodatage."""
+    return TRASH_STAMP.sub("", name) or name
+
+
+def trash_ls(root):
+    """Quiz de la corbeille de tous les cours : [{name, label, dir, quiz_id, title, attempts, trashed_at}], triés par
+    cours puis nom. `dir` = dossier de l'élément ; `trashed_at` = « YYYY-MM-DD HH:MM:SS » lu dans le nom, ou None."""
+    root = Path(root)
+    found = set(root.glob(f"*/quizzes/{TRASH_DIR}/*")) | set(root.glob(f"*/*/quizzes/{TRASH_DIR}/*"))
+    out = []
+    for d in sorted(found):
+        if d.is_symlink() or not d.is_dir():
+            continue
+        quiz = None
+        try:
+            quiz = load_json(d / "quiz.json")
+        except (ValueError, OSError):
+            pass
+        quiz = quiz if isinstance(quiz, dict) else {}
+        m = TRASH_STAMP.search(d.name)
+        when = None
+        if m:
+            try:
+                when = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S").strftime("%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                pass
+        out.append({"name": d.name, "label": trash_label(d.name), "dir": d, "quiz_id": quiz.get("id"),
+                    "title": quiz.get("title"), "attempts": len(attempt_paths(d)), "trashed_at": when})
+    return out
+
+
+def trash_restore(root, name):
+    """Remet un élément de la corbeille (nom exact, cf. trash_ls) dans `quizzes/` sous son nom d'origine ; renvoie
+    {quiz_id, restored_to}. QuizNotFound si le nom est inconnu ; ValueError si le dossier d'origine existe déjà, si le
+    quiz.json est absent ou si l'id est déjà pris par un autre quiz (le déplacement n'écrase jamais rien)."""
+    matches = [e for e in trash_ls(root) if e["name"] == name]
+    if not matches:
+        raise QuizNotFound(name)
+    if len(matches) > 1:
+        raise ValueError(f"« {name} » existe dans plusieurs cours : " + ", ".join(os.path.relpath(e["dir"], root) for e in matches))
+    e = matches[0]
+    if not (e["dir"] / "quiz.json").is_file():
+        raise ValueError(f"{name} : pas de quiz.json, ce n'est pas un quiz déplacé")
+    dest = e["dir"].parent.parent / e["label"]
+    if is_reserved_label(e["label"]):
+        raise ValueError(f"nom d'origine « {e['label']} » réservé")
+    if os.path.lexists(dest):
+        raise ValueError(f"{os.path.relpath(dest, root)} existe déjà : renommer ou déplacer ce dossier d'abord")
+    if e["quiz_id"] and find_quiz(root, e["quiz_id"]):
+        raise ValueError(f"un autre quiz porte déjà l'id {e['quiz_id']}")
+    os.rename(e["dir"], dest)
+    return {"quiz_id": e["quiz_id"], "restored_to": os.path.relpath(dest, root)}

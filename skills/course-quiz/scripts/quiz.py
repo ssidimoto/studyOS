@@ -14,6 +14,8 @@ Commandes :
   review-apply <attempt.json> <review>   applique la correction de Claude à une tentative
   regrade <quiz.json>                    recalcule toutes les tentatives après correction de la clé
   ls                                     liste quiz et tentatives (avec les parties passées)
+  trash-ls                               liste les quiz de la corbeille (quizzes/.trash/<dossier>-<horodatage>)
+  trash-restore <nom>                    remet un quiz de la corbeille dans quizzes/ (ne remplace jamais rien)
 
 Sortie : ERREUR / ATTENTION ; code 1 s'il reste une erreur.
 """
@@ -331,6 +333,28 @@ def cmd_ls(args):
     return 0
 
 
+def cmd_trash_ls(args):
+    items = ql.trash_ls(Path(args.root))
+    if args.json:
+        return dump([{**e, "dir": str(e["dir"])} for e in items])
+    if not items:
+        print("Corbeille vide.")
+    for e in items:
+        print(f"{e['name']}  [{e['quiz_id'] or '?'}]  {e['title'] or ''}  ({e['attempts']} tentative(s), supprimé le {e['trashed_at'] or '?'})"
+              f"\n    {e['dir']}")
+    return 0
+
+
+def cmd_trash_restore(args):
+    try:
+        res = ql.trash_restore(Path(args.root), args.name)
+    except ql.QuizNotFound:
+        print(f"ERREUR: « {args.name} » n'est pas dans la corbeille (quiz.py trash-ls)")
+        return 1
+    print(f"Quiz {res['quiz_id'] or '?'} restauré : {res['restored_to']}")
+    return 0
+
+
 def main():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", default=str(ql.EPFL_ROOT), help="racine des cours (défaut ~/Documents/EPFL)")
@@ -379,6 +403,10 @@ def main():
 
     p = sub.add_parser("ls"); p.add_argument("--course"); p.add_argument("--week", type=int)
     p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_ls)
+
+    p = sub.add_parser("trash-ls"); p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_trash_ls)
+
+    p = sub.add_parser("trash-restore"); p.add_argument("name"); p.set_defaults(fn=cmd_trash_restore)
 
     args = ap.parse_args()
     try:
