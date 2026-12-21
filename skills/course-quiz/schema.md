@@ -461,6 +461,37 @@ Toute l'interface est en anglais (libellés, nombres `66.7%`, dates `en-GB`) ; l
 
 **Gabarit** (`app.html`) : `.layout` = `nav#side` (barre latérale) + `main#app` (contenu), `#toast`, bouton `#chat-toggle` (toujours caché : pas d'accès général au chat dans le menu) et panneau `aside#drawer` (caché), gérés par `chat.js`, qui s'ouvre depuis les boutons 💡 Hint (formulaire) et 💬 Discuss (correction) de chaque question. Mode clair ou sombre selon `prefers-color-scheme`.
 
+## Carte de correction (`resultCard`, `assets/app.js`)
+
+Une carte par question sur la page de correction (`/q/<id>/<partie>` d'une partie faite, `/a/<id>`) : en-tête (numéro, type, points, badge de points), énoncé, **ta réponse**, puis la correction en deux segments (barre violette = texte de Claude, barre sauge = correction fixe). Le badge de points suit le score : vert (plein), ambre (`mid`, partiel, par ex. 1,5 / 3), rouge (0), « pending » en attente. `resultCard(q, attempt, L, {hints, themeLink, job, contentStyle})` ; `contentStyle` = `quiz.content_style`, que `renderAttempt` lit dans `data.quiz` (la vue `/api/attempts/<id>` renvoie le quiz complet, `content_style` compris).
+
+**QCM (`single` et `multi`)** : **toutes** les options, dans l'ordre du quiz, qu'elles aient été cochées ou non ; plus d'affichage partiel (bonnes réponses seulement quand le score était < 100 %) ni de tiroir « Why the other options are wrong ». Chaque ligne montre :
+
+| Élément | Règle |
+|---|---|
+| Case ou radio | en lecture seule, dessinée en CSS (jamais un `<input>` désactivé, grisé et mal lu) : radio pour `single`, case pour `multi` ; cochée ou vide selon ta réponse |
+| Étiquette **True / False** (`Vrai / Faux` si `quiz.language == "fr"`) | à droite : « cette option est (n'est pas) une bonne réponse », indépendante de ce que tu as coché ; une légende discrète sous la liste le rappelle |
+| Couleur | `hit` cochée et juste : vert · `wrong` cochée et fausse : rouge · `miss` juste mais non cochée : contour vert tireté et mention « missed » · `ok` fausse et non cochée : neutre |
+| Retour de l'option | `option_feedback[id]`, quand il existe, sous le texte de l'option (jamais replié) |
+
+L'explication générale (`explanation`) reste sous la liste, dans la barre sauge. Lecteur d'écran : chaque ligne est précédée d'un texte masqué (`sr-only`) « chosen, correct », « chosen, incorrect », « not chosen, correct (missed) » ou « not chosen, incorrect » ; l'étiquette visuelle et la case sont `aria-hidden`. Sans réponse : « No answer. » au-dessus des options, qui restent toutes affichées. Les classes de verdict sont préfixées (`opt-hit`, `opt-wrong`, `opt-miss`, `opt-ok`) : elles ne passent pas par les classes globales `.ok` / `.ko` / `.mid`.
+
+**Questions à barème (`open`, `tf` justifié)** :
+
+- `quiz.content_style === 2` (nouveaux quiz) : pas de tiroir « Model answer » ; `explanation` est la correction complète (chaque critère, chaque point de la réponse modèle) et s'affiche directement, sous le libellé « Correction ». Si un quiz de style 2 n'a pas d'`explanation`, la réponse modèle repliée est affichée plutôt que rien.
+- Champ absent ou autre valeur (anciens quiz) : inchangé, tiroir « Model answer » (réponse modèle puis explication, repliées).
+- `single`, `multi`, `numeric` et `tf` sans barème : `explanation` directe, quel que soit `content_style`.
+
+**Critères et demi-points** : une ligne par critère du barème, une fois la réponse notée : **✓** (vert, crédit plein, « 2 pts »), **½** (ambre, `.tick.half`, crédit partiel, « 1 / 2 pts » pour un critère de 2 points ; « ◐ » si le crédit n'est pas ½), **✗** (0, « 0 / 2 pts »), **○** (pas encore noté). Les marques sont des `role="img"` annoncés « correct », « half credit », « incorrect » ou « not graded yet ». Crédit d'un critère, par ordre de priorité :
+
+1. `claude.criteria` (critères pleins) et `claude.partial` (`{critère: crédit}`, contrat des demi-points) : plein si le critère est dans `criteria` (même s'il figure aussi dans `partial`), sinon `partial[id]` s'il est dans ]0,1[ (toute autre valeur est ignorée), sinon 0 ;
+2. `self.criteria` quand `result.rubric_by == "self"` (anciennes tentatives : pas de `partial`) ;
+3. `result.rubric_credit` (`{critère: crédit}` dans [0,1]) quand aucune couche n'a de critères.
+
+Sans `partial`, le rendu est celui d'avant les demi-points. `gradeSig` (la carte n'est remplacée que si sa signature change) inclut `claude.partial` : une note partielle qui arrive rafraîchit la carte.
+
+**Fonctions pures** (exportées par `app.js`, testées sous node dans `tests/test_result_card.py`) : `optionRows(q, answer)` → `[{id, text, chosen, correct, verdict}]` (`verdict` ∈ `hit | wrong | miss | ok`), `optionSrText(row)`, `rubricCredits(g, rubric)` → `{id: crédit}` ou `null`, `rubricRows(g, rubric)` → `[{id, criterion, points, credit, mark, earned, glyph, pts}]` (`mark` ∈ `ok | half | ko | na`), `correctionMode(q, contentStyle)` → `direct | drawer | none`, `gradeSig(g)`, `resultCard(…)`.
+
 ## Évolution
 
 - **Nouveau champ optionnel** : même `schema_version`. Les lecteurs ignorent les champs inconnus.
