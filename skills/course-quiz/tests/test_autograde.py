@@ -262,8 +262,13 @@ class TestSelection(unittest.TestCase):
             self.assertIn(f"`CRITERES: {crit}`", prompt)
             full, partial = ag.parse_credits(crit, q)
             scores.append(ql.rubric_score(q, full, partial))
-        self.assertEqual(scores, [3.0, 1.5, 3.0])
+        # complète · demi-crédit (r3 absent) · implicite · AUCUN crédit (terme plaqué) · demi-crédit « à la limite » :
+        # les exemples ne poussent plus tous vers la sur-note (un zéro, deux demi-crédits sur cinq)
+        self.assertEqual(scores, [3.0, 1.5, 3.0, 0.0, 2.5])
         self.assertEqual(ag.parse_credits(ag.CALIBRATION[1][1], q), (["r1"], {"r2": 0.5}))
+        self.assertEqual(ag.parse_credits(ag.CALIBRATION[3][1], q), ([], {}))
+        self.assertEqual(ag.parse_credits(ag.CALIBRATION[4][1], q), (["r1", "r3"], {"r2": 0.5}))
+        self.assertLess(len("\n".join(ag.calibration_lines())), 3500)             # le prompt reste compact
         self.assertEqual([qid for qid, _ in fake_claude.prompt_questions(prompt)], ["A4", "B1", "B3"])
 
     def test_parse_credits(self):
@@ -285,6 +290,49 @@ class TestSelection(unittest.TestCase):
         self.assertEqual(ag.parse_credits("aucun, r2=0.5", q), ([], {"r2": 0.5}))
         self.assertEqual(ag.parse_credits("r1, r1", q), (["r1"], {}))                    # doublon identique toléré
         self.assertEqual(ag.parse_criteria("r1, r2=0.5, r3", q), ["r1", "r3"])            # parse_criteria : les pleins
+
+    def test_parse_credits_leading_dot_and_marks(self):
+        """Tolérance de l'ancien lecteur (` * . retirés aux DEUX bouts de chaque mot) : `.r1` était accepté."""
+        q = next(x for x in self.quiz["questions"] if x["id"] == "B3")
+        for raw, expected in ((".r1", (["r1"], {})), ("r1.", (["r1"], {})), (".r1. .r3", (["r1", "r3"], {})),
+                              ("*.r1.*, `r3`", (["r1", "r3"], {})), ("..r1..", (["r1"], {})), (". r3", (["r3"], {})),
+                              (".r2=0.5", ([], {"r2": 0.5}))):
+            self.assertEqual(ag.parse_credits(raw, q), expected, raw)
+            if "=" not in raw:
+                self.assertEqual(ag.parse_criteria(raw, q), expected[0], raw)
+
+    def test_parse_credits_decimal_comma_and_spacing(self):
+        q = next(x for x in self.quiz["questions"] if x["id"] == "B3")
+        for raw in ("r1=0,5 r2=1", "r1=0,5; r2=1", "r1 = 0,5 , r2 = 1", "r1 (0,5), r2", "r1:0,5,r2"):
+            self.assertEqual(ag.parse_credits(raw, q), (["r2"], {"r1": 0.5}), raw)
+        with self.assertRaisesRegex(ValueError, "unknown criteria 5"):                 # « r1=0, 5 » : la virgule sépare
+            ag.parse_credits("r1=0, 5", q)
+
+    def test_parse_credits_is_linear(self):
+        """La regex ITEM_RE à alternatives imbriquées avait un backtracking cubique sur « ( » suivi d'espaces (2,5 s pour
+        2 000 espaces, 7,6 s pour 3 000) et re tient le GIL : tout le serveur se figeait. Lecture désormais linéaire."""
+        q = next(x for x in self.quiz["questions"] if x["id"] == "B3")
+        n = 100_000
+        hostile = ["r1 (" + " " * n + "**", "(" * n, " ( " * (n // 3), "r1(" * (n // 3), "r1=" + " " * n, "r1 " + " (" * n,
+                   "r1" + " " * n + "(", "a" + " " * n, "a " * n, "r1=" + "1," * n, "r1:" * (n // 3), "=" * n, "r" * n,
+                   "r1=" + "9" * n, "r1=1/" + "1" * n, "r1 (" + " " * n + "0.5" + " " * n, "r1=à" + " " * n + "moitié",
+                   ("r1 (" + " " * 500 + ")") * (n // 500)]
+        start = time.monotonic()
+        for raw in hostile:
+            try:
+                ag.parse_credits(raw, q)
+            except ValueError:
+                pass
+            # idem de bout en bout : la ligne CRITERES arrive par le BlockParser (CRIT_RE retire les blancs de fin)
+            blocks = []
+            parser = ag.BlockParser(lambda qid: None, lambda *a: blocks.append(a))
+            parser.feed("@@@ B3\nCRITERES: " + raw + "\nfeedback\n@@@ FIN B3\n")
+            for _qid, crit, _fb in blocks:
+                try:
+                    ag.parse_credits(crit, q)
+                except ValueError:
+                    pass
+        self.assertLess(time.monotonic() - start, 5.0)       # ~0,3 s mesuré ; l'ancien lecteur y passait des minutes
 
     def test_parse_credits_refused(self):
         q = next(x for x in self.quiz["questions"] if x["id"] == "B3")

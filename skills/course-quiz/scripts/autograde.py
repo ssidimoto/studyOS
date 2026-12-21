@@ -258,14 +258,21 @@ CALIBRATION = [  # (réponse de l'étudiant, ligne CRITERES attendue, pourquoi)
      "il peut augmenter ses prix.",
      "r1, r2, r3", "les trois idées sont écrites."),
     ("Le fournisseur a un fort pouvoir parce qu'il est le seul à fabriquer ces puces.",
-     "r1, r2=0.5", "r1 est écrit ; r2 demande deux volets (peu d'alternatives ET coûts de changement) et l'étudiant "
-                   "n'en donne qu'un, le fournisseur unique : moitié du raisonnement, donc 0.5 et non 0 ; r3 est "
-                   "absent."),
+     "r1, r2=0.5", "r1 est écrit ; r2 demande deux volets (peu d'alternatives ET coûts de changement), l'étudiant "
+                     "n'en donne qu'un : 0.5, pas 0 ; r3 est absent : « fort pouvoir » redit r1, rien ne dit ce que ce "
+                     "pouvoir permet (imposer ses prix)."),
     ("Si changer de fournisseur coûte très cher, le fabricant n'a pas le choix : il acceptera les prix que le "
      "fournisseur impose.",
      "r1, r2, r3", "r1 n'est écrit nulle part mais un acheteur captif qui subit les prix implique un fournisseur "
-                   "puissant : rempli, sur l'idée implicite ; r2 (coûts de changement, « pas le choix ») et r3 sont "
-                   "écrits."),
+                   "puissant : rempli, sur l'idée implicite ; r2 a les deux volets (coûts de changement, et « pas le choix » = pas "
+                   "d'alternative) ; r3 est écrit."),
+    ("Les cinq forces de Porter sont : la menace des nouveaux entrants, le pouvoir des fournisseurs, le pouvoir des "
+     "clients, les produits de substitution et la rivalité entre concurrents.",
+     "aucun", "« pouvoir des fournisseurs » est le bon terme mais il est plaqué dans une liste, sans dire que ce pouvoir "
+              "est élevé ici ni pourquoi : aucun critère n'est rempli, pas même à moitié (règle 4)."),
+    ("Le fournisseur est en position de force : le fabricant est coincé et devra accepter ses conditions.",
+     "r1, r2=0.5, r3", "à la limite : « coincé » dit la dépendance sans nommer ni l'absence d'alternative ni les coûts "
+                       "de changement, intuition juste sans le mécanisme demandé : 0.5, ni 1 ni 0."),
 ]
 
 
@@ -442,9 +449,69 @@ class BlockParser:
         self.on_block(qid, crit, "\n".join(body).strip())
 
 
-# un élément de la ligne CRITERES : `r2`, `r2=0.5`, `r2 = ½`, `r2:0.5`, `r2 (0.5)` ; l'id s'arrête à un séparateur
-ITEM_RE = re.compile(r"(?P<id>[^\s,;=:()]+)(?:\s*(?:[=:]\s*(?P<eq>[^\s,;()]+)|\(\s*(?P<par>[^()]*?)\s*\)))?")
-GAP_RE = re.compile(r"[\s,;]*")
+# Séparateurs d'une ligne CRITERES : blancs, virgule, point-virgule ; « = : ( ) » délimitent aussi un id.
+_GAP_CHARS = frozenset(" \t\r\n\f\v,;")
+_ID_STOP = _GAP_CHARS | frozenset("=:()")
+_VALUE_STOP = _GAP_CHARS | frozenset("()")
+
+
+def _skip_blanks(text, i):
+    n = len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    return i
+
+
+def _items(text):
+    """Éléments d'une ligne CRITERES : liste de (id, valeur ou None), puis les morceaux illisibles.
+
+    Un élément = `r2`, `r2=0.5`, `r2 = ½`, `r2:0.5` ou `r2 (0.5)` ; l'id s'arrête à un blanc, `,`, `;`, `=`, `:`,
+    `(` ou `)`. Lecture en UN seul passage, caractère par caractère, sans expression régulière : le coût est
+    linéaire quelle que soit la sortie du modèle (l'ancienne regex à alternatives imbriquées avait un
+    backtracking cubique sur « ( » suivi d'une longue suite d'espaces, et re tient le GIL : le serveur entier se
+    figeait). Chaque position est examinée un nombre borné de fois : une valeur ou une parenthèse non fermée
+    s'arrête au premier « ( » ou « ) » rencontré, donc les balayages successifs ne se recouvrent pas."""
+    items, junk, n, i = [], [], len(text), 0
+    while i < n:
+        c = text[i]
+        if c in _GAP_CHARS:
+            i += 1
+            continue
+        if c in _ID_STOP:                       # « = : ( ) » là où un id devait commencer : illisible
+            j = i
+            while j < n and text[j] in _ID_STOP:
+                j += 1
+            piece = text[i:j].strip(" \t\r\n\f\v,;")
+            if piece:
+                junk.append(piece)
+            i = j
+            continue
+        j = i
+        while j < n and text[j] not in _ID_STOP:
+            j += 1
+        ident, value, end = text[i:j], None, j
+        k = _skip_blanks(text, j)
+        if k < n and text[k] in "=:":
+            v = _skip_blanks(text, k + 1)
+            e = v
+            while e < n and text[e] not in _VALUE_STOP:
+                e += 1
+            # r2=0,5 : la virgule d'une décimale ne sépare pas deux éléments (« 0,5 » = 0.5) ; un seul chiffre-virgule-chiffre
+            if e < n and text[e] == "," and text[v:e].isdigit() and e + 1 < n and text[e + 1].isdigit():
+                e += 1
+                while e < n and text[e].isdigit():
+                    e += 1
+            if e > v:
+                value, end = text[v:e].replace(",", "."), e
+        elif k < n and text[k] == "(":
+            e = k + 1
+            while e < n and text[e] not in "()":
+                e += 1
+            if e < n and text[e] == ")":
+                value, end = text[k + 1:e].strip().replace(",", "."), e + 1
+        items.append((ident, value))
+        i = end
+    return items, junk
 
 
 def parse_credit(text) -> float:
@@ -486,21 +553,17 @@ def parse_credits(raw, q) -> tuple[list[str], dict[str, float]]:
     by_key = {r["id"].casefold(): r["id"] for r in ql.rubric_of(q)}
     rubric_ids = ", ".join(r["id"] for r in ql.rubric_of(q))
     text = str(raw or "").replace("*", "").replace("`", "")
-    text = re.sub(r"([=:(]\s*\d+),(\d+)", r"\1.\2", text)          # r2=0,5 → r2=0.5 (la virgule sépare sinon)
     text = HALF_PHRASE_RE.sub("½", text)                                 # r2=à moitié rempli → r2=½
-    grades, unknown, problems, pos = {}, [], [], 0
-    for m in ITEM_RE.finditer(text):
-        if not GAP_RE.fullmatch(text[pos:m.start()]):
-            problems.append(f"unreadable criteria {text[pos:m.start()].strip()!r}")
-        pos = m.end()
-        word = m.group("id").rstrip(".")
+    items, junk = _items(text)
+    grades, unknown, problems = {}, [], [f"unreadable criteria {piece!r}" for piece in junk]
+    for ident, value in items:
+        word = ident.strip(".")           # `r1.`, `.r1` : le point d'une phrase (comme l'ancien lecteur : ` * . aux deux bouts)
         if not word or word.casefold() in NONE_WORDS:
             continue
         if word.casefold() not in by_key:
             unknown.append(word)
             continue
         rid = by_key[word.casefold()]
-        value = m.group("eq") if m.group("eq") is not None else m.group("par")
         try:
             grade = 1.0 if value is None else parse_credit(value)
         except ValueError as exc:
@@ -509,8 +572,6 @@ def parse_credits(raw, q) -> tuple[list[str], dict[str, float]]:
         if grades.get(rid, grade) != grade:
             problems.append(f"{rid}: two different credits")
         grades[rid] = grade
-    if not GAP_RE.fullmatch(text[pos:]):
-        problems.append(f"unreadable criteria {text[pos:].strip()!r}")
     if unknown:
         problems.insert(0, f"unknown criteria {', '.join(unknown)} (rubric: {rubric_ids})")
     if problems:

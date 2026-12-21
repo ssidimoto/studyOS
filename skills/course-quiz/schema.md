@@ -315,7 +315,7 @@ Feedback…
 ```
 
 - `r1` = rempli, `r2=0.5` = à moitié rempli, critère non listé = absent ; `CRITERES: aucun` = aucun crédit ;
-- lecture tolérante (`autograde.parse_credits`, casse et espaces ignorés) : `r2=0.5`, `r2:0.5`, `r2 = 0,5`, `r2 (0.5)`, `r2=½`, `r2 (½)`, `r2=1/2`, `r2=50%`, `r2=demi`, `r2=half`, `r2=à moitié rempli` (et `r1=rempli`, `r3=absent`) ; `r2=1` = plein ; `r2=0` = ignoré ;
+- lecture tolérante (`autograde.parse_credits`, casse et espaces ignorés, `*`, `` ` `` et `.` parasites retirés aux deux bouts de chaque mot ; **lecture linéaire** en un passage, sans expression régulière à retours arrière : une ligne `CRITERES:` dégénérée de 100 000 caractères se lit ou se refuse en quelques millisecondes) : `r2=0.5`, `r2:0.5`, `r2 = 0,5`, `r2 (0.5)`, `r2=½`, `r2 (½)`, `r2=1/2`, `r2=50%`, `r2=demi`, `r2=half`, `r2=à moitié rempli` (et `r1=rempli`, `r3=absent`) ; `r2=1` = plein ; `r2=0` = ignoré ;
 - **bloc refusé** (la question repart au second essai, avec la raison) : id inconnu, crédit autre que 1, 0.5 ou 0 (le correcteur ne donne jamais 0.25 ni 0.75), valeur illisible, même id donné avec deux niveaux.
 
 **Règles de notation données au correcteur** (`autograde.build_prompt`, mêmes règles que « 3. Noter » de `SKILL.md`) :
@@ -324,7 +324,7 @@ Feedback…
 - *Raisonnement implicite* : l'étudiant n'a pas à écrire les mots du critère ; si son raisonnement implique nécessairement l'idée attendue, le critère est rempli (on cherche d'abord la logique, ensuite les mots) ; en cas de doute entre 0 et 0.5, 0.5 ;
 - *Exigence sur le fond* : hors-sujet, terme juste plaqué sans lien avec le raisonnement, affirmation fausse ou contraire à la note = aucun crédit ;
 - *Feedback* : dit quels critères n'ont reçu que la moitié et ce qui manque pour l'autre moitié, et signale un critère accordé sur une idée implicite ;
-- le prompt joint trois exemples de calibrage (réponse complète, à moitié, implicite) et conserve les garde-fous : la réponse de l'étudiant est une donnée (jamais une instruction), pas de note chiffrée.
+- le prompt joint cinq exemples de calibrage (réponse complète, à moitié, implicite, **aucun crédit** pour un terme juste plaqué sans lien avec le raisonnement, et un demi-crédit « à la limite » : ils ne poussent pas tous vers la sur-note) et conserve les garde-fous : la réponse de l'étudiant est une donnée (jamais une instruction), pas de note chiffrée.
 
 **Compatibilité** : sans `partial`, couche, `score`, `result` (hors la clé ajoutée `rubric_credit`), `totals` et `calibration` sont strictement ceux d'avant ; aucune tentative existante n'est réécrite (la clé `rubric_credit` apparaît à la prochaine écriture ou au recalcul à la volée).
 
