@@ -384,7 +384,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8") or "null")
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
+            # ValueError couvre JSONDecodeError, UnicodeDecodeError et l'entier de plus de 4300 chiffres ; RecursionError,
+            # une imbrication de dizaines de milliers de niveaux (le corps reste sous MAX_BODY) : 400 et non connexion coupée
             self.error(HTTPStatus.BAD_REQUEST, "invalid JSON")
             return None
         if not isinstance(data, dict):
@@ -583,10 +585,18 @@ class Handler(BaseHTTPRequestHandler):
             if errors:
                 return self.error(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid quiz")
             started = data.get("started_at") if isinstance(data.get("started_at"), str) else None
-            attempt = ql.new_attempt(quiz, entry["path"], data.get("answers"), started, parts=keys, hints=data.get("hints"),
-                                     active_s=data.get("active_s"))     # temps actif (s) mesuré par la page ; invalide → ignoré
             with WRITE_LOCK:
-                path, attempt_id = ql.create_attempt_file(entry["dir"], quiz["id"], attempt)
+                # Le quiz a été retrouvé hors verrou : un DELETE (corbeille) a pu déplacer son dossier entre-temps. Sans ce
+                # contrôle, la tentative recréait quizzes/<label>/attempts/ sans quiz.json (orpheline, invisible) en répondant 201.
+                # new_attempt relit quiz.json (empreinte) : il est dans le verrou, lui aussi.
+                if not Path(entry["path"]).is_file():
+                    return self.error(HTTPStatus.NOT_FOUND, "quiz not found")
+                try:
+                    attempt = ql.new_attempt(quiz, entry["path"], data.get("answers"), started, parts=keys, hints=data.get("hints"),
+                                             active_s=data.get("active_s"))     # temps actif (s) mesuré par la page ; invalide → ignoré
+                    path, attempt_id = ql.create_attempt_file(entry["dir"], quiz["id"], attempt)
+                except FileNotFoundError:
+                    return self.error(HTTPStatus.NOT_FOUND, "quiz not found")
             body = {"attempt_id": attempt_id, "status": attempt["status"], "totals": attempt["totals"],
                     "parts": attempt["parts"]}
             if autograde.enabled() and autograde.needs_grading(quiz, attempt):
@@ -609,6 +619,8 @@ class Handler(BaseHTTPRequestHandler):
         entry, path = found
         try:
             attempt = ql.load_json(path)
+        except FileNotFoundError:                    # quiz déplacé à la corbeille depuis find_attempt
+            return self.error(HTTPStatus.NOT_FOUND, "attempt not found")
         except (OSError, ValueError) as exc:
             return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, f"unreadable attempt: {exc}")
         if autograde.GRADER.active(attempt_id):
@@ -644,7 +656,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(HTTPStatus.NOT_FOUND, "attempt not found")
             entry, path = found
             with WRITE_LOCK:
-                attempt = ql.load_json(path)
+                try:
+                    attempt = ql.load_json(path)
+                except FileNotFoundError:            # quiz déplacé à la corbeille depuis find_attempt (hors verrou)
+                    return self.error(HTTPStatus.NOT_FOUND, "attempt not found")
                 try:
                     ql.apply_self(entry["quiz"], attempt, data.get("grades"))
                 except ValueError as exc:

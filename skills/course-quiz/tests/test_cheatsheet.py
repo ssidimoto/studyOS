@@ -163,6 +163,19 @@ class TestRoutes(CheatCase):
         self.assertEqual(self.req("GET", f"{BASE}/jobs/{'0' * 16}")[0], 404)
         self.assertEqual(self.req("POST", f"{BASE}/jobs/{'0' * 16}", {})[0], 405)
 
+    def test_unreadable_bodies_are_400_not_500(self):
+        """Imbrication profonde (RecursionError) ou entier de 5000 chiffres (ValueError) : « invalid JSON » 400 sur PUT, add et
+        undo, comme tout corps invalide ; la feuille n'est pas touchée."""
+        deep = b"[" * 100_000 + b"]" * 100_000
+        huge = b'{"markdown":' + b"9" * 5000 + b"}"
+        json_type = {"Content-Type": "application/json"}
+        for raw in (deep, huge):
+            for method, path in (("PUT", BASE), ("POST", f"{BASE}/add"), ("POST", f"{BASE}/undo")):
+                st, err, _ = self.req(method, path, raw=raw, headers=json_type)
+                self.assertEqual((st, err), (400, {"error": "invalid JSON"}), (method, path))
+        self.assertEqual(self.sheet()["revision"], 0)
+        self.assertFalse((self.quizzes / "cheatsheet.md").exists())
+
     def test_host_origin_and_content_type(self):
         self.assertEqual(self.req("GET", BASE, headers={"Host": "evil.example"})[0], 403)
         foreign = {"Origin": "http://evil.example"}

@@ -447,6 +447,29 @@ class TestParseRange(unittest.TestCase):
         self.assertIsNone(pr("bytes=3-1", 10))
 
 
+class TestUnreadableJsonBodies(ServerCase):
+    """Un corps JSON que json.loads ne sait pas lire répond 400 « invalid JSON » (et non une connexion coupée sans réponse ou
+    un 500) : entier de plus de 4300 chiffres (ValueError), imbrication de dizaines de milliers de niveaux (RecursionError),
+    octets qui ne sont pas de l'UTF-8, JSON tronqué. Les corps restent sous MAX_BODY : seule la forme est en cause.
+    (Les routes de la cheat sheet utilisent le même read_json : voir test_cheatsheet.py.)"""
+    BODIES = {
+        "deep array": b"[" * 100_000 + b"]" * 100_000,
+        "deep object": b'{"a":' * 50_000 + b"1" + b"}" * 50_000,
+        "huge integer": b'{"x":' + b"9" * 5000 + b"}",
+        "not utf-8": b'{"x":"\xff\xfe"}',
+        "truncated": b'{"archived": [',
+    }
+
+    def test_every_unreadable_body_is_400_on_a_builtin_route(self):
+        for name, raw in self.BODIES.items():
+            st, body, _ = self.req("PUT", "/api/prefs", headers={"Content-Type": "application/json"}, raw_body=raw)
+            self.assertEqual((st, body), (400, {"error": "invalid JSON"}), name)
+
+    def test_server_keeps_answering_after_them(self):
+        self.req("PUT", "/api/prefs", headers={"Content-Type": "application/json"}, raw_body=self.BODIES["deep array"])
+        self.assertEqual(self.req("GET", "/api/ping")[0], 200)
+
+
 class TestBuiltinDelete(ServerCase):
     def test_delete_outside_api_is_405(self):
         for path in ("/", "/q/x", "/assets/app.js", "/nope"):

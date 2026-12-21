@@ -252,5 +252,75 @@ class TestActiveSecondsHttp(tag.Base):
         self.assertEqual(data["semesters"][0]["courses"][0]["quizzes"][0]["time_s"], 125 + ql.ACTIVE_MAX_S)
 
 
+class TestAttemptFileWrites(TmpCase):
+    """create_attempt_file : écriture complète ou rien, jamais sans le dossier du quiz ; surrogates isolées retirées des réponses."""
+
+    def setUp(self):
+        super().setUp()
+        self.root, dirs = make_root(self.tmp, ("W01",))
+        self.qdir = dirs["W01"]
+        self.quiz = ql.load_json(self.qdir / "quiz.json")
+
+    def attempt(self, answers):
+        return ql.new_attempt(self.quiz, self.qdir / "quiz.json", answers)
+
+    def test_lone_surrogate_is_stripped_and_the_file_is_valid_json(self):
+        """JSON.stringify écrit « \\ud800 » pour une surrogate isolée : json.dump échouait APRÈS la création du fichier
+        (tentative tronquée de 432 octets, signalée en erreur par /api/index et la connexion coupée)."""
+        att = self.attempt({"A4": {"text": "a\ud800b"}, "B2": {"raw": "1\udfff2"}, "B1": {"value": True, "text": "\ud83d"}})
+        self.assertEqual(att["answers"]["A4"]["text"], "ab")
+        self.assertEqual(att["answers"]["B2"]["raw"], "12")
+        self.assertNotIn("text", att["answers"]["B1"])                  # il ne restait que la surrogate : pas de texte vide
+        path, attempt_id = ql.create_attempt_file(self.qdir, self.quiz["id"], att)
+        self.assertEqual(ql.load_json(path)["answers"]["A4"]["text"], "ab")
+        self.assertEqual(ql.load_json(path)["attempt_id"], attempt_id)
+
+    def test_astral_characters_survive(self):
+        att = self.attempt({"A4": {"text": "emoji \U0001F600 and é"}})
+        self.assertEqual(att["answers"]["A4"]["text"], "emoji \U0001F600 and é")
+
+    def test_an_encoding_error_leaves_no_file(self):
+        """Même si une valeur impossible à encoder passait malgré tout : rien n'est créé (pas de fichier tronqué, pas de temporaire)."""
+        att = self.attempt({"A4": {"text": "ok"}})
+        att["note"] = "bad \ud800"
+        with self.assertRaises(UnicodeEncodeError):
+            ql.create_attempt_file(self.qdir, self.quiz["id"], att)
+        self.assertEqual(sorted(p.name for p in (self.qdir / "attempts").iterdir()), [])
+
+    def test_missing_quiz_folder_is_not_recreated(self):
+        """Quiz déplacé à la corbeille entre la recherche et l'écriture : attempts/ ne revient pas, sans quiz.json."""
+        att = self.attempt({"A4": {"text": "ok"}})
+        shutil.rmtree(self.qdir)
+        with self.assertRaises(FileNotFoundError):
+            ql.create_attempt_file(self.qdir, self.quiz["id"], att)
+        self.assertFalse(self.qdir.exists())
+
+    def test_names_never_collide_and_no_temporary_is_left(self):
+        paths = [ql.create_attempt_file(self.qdir, self.quiz["id"], self.attempt({"A4": {"text": str(i)}}))[0] for i in range(5)]
+        self.assertEqual(len(set(paths)), 5)
+        self.assertEqual(sorted(p.name for p in (self.qdir / "attempts").iterdir()), sorted(p.name for p in paths))
+        for p in paths:
+            self.assertEqual(ql.load_json(p)["attempt_id"], f"{self.quiz['id']}@{p.stem}")
+
+
+class TestSurrogateOverHttp(tag.Base):
+    def test_attempt_with_a_lone_surrogate_is_201_and_readable(self):
+        os.environ["QUIZ_AUTOGRADE"] = "0"
+        server = serve.make_server(self.root, 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        c = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+        c.request("POST", "/api/quizzes/ma1-test-w01/attempts", body=b'{"answers":{"B3":{"text":"a\\ud800b"}}}',
+                  headers={"Host": f"127.0.0.1:{server.server_address[1]}", "Content-Type": "application/json"})
+        r = c.getresponse()
+        body = json.loads(r.read())
+        c.close()
+        self.assertEqual(r.status, 201, body)
+        saved = ql.load_json(self.qdir / "attempts" / (body["attempt_id"].split("@")[1] + ".json"))
+        self.assertEqual(saved["answers"]["B3"]["text"], "ab")
+        self.assertEqual(len(ql.attempt_paths(self.qdir)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -303,6 +303,49 @@ class TestDeleteHttp(tag.Base):
         st, data = self.req("GET", "/api/stats")
         self.assertEqual(data["semesters"], [])
 
+    def trash_right_after(self, name):
+        """Remplace ql.<name> (find_quiz / find_attempt) : le quiz est retrouvé, PUIS déplacé à la corbeille avant que la requête
+        n'écrive, ce qui reproduit sans thread la fenêtre entre la recherche (hors verrou) et l'écriture (sous verrou)."""
+        real = getattr(ql, name)
+        done = []
+
+        def wrapper(root, ident):
+            found = real(root, ident)
+            if found and not done:
+                done.append(True)
+                ql.trash_quiz(root, "ma1-test-w01")
+            return found
+        patch = mock.patch.object(ql, name, wrapper)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return patch
+
+    def test_attempt_posted_while_the_quiz_is_trashed_is_404_and_leaves_no_orphan(self):
+        """Avant : create_attempt_file recréait quizzes/W01/attempts/ SANS quiz.json et la réponse était 201 (tentative invisible,
+        restauration de la corbeille ensuite impossible : « W01 existe déjà »)."""
+        os.environ["QUIZ_AUTOGRADE"] = "0"
+        self.trash_right_after("find_quiz")
+        st, err = self.req("POST", "/api/quizzes/ma1-test-w01/attempts", {"answers": ANSWERS, "active_s": 60})
+        self.assertEqual((st, err), (404, {"error": "quiz not found"}))
+        self.assertFalse(self.qdir.exists())                       # aucun dossier fantôme à la place du quiz
+        trashed = list((self.root / "Ma1" / "Test" / "quizzes" / ".trash").iterdir())
+        self.assertEqual(len(trashed), 1)
+        self.assertTrue((trashed[0] / "quiz.json").is_file())
+        self.assertEqual(ql.trash_restore(self.root, trashed[0].name)["restored_to"], "Ma1/Test/quizzes/W01")   # la restauration marche
+
+    def test_self_grading_and_review_of_a_trashed_attempt_are_404(self):
+        os.environ["QUIZ_AUTOGRADE"] = "0"
+        attempt_id, _ = add_attempt(self.qdir)
+        patch = self.trash_right_after("find_attempt")
+        st, err = self.req("PATCH", f"/api/attempts/{attempt_id}/self", {"grades": {}})
+        self.assertEqual((st, err), (404, {"error": "attempt not found"}))
+        self.assertFalse(self.qdir.exists())
+        ql.trash_restore(self.root, ql.trash_ls(self.root)[0]["name"])                 # le quiz revient, tentative comprise
+        patch.stop()
+        self.trash_right_after("find_attempt")
+        st, err = self.req("POST", f"/api/attempts/{attempt_id}/review", {})
+        self.assertEqual((st, err), (404, {"error": "attempt not found"}))
+
     def test_delete_symlinked_quiz_dir_is_409_not_500(self):
         os.environ["QUIZ_AUTOGRADE"] = "0"
         elsewhere = self.root / "Ma1" / "Test" / "elsewhere"

@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import threading
 import unicodedata
 from datetime import datetime
 from pathlib import Path
@@ -201,24 +202,37 @@ def write_json_atomic(path, data):
 
 
 def create_attempt_file(quiz_dir, quiz_id, data):
-    """Crée attempts/<ts>.json sans jamais écraser (O_EXCL, suffixe -2, -3…). Renvoie (path, attempt_id)."""
+    """Crée attempts/<ts>.json sans jamais écraser (suffixe -2, -3…). Renvoie (path, attempt_id).
+
+    Le fichier est écrit EN ENTIER dans un temporaire (nom en « . » : jamais pris pour une tentative) puis lié sous son
+    nom définitif : une erreur d'encodage ou un plantage ne laisse jamais une tentative tronquée (JSON invalide, signalée en
+    erreur par index() et stats). os.link refuse d'écraser (FileExistsError : le nom est pris, on passe au suivant).
+    Le dossier du quiz doit exister (FileNotFoundError sinon : un quiz déplacé à la corbeille ne doit pas être recréé à
+    moitié, avec un attempts/ sans quiz.json) ; seul attempts/ est créé."""
     attempts = Path(quiz_dir) / "attempts"
-    attempts.mkdir(parents=True, exist_ok=True)
+    attempts.mkdir(exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-    for n in range(1, 1000):
-        stem = ts if n == 1 else f"{ts}-{n}"
-        path = attempts / f"{stem}.json"
+    tmp = attempts / f".attempt.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        for n in range(1, 1000):
+            stem = ts if n == 1 else f"{ts}-{n}"
+            path = attempts / f"{stem}.json"
+            data["attempt_id"] = f"{quiz_id}@{stem}"
+            payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")   # échoue ici, avant tout fichier
+            with open(tmp, "wb") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            try:
+                os.link(tmp, path)
+            except FileExistsError:
+                continue
+            return path, data["attempt_id"]
+    finally:
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        except FileExistsError:
-            continue
-        data["attempt_id"] = f"{quiz_id}@{stem}"
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-            fh.write("\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        return path, data["attempt_id"]
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
     raise RuntimeError("impossible de créer le fichier de tentative")
 
 
@@ -1571,8 +1585,16 @@ def parse_number(raw):
         return None
 
 
+SURROGATES = re.compile("[\ud800-\udfff]")
+
+
+def strip_surrogates(text):
+    """`text` sans surrogate isolée (JSON.stringify en produit pour un `\\ud800` seul ; elle ne s'encode pas en UTF-8)."""
+    return SURROGATES.sub("", text)
+
+
 def sanitize_answers(quiz, raw, parts=None):
-    """Garde uniquement des réponses bien formées pour des questions existantes du périmètre."""
+    """Garde uniquement des réponses bien formées pour des questions existantes du périmètre (surrogates isolées retirées)."""
     out = {}
     if not isinstance(raw, dict):
         return out
@@ -1592,13 +1614,13 @@ def sanitize_answers(quiz, raw, parts=None):
         elif t == "tf":
             if isinstance(a.get("value"), bool):
                 clean["value"] = a["value"]
-            if isinstance(a.get("text"), str) and a["text"].strip():
-                clean["text"] = a["text"][:MAX_TEXT]
-        elif t == "numeric" and isinstance(a.get("raw"), (str, int, float)) and str(a["raw"]).strip():
-            clean["raw"] = str(a["raw"])[:100]
+            if isinstance(a.get("text"), str) and strip_surrogates(a["text"]).strip():
+                clean["text"] = strip_surrogates(a["text"])[:MAX_TEXT]
+        elif t == "numeric" and isinstance(a.get("raw"), (str, int, float)) and strip_surrogates(str(a["raw"])).strip():
+            clean["raw"] = strip_surrogates(str(a["raw"]))[:100]
             clean["value"] = parse_number(clean["raw"])
-        elif t == "open" and isinstance(a.get("text"), str) and a["text"].strip():
-            clean["text"] = a["text"][:MAX_TEXT]
+        elif t == "open" and isinstance(a.get("text"), str) and strip_surrogates(a["text"]).strip():
+            clean["text"] = strip_surrogates(a["text"])[:MAX_TEXT]
         if clean:
             out[q["id"]] = clean
     return out
