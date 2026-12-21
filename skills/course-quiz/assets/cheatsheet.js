@@ -538,7 +538,7 @@ async function viewSheet(app, ctx) {
       if (!alive()) return;
       S.error = err.message;
     }
-    draw();
+    if (!(S.editing && quiet)) draw();            // pas de redessin sous les doigts : le textarea garderait ni focus ni curseur
     clearTimeout(timer);
     if (S.data && S.data.pending > 0) timer = setTimeout(() => { if (alive()) load({ quiet: true }); }, 2000);   // suit les ajouts en cours
   }
