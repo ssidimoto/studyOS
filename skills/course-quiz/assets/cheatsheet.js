@@ -578,7 +578,7 @@ async function viewSheet(app, ctx) {
       if (r.status === 409) {
         if (typeof r.data.markdown === "string") S.data = r.data; else await load({ quiet: true });
         throw new Error(r.data.external_edit
-          ? "The cheat sheet was edited outside the app since its last change here, so nothing was undone. Review it with Edit: saving keeps a restore point."
+          ? "The cheat sheet was edited outside the app since its last change here, so nothing was undone. Save an edit (or add something) first: that keeps a restore point."
           : typeof r.data.markdown === "string"
             ? "The cheat sheet changed since you opened this page: it was reloaded and nothing was undone. Check it, then undo again if you still want to."
             : "Nothing to undo.");
@@ -649,7 +649,7 @@ async function viewSheet(app, ctx) {
         button("Copy markdown", () => copyMarkdown(d.markdown), { disabled: !d.markdown.trim() }),
         button("Print", () => window.print(), { disabled: !d.markdown.trim() }),
         button("Undo last change", undoLast, { disabled: S.busy || !d.undo_available,
-          title: d.external_edit ? "The sheet was edited outside the app: edit and save it to make a restore point first"
+          title: d.external_edit ? "The sheet was edited outside the app: save an edit (or add something) first to keep a restore point"
             : "Restores the version before the last addition or edit" })),
         viewer(d.markdown));
     }

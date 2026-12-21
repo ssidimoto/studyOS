@@ -994,6 +994,6 @@ def undo_last(h, course):
                             **public_state(course, stale.state)})
     except ExternalEdit as outside:
         return h.send(409, {"error": "the cheat sheet was edited outside the app since its last change here, so nothing was "
-                                     "undone: review it with Edit first (saving it keeps a restore point)",
+                                     "undone: save an edit (or add something) first, which keeps a restore point",
                             **public_state(course, outside.state)})
     return h.send(200, public_state(course, state))
