@@ -190,6 +190,8 @@ def grade(prompt):
 # $FAKE_CLAUDE_CHEAT :
 #   ok           feuille mise à jour, comme ci-dessus (défaut)
 #   lossy        feuille réduite à la seule nouvelle puce (perd tout l'existant : garde-fou → « ## Inbox »)
+#   noheadings   feuille mise à jour comme « ok » mais sans aucun titre (lignes `#`) : les puces restent, la structure
+#                disparaît (garde-fou des titres → « ## Inbox »)
 #   nomarkers    texte libre sans marqueurs
 #   empty        marqueurs avec une feuille vide
 #   big          feuille de plus de 200 ko
@@ -242,6 +244,8 @@ def cheat(prompt):
     if mode == "lossy":
         new = f"## Notes\n- {' '.join(excerpt.split())[:160]}\n"
         section = "Notes"
+    elif mode == "noheadings":
+        new = "".join(f"{l}\n" for l in new.splitlines() if not l.lstrip().startswith("#"))
     elif mode == "empty":
         new = ""
     elif mode == "big":

@@ -26,9 +26,10 @@ Routes (le cours vient du slug de l'URL, via quizlib.find_course : aucun chemin 
 L'IA : la CLI `claude -p` SANS aucun outil (comme autograde.py), prompt sur stdin, jamais de shell. Elle reçoit la feuille
 actuelle, l'extrait (une DONNÉE à ranger, balisée par un jeton aléatoire) et le contexte, et renvoie la feuille COMPLÈTE
 entre `<<<CHEATSHEET` et `CHEATSHEET>>>` + une ligne `SECTION: …`. Garde-fous : rien n'est écrit si la sortie est vide ou sans
-marqueurs ; si la nouvelle feuille perd plus de 30 % des lignes de l'ancienne, ou si la feuille a changé pendant que Claude
-travaillait (PUT, undo), l'extrait est ajouté tel quel sous « ## Inbox » (job `done`, `fallback: true`, avec une note) ;
-un instantané précède chaque écriture ; au plus un appel de la CLI à la fois par cours (file FIFO), MAX_PROCS en tout.
+marqueurs ; si la nouvelle feuille perd plus de 30 % des lignes de l'ancienne (aucun plancher) ou UN SEUL de ses titres,
+ou si la feuille a changé pendant que Claude travaillait (PUT, undo), l'extrait est ajouté tel quel sous « ## Inbox » (job
+`done`, `fallback: true`, avec une note) ; un instantané précède chaque écriture ; au plus un appel de la CLI à la fois par
+cours (file FIFO), MAX_PROCS en tout.
 
 Variables d'environnement :
   QUIZ_CHEAT_MODEL       modèle (défaut "sonnet")
@@ -61,7 +62,6 @@ MAX_TEXT = 8000                  # caractères de l'extrait
 MAX_SHEET_BYTES = 200_000        # taille de la feuille (UTF-8)
 KEEP_SNAPSHOTS = 30
 LOSS_RATIO = 0.30                # part de lignes perdues au-delà de laquelle la réécriture de Claude est refusée
-LOSS_MIN_LINES = 2               # … et seulement à partir de ce nombre de lignes (une feuille d'une ligne n'a pas de « 30 % »)
 MAX_ACTIVE_PER_COURSE = 20       # ajouts en attente ou en cours par cours (au-delà : 429)
 MAX_JOBS_KEPT = 200              # jobs gardés en mémoire (les plus anciens terminés sont oubliés)
 MAX_TURNS = 2
@@ -358,23 +358,32 @@ def norm_line(line) -> str:
     return re.sub(r"\s+", " ", s).casefold().strip(" .;:,")
 
 
+HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+
+
+def headings_of(text) -> set:
+    """Titres (`#`…`######`) du Markdown sous leur forme normalisée : le niveau, la casse et la ponctuation ne comptent pas."""
+    return {n for n in (norm_line(l) for l in text.splitlines() if HEADING.match(l)) if n}
+
+
 def lines_lost(old, new):
-    """(lignes non vides distinctes de `old`, celles qui ne figurent plus dans `new`). Une ligne est « conservée » si sa
-    forme normalisée est une ligne de `new` ou en fait partie (fusion de puces, balise de provenance ajoutée à la fin)."""
+    """(lignes non vides distinctes de `old`, celles qui ne figurent plus dans `new`). Une ligne de contenu est « conservée »
+    si sa forme normalisée est une ligne de `new` ou en fait partie (fusion de puces, balise de provenance ajoutée à la fin) ;
+    un TITRE ne l'est que si `new` a ce titre (une sous-chaîne dans une puce ne le sauve pas : la structure disparaîtrait)."""
     olds = list(dict.fromkeys(n for n in (norm_line(l) for l in old.splitlines()) if n))
     news = [norm_line(l) for l in new.splitlines()]
     known = set(news)
     haystack = "\n".join(news)
-    return olds, [o for o in olds if o not in known and o not in haystack]
+    heads_old, heads_new = headings_of(old), headings_of(new)
+    return olds, [o for o in olds if (o not in heads_new if o in heads_old else o not in known and o not in haystack)]
 
 
 def loses_too_much(old, new) -> list:
-    """Lignes perdues si la réécriture dépasse LOSS_RATIO des lignes de l'ancienne feuille (et LOSS_MIN_LINES), sinon []."""
+    """Lignes perdues si la réécriture perd un titre de l'ancienne feuille, ou plus de LOSS_RATIO de ses lignes (aucun
+    plancher : une feuille de 3 lignes qui en perd une est refusée, la seule perte étant alors un repli sans danger), sinon []."""
     olds, lost = lines_lost(old, new)
-    return lost if len(lost) >= LOSS_MIN_LINES and len(lost) > LOSS_RATIO * len(olds) else []
-
-
-HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+    heads = headings_of(old)
+    return lost if lost and (len(lost) > LOSS_RATIO * len(olds) or any(l in heads for l in lost)) else []
 
 
 def split_sections(sheet):
@@ -500,7 +509,8 @@ def build_prompt(sheet, excerpt, ctx, nonce) -> str:
         "",
         "## Règles",
         "- Structure : sections `##` par thématique ou notion (réutilise une section existante quand l'extrait s'y range, "
-        "sinon crée-en UNE nouvelle avec un titre court). Pas de titre `#` ni `###`, pas de bloc de code, pas de HTML, pas de lien.",
+        "sinon crée-en UNE nouvelle avec un titre court). Garde TOUS les titres existants, tels quels (ne les renomme pas, ne les "
+        "fusionne pas, ne les supprime pas). Pas de titre `#` ni `###`, pas de bloc de code, pas de HTML, pas de lien.",
         "- Contenu : puces `-` succinctes (une seule idée par puce, au plus un niveau de sous-puces de 2 espaces), définitions "
         "sous la forme `**terme** : définition courte`, formules en LaTeX `$…$` (inline) ou `$$…$$` (seul sur sa ligne), tableaux "
         "Markdown `| a | b |` pour comparer. Conserve le LaTeX de l'extrait tel quel.",
