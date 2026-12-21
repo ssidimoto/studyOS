@@ -34,6 +34,7 @@ $FAKE_CLAUDE_GRADE :
 """
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -187,6 +188,106 @@ def grade(prompt):
     return 0
 
 
+# --------------------------------------------------------------------------- cheat sheet
+# Appel de cheat sheet (cheatsheet.py : le prompt contient « <<<FEUILLE_ACTUELLE:<jeton> » et « <<<EXTRAIT:<jeton> »,
+# --no-session-persistence présent aussi) : renvoie la feuille COMPLÈTE entre `<<<CHEATSHEET` et `CHEATSHEET>>>` puis
+# `SECTION: <titre>`. L'extrait est condensé sur une ligne et ajouté en puce sous « ## <thématique de la question> »
+# (« ## Notes » sinon), suivi de la balise de provenance du prompt ; une feuille qui contient déjà cette puce est rendue
+# inchangée. Rien de ce que dit l'extrait n'est exécuté.
+# $FAKE_CLAUDE_CHEAT :
+#   ok           feuille mise à jour, comme ci-dessus (défaut)
+#   lossy        feuille réduite à la seule nouvelle puce (perd tout l'existant : garde-fou → « ## Inbox »)
+#   noheadings   feuille mise à jour comme « ok » mais sans aucun titre (lignes `#`) : les puces restent, la structure
+#                disparaît (garde-fou des titres → « ## Inbox »)
+#   ctrl         feuille mise à jour comme « ok » + une puce (une seule fois) qui contient une surrogate isolée, ESC, BEL et
+#                U+202E, et une ligne SECTION qui en contient aussi (nettoyés : rien de tout cela ne doit arriver dans
+#                cheatsheet.md ni dans l'état du job)
+#   bloat        feuille mise à jour comme « ok », puis répétée 40 fois (aucune ligne perdue, mais une feuille démesurée :
+#                garde-fou de croissance → « ## Inbox »)
+#   nomarkers    texte libre sans marqueurs
+#   empty        marqueurs avec une feuille vide
+#   big          feuille de plus de 200 ko
+#   fail         message sur stderr et code de sortie 1
+#   slow         touche $FAKE_CLAUDE_MARK, attend $FAKE_CLAUDE_SLEEP s (30), puis répond comme « ok »
+
+CHEAT_SHEET = re.compile(r"<<<FEUILLE_ACTUELLE:(\w+)\n(.*?)\nFEUILLE_ACTUELLE:\1>>>", re.S)
+CHEAT_EXCERPT = re.compile(r"<<<EXTRAIT:(\w+)\n(.*?)\nEXTRAIT:\1>>>", re.S)
+CHEAT_COST = 0.0789
+
+
+def cheat_emit(obj):
+    """emit() qui échappe une surrogate isolée en \\udXXX (comme JSON.stringify) au lieu de lever UnicodeEncodeError."""
+    line = json.dumps(obj, ensure_ascii=False)
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        line = json.dumps(obj)
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def is_cheat_prompt(prompt):
+    return "<<<FEUILLE_ACTUELLE:" in prompt and "<<<EXTRAIT:" in prompt
+
+
+def cheat_update(sheet, excerpt, theme, tag):
+    """(nouvelle feuille, titre de section) : puce ajoutée à la fin de « ## <theme> » (section créée au besoin)."""
+    line = " ".join(excerpt.split())[:160]
+    bullet = f"- {line}" + (f" {tag}" if tag else "")
+    lines = sheet.rstrip("\n").split("\n") if sheet.strip() else []
+    if any(" ".join(l.split()).startswith(f"- {line}") for l in lines):
+        return sheet, theme
+    start = next((i for i, l in enumerate(lines) if l.strip().casefold() == f"## {theme}".casefold()), None)
+    if start is None:
+        return "\n".join(lines + ([""] if lines else []) + [f"## {theme}", bullet]) + "\n", theme
+    end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("#")), len(lines))
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    return "\n".join(lines[:end] + [bullet] + lines[end:]) + "\n", theme
+
+
+def cheat(prompt):
+    mode = os.environ.get("FAKE_CLAUDE_CHEAT", "ok")
+    if mode == "fail":
+        sys.stderr.write("Error: fake claude a échoué\n")
+        return 1
+    sheet = CHEAT_SHEET.search(prompt).group(2)
+    sheet = "" if sheet.strip() == "(feuille vide)" else sheet
+    excerpt = CHEAT_EXCERPT.search(prompt).group(2)
+    theme = (re.search(r"^  Thématique : (.+)$", prompt, re.M) or [None, "Notes"])[1].strip()
+    tag = (re.search(r"^- Balise de provenance à utiliser : (.+)$", prompt, re.M) or [None, ""])[1].strip()
+    cheat_emit({"type": "system", "subtype": "init", "session_id": "", "model": "sonnet", "tools": []})
+    if mode == "slow":
+        cheat_emit(delta("", {"type": "text_delta", "text": "<<<CHEAT"}))
+        mark = os.environ.get("FAKE_CLAUDE_MARK")
+        if mark:
+            Path(mark).touch()
+        time.sleep(float(os.environ.get("FAKE_CLAUDE_SLEEP", "30")))
+    new, section = cheat_update(sheet, excerpt, theme, tag)
+    if mode == "lossy":
+        new = f"## Notes\n- {' '.join(excerpt.split())[:160]}\n"
+        section = "Notes"
+    elif mode == "noheadings":
+        new = "".join(f"{l}\n" for l in new.splitlines() if not l.lstrip().startswith("#"))
+    elif mode == "ctrl":
+        new = new if "- ctrl" in new else new + "- ctrl \ud800 \x1b[31m\x07 \u202e end\n"
+        section = "Weird \ud800 \x1b[31m title"
+    elif mode == "bloat":
+        new = new * 40
+    elif mode == "empty":
+        new = ""
+    elif mode == "big":
+        new = new + "- " + "x" * 210_000 + "\n"
+    text = (f"<<<CHEATSHEET\n{new}CHEATSHEET>>>\nSECTION: {section}\n" if mode != "nomarkers"
+            else "Voici la feuille mise à jour : j'ai ajouté ta notion, bonne révision !")
+    for i in range(0, len(text), 400):
+        cheat_emit(delta("", {"type": "text_delta", "text": text[i:i + 400]}))
+    cheat_emit(assistant("", "sonnet", "msg_c", [{"type": "text", "text": text}]))
+    cheat_emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": DURATION, "num_turns": 1,
+          "session_id": "", "total_cost_usd": CHEAT_COST, "result": text})
+    return 0
+
+
 def main():
     argv = sys.argv[1:]
     if "--version" in argv:
@@ -195,6 +296,8 @@ def main():
     prompt = sys.stdin.read() if not sys.stdin.isatty() else ""
     log(argv, prompt)
     o = opts(argv)
+    if is_cheat_prompt(prompt):               # cheat sheet (cheatsheet.py) : section distincte de la correction
+        return cheat(prompt)
     if "--no-session-persistence" in argv:
         return grade(prompt)
     mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
