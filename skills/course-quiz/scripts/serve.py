@@ -689,9 +689,23 @@ class Handler(BaseHTTPRequestHandler):
         return self.error(HTTPStatus.METHOD_NOT_ALLOWED, "method not supported")
 
     def api_delete(self, parts):
-        """DELETE /api/… intégré (Host et Origin déjà vérifiés ; `parts` après « api »). Aucune suppression pour
-        l'instant (la corbeille de quiz s'y branche) : 405 sur les ressources fixes qui existent en lecture ou en
-        écriture (prefs, ping, index, stats), 404 ailleurs."""
+        """DELETE /api/… intégré (Host et Origin déjà vérifiés ; `parts` après « api »).
+
+        DELETE /api/quizzes/<id> : déplace le dossier du quiz dans <cours>/quizzes/.trash/ (jamais supprimé, voir
+        ql.trash_quiz) → 200 {quiz_id, trashed_to, attempts} ; 404 quiz inconnu ; 409 correction automatique en cours
+        sur une de ses tentatives. Corps ignoré. 405 sur les ressources fixes qui existent en lecture ou en écriture
+        (prefs, ping, index, stats), 404 ailleurs."""
+        if len(parts) == 2 and parts[0] == "quizzes":
+            try:
+                with WRITE_LOCK:
+                    res = ql.trash_quiz(self.root, parts[1], busy=autograde.GRADER.active)
+            except ql.QuizNotFound:
+                return self.error(HTTPStatus.NOT_FOUND, "quiz not found")
+            except ql.QuizBusy:
+                return self.error(HTTPStatus.CONFLICT, "Claude is still grading an attempt of this quiz: try again when it is done")
+            except (OSError, ValueError) as exc:
+                return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, f"quiz not moved to trash: {exc}")
+            return self.send(HTTPStatus.OK, res)
         if parts and parts[0] in ("prefs", "ping", "index", "stats"):
             return self.error(HTTPStatus.METHOD_NOT_ALLOWED, "method not supported")
         return self.error(HTTPStatus.NOT_FOUND, "not found")
