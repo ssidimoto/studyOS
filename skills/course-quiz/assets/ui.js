@@ -1,0 +1,352 @@
+"use strict";
+/* course-quiz — ui.js : briques d'interface partagées, exposées par CQ.ui, pour que chaque module (suppression de
+   quiz, cheat sheet, slides, navigateur…) n'écrive pas la sienne :
+     CQ.ui.menu(x, y, items, opts)   menu contextuel accessible → {el, close}
+     CQ.ui.closeMenu()
+     CQ.ui.modal({title, body, actions, wide, onClose, labelledby}) → {el, close(), setBody()}
+     CQ.ui.confirm({title, body, confirmLabel, cancelLabel, danger}) → Promise<boolean>
+     CQ.ui.contextMenu.register(provider) → fonction qui désinscrit
+     CQ.ui.copy(text) → Promise<boolean>
+   Aucun HTML brut : les textes passent par textContent, le corps d'une modale est un Node (ex. CQ.h.mdEl) ou du texte.
+   Contrat complet : schema.md, « Points d'accroche (fondation) ». Fonctions pures exportées pour les tests node. */
+
+(() => {                                       // une seule portée : les scripts classiques partagent leurs `const` de tête
+
+// ------------------------------------------------------------------ fonctions pures
+
+const MENU_MARGIN = 8;
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+
+/** Position {left, top, maxHeight} d'un menu w × h ouvert au point (x, y) d'une fenêtre vw × vh : sous / à droite du
+ *  pointeur si ça tient, sinon rabattu de l'autre côté, puis borné à `margin` des bords. maxHeight (ou null) : le menu
+ *  est plus haut que la fenêtre, il défile. */
+function placeMenu(x, y, w, h, vw, vh, margin = MENU_MARGIN) {
+  const maxH = Math.max(0, vh - 2 * margin);
+  const height = Math.min(h, maxH);
+  const left = x + w + margin > vw ? x - w : x;
+  const top = y + height + margin > vh ? y - height : y;
+  return { left: clamp(left, margin, vw - w - margin), top: clamp(top, margin, vh - height - margin),
+    maxHeight: h > maxH ? maxH : null };
+}
+
+const validItem = (it) => !!it && typeof it === "object" && (it.separator === true || (typeof it.label === "string" && it.label !== ""));
+
+/** Séparateur ni en tête, ni en queue, ni doublé. */
+function tidyItems(items) {
+  const out = [];
+  for (const it of items) {
+    if (it.separator) { if (out.length && !out[out.length - 1].separator) out.push(it); } else out.push(it);
+  }
+  while (out.length && out[out.length - 1].separator) out.pop();
+  return out;
+}
+
+/** Fusionne les listes d'items des fournisseurs (dans l'ordre d'enregistrement) : items invalides ignorés, listes vides
+ *  sautées, un séparateur entre deux listes. */
+function mergeItems(groups) {
+  const out = [];
+  for (const g of Array.isArray(groups) ? groups : []) {
+    const items = (Array.isArray(g) ? g : []).filter(validItem);
+    if (!items.length) continue;
+    if (out.length) out.push({ separator: true });
+    out.push(...items);
+  }
+  return tidyItems(out);
+}
+
+/** Faut-il afficher notre menu à la place du menu natif ? Règles :
+ *  1. cible = champ de saisie (input, textarea, select, contenteditable) → jamais (l'élève perd sinon copier / coller /
+ *     correcteur orthographique dans ses réponses) ;
+ *  2. aucun fournisseur ne propose d'item → jamais ;
+ *  3. sinon seulement si du texte est sélectionné OU si un item porte `force: true` (carte de quiz, par exemple).
+ *  Avec une sélection non vide, « Copy » (copyItem) est ajouté après les items des fournisseurs.
+ *  → {show, items} ; show faux : ne pas appeler preventDefault. */
+function decideMenu({ isField = false, selection = "", groups = [], copyItem = null } = {}) {
+  const none = { show: false, items: [] };
+  if (isField) return none;
+  const own = mergeItems(groups);
+  if (!own.some((it) => !it.separator)) return none;
+  const hasSelection = typeof selection === "string" && selection.trim() !== "";
+  if (!hasSelection && !own.some((it) => it.force === true)) return none;
+  return { show: true, items: hasSelection && copyItem ? tidyItems([...own, { separator: true }, copyItem]) : own };
+}
+
+if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tidyItems, decideMenu, clamp };
+
+// ------------------------------------------------------------------ navigateur
+
+  if (typeof window === "undefined" || typeof document === "undefined" || !window.CQ) return;
+  const CQ = window.CQ;
+  const { el } = CQ.h;
+  let seq = 0;
+
+  const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), '
+    + 'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  const focusables = (root) => [...root.querySelectorAll(FOCUSABLE)].filter((n) => n.getClientRects().length > 0);
+  const restore = (node) => { if (node && node.isConnected && typeof node.focus === "function") node.focus({ preventScroll: true }); };
+  const content = (c) => (c === null || c === undefined || c === false ? [] : Array.isArray(c) ? c.flat() : [c]);
+
+  // ---------------------------------------------------------------- presse-papiers
+
+  /** Copie `text` : navigator.clipboard, sinon execCommand("copy") (page non sécurisée, autorisation refusée). */
+  async function copy(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) { /* repli */ }
+    const sel = window.getSelection();
+    const saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    const ta = el("textarea", { readonly: true, "aria-hidden": "true", style: "position:fixed;top:-1000px;opacity:0" });
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+    ta.remove();
+    if (saved && sel) { sel.removeAllRanges(); sel.addRange(saved); }
+    return ok;
+  }
+
+  // ---------------------------------------------------------------- menu contextuel
+
+  let openMenu = null;                           // {el, close(restoreFocus)} du menu affiché
+
+  function closeMenu(restoreFocus = false) {
+    if (openMenu) openMenu.close(restoreFocus);
+  }
+
+  /** Affiche un menu au point (x, y) de la fenêtre. item : {label, hint?, danger?, disabled?, separator?, onSelect()}.
+   *  Flèches / Début / Fin / Entrée / Espace / Échap / Tab ; fermé par un clic ailleurs, un défilement, un
+   *  redimensionnement, la perte de focus de la fenêtre. opts : {label (aria-label), onClose}. */
+  function menu(x, y, items, opts = {}) {
+    closeMenu();
+    const list = tidyItems((Array.isArray(items) ? items : []).filter(validItem));
+    if (!list.some((it) => !it.separator)) return null;
+    const previous = document.activeElement;
+    const nodes = [];
+    const root = el("div", { class: "cq-menu", role: "menu", tabindex: "-1", "aria-label": opts.label || "Actions" });
+    for (const it of list) {
+      if (it.separator) { root.append(el("div", { class: "cq-sep", role: "separator" })); continue; }
+      const b = el("button", {
+        type: "button", role: "menuitem", tabindex: "-1", class: `cq-mi${it.danger ? " danger" : ""}`,
+        "aria-disabled": it.disabled ? "true" : null,
+      }, el("span", { class: "cq-mi-l" }, it.label), it.hint ? el("span", { class: "cq-mi-h" }, it.hint) : null);
+      b.addEventListener("click", () => { if (!it.disabled) choose(it); });
+      if (!it.disabled) nodes.push(b);
+      root.append(b);
+    }
+    root.style.visibility = "hidden";
+    document.body.append(root);
+    const r = root.getBoundingClientRect();
+    const pos = placeMenu(x, y, r.width, r.height, window.innerWidth, window.innerHeight);
+    root.style.left = `${pos.left}px`;
+    root.style.top = `${pos.top}px`;
+    if (pos.maxHeight) root.style.maxHeight = `${pos.maxHeight}px`;
+    root.style.visibility = "";
+
+    let closed = false;
+    const handle = { el: root, close };
+    function close(restoreFocus = false) {
+      if (closed) return;
+      closed = true;
+      openMenu = null;
+      document.removeEventListener("pointerdown", onOutside, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onAway);
+      window.removeEventListener("blur", onAway);
+      root.remove();
+      if (restoreFocus) restore(previous);
+      if (typeof opts.onClose === "function") opts.onClose();
+    }
+    function choose(it) {
+      close(true);                               // le focus revient d'abord à la page : une modale ouverte ensuite le retrouve
+      try { if (typeof it.onSelect === "function") it.onSelect(); } catch (err) { console.error("course-quiz: menu item failed", err); }
+    }
+    const onOutside = (e) => { if (!root.contains(e.target)) close(false); };
+    const onScroll = (e) => { if (!root.contains(e.target)) close(false); };
+    const onAway = () => close(false);
+    const move = (step) => {
+      if (!nodes.length) return;
+      const i = nodes.indexOf(document.activeElement);
+      nodes[i < 0 ? (step > 0 ? 0 : nodes.length - 1) : (i + step + nodes.length) % nodes.length].focus();
+    };
+    function onKey(e) {
+      const stop = () => { e.preventDefault(); e.stopPropagation(); };
+      switch (e.key) {
+        case "Escape": stop(); close(true); break;
+        case "ArrowDown": stop(); move(1); break;
+        case "ArrowUp": stop(); move(-1); break;
+        case "Home": stop(); nodes[0]?.focus(); break;
+        case "End": stop(); nodes[nodes.length - 1]?.focus(); break;
+        case "Tab": close(true); break;
+        case "Enter": case " ": {
+          const at = nodes.indexOf(document.activeElement);
+          if (at >= 0) { stop(); document.activeElement.click(); }
+          break;
+        }
+        default: break;
+      }
+    }
+    root.addEventListener("mousedown", (e) => e.preventDefault());   // garde la sélection du texte et le focus de la page
+    document.addEventListener("pointerdown", onOutside, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onAway);
+    window.addEventListener("blur", onAway);
+    (nodes[0] || root).focus({ preventScroll: true });
+    openMenu = handle;
+    return handle;
+  }
+
+  // ---------------------------------------------------------------- registre du clic droit
+
+  const providers = [];
+
+  const isField = (target) => {
+    const f = target.closest('input, textarea, select, [contenteditable]');
+    return !!f && (f.matches("input, textarea, select") || f.isContentEditable);
+  };
+
+  /** Inscrit un fournisseur d'items : provider({event, target, selection, selectionRange}) → items | null | [].
+   *  `selection` : texte sélectionné (« » si rien), `selectionRange` : copie de la Range à l'instant du clic (ou null).
+   *  Un item `force: true` justifie le menu même sans sélection (ex. carte de quiz). Renvoie la fonction qui désinscrit. */
+  function register(provider) {
+    if (typeof provider !== "function") throw new TypeError("CQ.ui.contextMenu.register: a function is expected");
+    providers.push(provider);
+    return () => { const i = providers.indexOf(provider); if (i >= 0) providers.splice(i, 1); };
+  }
+
+  function onContextMenu(e) {
+    if (e.defaultPrevented) return;              // un autre écouteur a déjà pris la main
+    const target = e.target instanceof Element ? e.target : e.target && e.target.parentElement;
+    if (!target) return;
+    const sel = window.getSelection ? window.getSelection() : null;
+    const selection = sel ? sel.toString() : "";
+    const selectionRange = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    if (target.closest(".cq-menu")) { e.preventDefault(); return; }   // pas de menu natif sur notre propre menu
+    const field = isField(target);
+    const ctx = { event: e, target, selection, selectionRange };
+    const groups = field ? [] : providers.slice().map((p) => {
+      try { return p(ctx); } catch (err) { console.error("course-quiz: context menu provider failed", err); return null; }
+    });
+    const copyItem = { label: "Copy", onSelect: () => { copy(selection).then((ok) => CQ.h.toast(ok ? "Copied." : "Copy failed.", !ok)); } };
+    const decision = decideMenu({ isField: field, selection, groups, copyItem });
+    if (!decision.show) { closeMenu(); return; } // menu natif conservé : on ne touche pas à l'événement
+    let x = e.clientX, y = e.clientY;
+    if (!x && !y) {                              // menu ouvert au clavier (touche Menu, Maj+F10) : à côté de la sélection
+      const rect = (selectionRange || document.createRange()).getBoundingClientRect?.();
+      const box = rect && (rect.width || rect.height) ? rect : target.getBoundingClientRect();
+      x = box.left; y = box.bottom;
+    }
+    e.preventDefault();
+    menu(x, y, decision.items);
+  }
+
+  // ---------------------------------------------------------------- boîte de dialogue
+
+  const stack = [];                              // modales ouvertes, la dernière au premier plan
+
+  /** Boîte de dialogue au-dessus de tout (y compris le tiroir de chat) : focus piégé, Échap, clic sur le fond,
+   *  focus rendu à la fermeture, plein écran sous 640 px. body : texte, Node ou liste de Nodes. actions : liste de
+   *  {label, primary?, danger?, autofocus?, disabled?, keepOpen?, onClick(modal)} — la modale se ferme après onClick
+   *  sauf si keepOpen ou si onClick renvoie false ; une promesse est attendue (bouton désactivé le temps de l'attente ;
+   *  rejetée : la modale reste ouverte et l'erreur s'affiche). onClose(raison) : "escape" | "overlay" | "action" | "api". */
+  function modal(opts = {}) {
+    const { title = "", body = null, actions = [], wide = false, onClose = null, labelledby = null } = opts;
+    const previous = document.activeElement;
+    const uid = `cq-modal-${++seq}`;
+    const titleEl = title ? el("h2", { class: "cq-modal-h", id: `${uid}-t` }, title) : null;
+    const bodyEl = el("div", { class: "cq-modal-b" });
+    const buttons = actions.map((a) => {
+      const b = el("button", { type: "button", class: `btn${a.danger ? " danger" : a.primary ? " solid" : " ghost"}` }, a.label);
+      b.disabled = !!a.disabled;
+      if (a.autofocus) b.setAttribute("data-autofocus", "");
+      b.addEventListener("click", async () => {
+        if (typeof a.onClick !== "function") { if (!a.keepOpen) close("action"); return; }
+        buttons.forEach((x) => { x.disabled = true; });
+        let keep = !!a.keepOpen;
+        try {
+          if ((await a.onClick(api)) === false) keep = true;
+        } catch (err) {
+          keep = true;
+          CQ.h.toast(err && err.message ? err.message : String(err), true);
+        }
+        buttons.forEach((x, i) => { x.disabled = !!actions[i].disabled; });
+        if (!keep) close("action");
+      });
+      return b;
+    });
+    const dialog = el("div", {
+      class: `cq-modal${wide ? " wide" : ""}`, role: "dialog", "aria-modal": "true", tabindex: "-1",
+      "aria-labelledby": labelledby || (titleEl ? titleEl.id : null), "aria-label": !labelledby && !titleEl ? "Dialog" : null,
+    }, titleEl, bodyEl, buttons.length ? el("div", { class: "cq-modal-f" }, buttons) : null);
+    const overlay = el("div", { class: "cq-overlay" }, dialog);
+
+    let closed = false;
+    const api = { el: overlay, dialog, close: (reason = "api") => close(reason), setBody };
+    function setBody(c) { bodyEl.replaceChildren(...content(c).map((n) => (n instanceof Node ? n : document.createTextNode(String(n))))); }
+    function close(reason) {
+      if (closed) return;
+      closed = true;
+      const i = stack.indexOf(api);
+      if (i >= 0) stack.splice(i, 1);
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+      overlay.remove();
+      if (!stack.length) document.body.classList.remove("cq-modal-open");
+      restore(previous);
+      if (typeof onClose === "function") { try { onClose(reason); } catch (err) { console.error("course-quiz: modal onClose failed", err); } }
+    }
+    const top = () => stack[stack.length - 1] === api;
+    function onKey(e) {
+      if (!top()) return;
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close("escape"); return; }
+      if (e.key !== "Tab") return;
+      const nodes = focusables(dialog);
+      if (!nodes.length) { e.preventDefault(); dialog.focus(); return; }
+      const first = nodes[0], last = nodes[nodes.length - 1];
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      else if (!dialog.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    }
+    function onFocusIn(e) {
+      if (top() && !dialog.contains(e.target) && !(e.target instanceof Element && e.target.closest(".cq-menu"))) {
+        (focusables(dialog)[0] || dialog).focus();
+      }
+    }
+    let downOnOverlay = false;
+    overlay.addEventListener("mousedown", (e) => { downOnOverlay = e.target === overlay; });
+    overlay.addEventListener("click", (e) => { if (e.target === overlay && downOnOverlay) close("overlay"); downOnOverlay = false; });
+
+    setBody(body);
+    closeMenu();
+    document.body.append(overlay);
+    document.body.classList.add("cq-modal-open");
+    stack.push(api);
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    const start = dialog.querySelector("[data-autofocus]") || buttons.find((b) => b.classList.contains("solid") || b.classList.contains("danger"))
+      || focusables(dialog)[0] || dialog;
+    start.focus({ preventScroll: true });
+    return api;
+  }
+
+  /** Demande de confirmation → Promise<boolean> (Échap, clic sur le fond et « Cancel » = false). Si `danger`, le focus
+   *  initial est sur « Cancel ». */
+  function confirmDialog({ title = "Are you sure?", body = null, confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false } = {}) {
+    return new Promise((resolve) => {
+      let answer = false;
+      modal({
+        title, body, onClose: () => resolve(answer),
+        actions: [
+          { label: cancelLabel, autofocus: !!danger, onClick: () => { answer = false; } },
+          { label: confirmLabel, primary: !danger, danger: !!danger, autofocus: !danger, onClick: () => { answer = true; } },
+        ],
+      });
+    });
+  }
+
+  document.addEventListener("contextmenu", onContextMenu);
+  CQ.ui = { menu, closeMenu, modal, confirm: confirmDialog, copy, contextMenu: { register }, placeMenu, mergeItems, decideMenu };
+})();
