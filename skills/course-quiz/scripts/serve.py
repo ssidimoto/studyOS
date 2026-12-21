@@ -708,8 +708,9 @@ class Handler(BaseHTTPRequestHandler):
 
         DELETE /api/quizzes/<id> : déplace le dossier du quiz dans <cours>/quizzes/.trash/ (jamais supprimé, voir
         ql.trash_quiz) → 200 {quiz_id, trashed_to, attempts} ; 404 quiz inconnu ; 409 correction automatique en cours
-        sur une de ses tentatives ; 409 aussi si le dossier du quiz est un lien symbolique ou sort de la racine
-        (rien n'est créé). Corps ignoré. 405 sur les ressources fixes qui existent en lecture ou en écriture
+        sur une de ses tentatives ; 409 aussi si le dossier du quiz est un lien symbolique ou sort de la racine, ou si
+        plusieurs dossiers portent le même id (rien n'est créé ni déplacé) ; 500 si le déplacement échoue (message sans
+        errno ni chemin, le détail va au journal). Corps ignoré. 405 sur les ressources fixes qui existent en lecture ou en écriture
         (prefs, ping, index, stats), 404 ailleurs."""
         if len(parts) == 2 and parts[0] == "quizzes":
             try:
@@ -719,12 +720,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(HTTPStatus.NOT_FOUND, "quiz not found")
             except ql.QuizBusy:
                 return self.error(HTTPStatus.CONFLICT, "Claude is still grading an attempt of this quiz: try again when it is done")
+            except ql.QuizAmbiguous:
+                # Messages d'interface en anglais, sans chemin absolu (le détail français reste dans la bibliothèque) ; l'interface
+                # y ajoute déjà « Couldn't move the quiz to the trash: » : le message ne répète pas ce début.
+                return self.error(HTTPStatus.CONFLICT, "two folders declare the same quiz id, so it is not clear which one to move: "
+                                  "rename or remove one by hand")
             except ql.QuizRefused:
-                # message d'interface en anglais ; le détail français de l'exception reste dans la bibliothèque
-                return self.error(HTTPStatus.CONFLICT, "quiz not moved to trash: its folder is a symbolic link or lies "
-                                  "outside the data root, so it is left untouched (move or remove it by hand)")
+                return self.error(HTTPStatus.CONFLICT, "its folder is a symbolic link or lies outside the data root, "
+                                  "or its trash folder is unusable: it is left untouched (move or remove it by hand)")
             except (OSError, ValueError) as exc:
-                return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, f"quiz not moved to trash: {exc}")
+                # errno et chemins restent dans le journal du serveur, pas dans la réponse
+                self.log_message("quiz %s not moved to trash: %s", parts[1], exc)
+                return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, "the folder could not be moved (disk, permissions or a file in use): "
+                                  "nothing was changed")
             return self.send(HTTPStatus.OK, res)
         if parts and parts[0] in ("prefs", "ping", "index", "stats"):
             return self.error(HTTPStatus.METHOD_NOT_ALLOWED, "method not supported")

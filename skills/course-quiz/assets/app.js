@@ -38,7 +38,7 @@ async function api(method, url, body) {
   const r = await fetch(url, opts);
   let data = null;
   try { data = await r.json(); } catch (_) { /* corps vide */ }
-  if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || `HTTP ${r.status}`), { status: r.status });
   return data;
 }
 
@@ -585,7 +585,13 @@ async function deleteQuiz(id) {
   if (!found) return;
   const [course, q] = found;
   const n = Number(q.attempts) || 0;
-  const unsent = store.keys(`${DRAFT_PREFIX}${id}:`).length > 0 || store.keys(`${TIME_PREFIX}${id}:`).length > 0;
+  // « non envoyées » : seulement des réponses (brouillon commencé). Un quiz ouvert puis refermé sans rien répondre ne laisse que sa
+  // clé de temps, qui n'est pas une réponse.
+  const unsent = PARTS.some((k) => hasDraft(id, k));
+  // Le DELETE part du bouton de la boîte, qui reste ouverte (boutons inactifs) jusqu'à la réponse : refermée dès le premier clic,
+  // elle laissait le second clic d'un double clic tomber sur la carte cliquable placée dessous. `request` est aussi ce que la suite
+  // attend : une boîte fermée par Échap pendant la requête ne doit pas faire croire au succès.
+  let request = null;
   const sure = await CQ.ui.confirm({
     title: "Move this quiz to the trash?",
     body: [el("p", {}, el("b", {}, q.title || q.label)),
@@ -594,12 +600,16 @@ async function deleteQuiz(id) {
       ...(isLastQuiz(course) ? [el("p", {}, LAST_QUIZ_NOTE)] : []),
       ...(unsent ? [el("p", {}, "Answers saved in this browser but not sent are discarded.")] : [])],
     confirmLabel: "Move to trash", cancelLabel: "Cancel", danger: true,
+    onConfirm: () => { request = api("DELETE", `/api/quizzes/${encodeURIComponent(id)}`).then(() => null, (err) => err); return request; },
   });
   if (!sure) return;
-  try {
-    await api("DELETE", `/api/quizzes/${encodeURIComponent(id)}`);
-  } catch (err) {
-    toast(`Couldn't move the quiz to the trash: ${err.message}`, true);
+  const failure = await request;
+  if (failure) {
+    toast(`Couldn't move the quiz to the trash: ${failure.message}`, true);
+    // 404 : déjà déplacé (autre onglet, à la main) ; la carte et l'entrée de la barre latérale sont périmées, on les retire
+    if (failure.status === 404) {
+      try { await CQ.nav.reload(); if (["index", "course", "themes"].includes(CQ.page && CQ.page.name)) await CQ.nav.reroute(); } catch (_) { /* hors ligne : rien de plus à faire */ }
+    }
     return;
   }
   const here = pageIsQuiz(CQ.page, id);
@@ -630,8 +640,19 @@ function quizMenuItems({ target }) {
   const found = node && NAV && NAV.byQuiz.get(node.getAttribute("data-quiz-id"));
   if (!found) return null;
   const q = found[1];
+  // Sur un lien (entrée de la barre latérale, « Start → » / « Results → » d'un billet) ce menu remplace celui du navigateur :
+  // on y remet ses deux entrées utiles, sur l'adresse de CE lien.
+  const link = target.closest("a[href]");
+  const url = new URL(link ? link.getAttribute("href") : partUrl(q.id, nextPart(q)), location.href).href;
   return [
-    { label: "Open", force: true, onSelect: () => { location.href = partUrl(q.id, nextPart(q)); } },
+    { label: "Open", force: true, onSelect: () => { location.href = url; } },
+    ...(link ? [
+      { label: "Open in a new tab", force: true, onSelect: () => { window.open(url, "_blank", "noopener"); } },
+      { label: "Copy link address", force: true, onSelect: () => {
+        const copy = CQ.ui && CQ.ui.copy ? CQ.ui.copy(url) : Promise.resolve(false);
+        copy.then((ok) => toast(ok ? "Link copied." : "Copy failed.", !ok));
+      } },
+    ] : []),
     { label: "Delete quiz…", danger: true, force: true, onSelect: () => { deleteQuiz(q.id); } },
   ];
 }

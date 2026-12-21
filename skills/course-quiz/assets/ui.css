@@ -28,7 +28,7 @@
   animation: cq-pop .14s ease-out; }
 .cq-modal.wide { width: min(980px, 100%); }
 .cq-modal-h { margin: 0; padding: 18px 22px 0; font: 700 21px/1.2 var(--serif); letter-spacing: -.005em; }
-.cq-modal-b { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 4px; font-size: 14.5px; }
+.cq-modal-b { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 4px; font-size: 14.5px; overflow-wrap: anywhere; }   /* un titre sans espace passe à la ligne */
 .cq-modal-b > :first-child { margin-top: 0; }
 .cq-modal-f { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; padding: 16px 22px 18px; }
 .btn.danger { background: var(--red); border-color: var(--red); color: #fff; }

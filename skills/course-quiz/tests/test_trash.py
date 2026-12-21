@@ -163,6 +163,55 @@ class TestTrashQuiz(TmpCase):
         self.assertTrue(link.is_symlink())
         self.assertTrue((elsewhere / "quiz.json").is_file())
 
+    def test_duplicate_id_is_refused_and_nothing_moves(self):
+        """Deux dossiers déclarent le même id (copie à la main) : avant, le PREMIER dans l'ordre alphabétique partait, pas
+        forcément celui que l'utilisateur avait cliqué. Désormais refus net, rien n'est déplacé ni créé."""
+        twin = self.w1.parent / "W01-copie"
+        shutil.copytree(self.w1, twin)                            # même quiz.json, même id
+        with self.assertRaises(ql.QuizAmbiguous) as ctx:
+            ql.trash_quiz(self.root, "ma1-test-w01", stamp=self.STAMP)
+        self.assertIsInstance(ctx.exception, ql.QuizRefused)
+        self.assertIn("W01-copie", str(ctx.exception))
+        self.assertTrue(self.w1.is_dir() and twin.is_dir())
+        self.assertFalse((self.w1.parent / ".trash").exists())
+        self.assertEqual(len(ql.find_quizzes(self.root, "ma1-test-w01")), 2)
+        shutil.rmtree(twin)                                       # l'ambiguïté levée, la suppression passe
+        self.assertEqual(ql.trash_quiz(self.root, "ma1-test-w01", stamp=self.STAMP)["attempts"], 2)
+
+    def test_scan_skips_a_quiz_moved_away_during_the_sweep(self):
+        """scan() liste avec glob puis lit chaque quiz.json : un DELETE entre les deux donnait une entrée fantôme
+        {quiz: None, error: « [Errno 2] … chemin absolu »}, vue dans /api/index comme un quiz cassé."""
+        real = ql.load_json
+        calls = []
+
+        def vanishing(path):
+            if not calls and Path(path).parent.name == "W01":
+                calls.append(path)
+                ql.trash_quiz(self.root, "ma1-test-w01", stamp=self.STAMP)     # déplacé après le glob, avant la lecture
+            return real(path)
+        with mock.patch.object(ql, "load_json", vanishing):
+            entries = ql.scan(self.root)
+        self.assertEqual(calls and 1, 1)
+        self.assertEqual([e["quiz"]["id"] for e in entries], ["ma1-test-w02"])
+        self.assertTrue(all(e["error"] is None for e in entries))
+
+    def test_index_and_stats_survive_a_quiz_trashed_while_they_run(self):
+        real = ql.load_json
+        done = []
+
+        def vanishing(path):
+            # l'une des tentatives de W01 disparaît (dossier déplacé) entre attempt_paths() et sa lecture
+            if not done and Path(path).parent.name == "attempts" and Path(path).parent.parent.name == "W01":
+                done.append(path)
+                ql.trash_quiz(self.root, "ma1-test-w01", stamp=self.STAMP)
+            return real(path)
+        with mock.patch.object(ql, "load_json", vanishing):
+            out = ql.index(self.root)
+            self.assertTrue(done)
+        quizzes = [q for c in out["courses"] for q in c["quizzes"]]
+        self.assertTrue(all(q.get("error") is None or "Errno" not in str(q["error"]) for q in quizzes), quizzes)
+        self.assertFalse(any(a.get("error") for q in quizzes for a in q["attempts"]))
+
     def test_failed_move_leaves_no_empty_trash(self):
         self.assertFalse((self.root / "Ma1" / "Test" / "quizzes" / ".trash").exists())
         with mock.patch.object(ql.os, "replace", side_effect=PermissionError("boom")):
@@ -362,6 +411,30 @@ class TestDeleteHttp(tag.Base):
         self.assertIn("symbolic link", err["error"])
         self.assertFalse((self.root / "Ma1" / "Test" / "quizzes" / ".trash").exists())
         self.assertTrue((elsewhere / "quiz.json").is_file())
+
+    def test_delete_with_a_duplicate_id_is_409_and_moves_nothing(self):
+        twin = self.qdir.parent / "W01-copie"
+        shutil.copytree(self.qdir, twin)
+        st, err = self.req("DELETE", "/api/quizzes/ma1-test-w01")
+        self.assertEqual(st, 409, err)
+        self.assertIn("same quiz id", err["error"])
+        self.assertNotIn(str(self.root), err["error"])                         # pas de chemin absolu
+        self.assertTrue(self.qdir.is_dir() and twin.is_dir())
+        self.assertFalse((self.qdir.parent / ".trash").exists())
+
+    def test_delete_error_messages_do_not_leak_errno_or_paths_nor_repeat_the_ui_prefix(self):
+        """L'interface écrit déjà « Couldn't move the quiz to the trash: » avant le message du serveur."""
+        boom = PermissionError(13, "Permission denied", str(self.qdir / "attempts"))
+        with mock.patch.object(ql, "trash_quiz", side_effect=boom):
+            st, err = self.req("DELETE", "/api/quizzes/ma1-test-w01")
+        self.assertEqual(st, 500)
+        self.assertNotIn("Errno", err["error"])
+        self.assertNotIn(str(self.root), err["error"])
+        self.assertNotIn("Permission denied", err["error"])
+        self.assertIn("nothing was changed", err["error"])
+        self.assertTrue(self.qdir.is_dir())
+        for message in (err["error"], self.req("DELETE", "/api/quizzes/nope")[1]["error"]):
+            self.assertNotRegex(message.lower(), r"not moved to trash|move the quiz to the trash")
 
     def test_delete_unknown_and_wrong_shapes(self):
         for path in ("/api/quizzes/nope", "/api/quizzes/..%2F..%2Fx", "/api/quizzes/W01", "/api/quizzes/.trash"):

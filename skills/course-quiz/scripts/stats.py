@@ -240,6 +240,8 @@ def _load_attempt(quiz, qd, path, root, errors):
     rel = _rel(path, root)
     try:
         raw = ql.load_json(path)
+    except FileNotFoundError:
+        return None                            # quiz déplacé à la corbeille pendant le calcul : pas une erreur
     except (ValueError, OSError) as exc:
         errors.append({"path": rel, "error": str(exc)})
         return None

@@ -275,6 +275,39 @@ class TestTrashWiring(unittest.TestCase):
         # un seul écouteur contextmenu global (ui.js) : app.js n'en ajoute pas
         self.assertNotIn('addEventListener("contextmenu"', self.SRC)
 
+    def body(self):
+        body = self.SRC[self.SRC.index("async function deleteQuiz("):]
+        return body[:body.index("\n}\n")]
+
+    def test_the_dialog_stays_open_until_the_delete_is_done(self):
+        """Avant : la boîte se fermait au 1er clic de « Move to trash » ; le 2e clic d'un double clic tombait sur la carte du quiz
+        placée dessous (ouverture du quiz au lieu de rien). Le DELETE part maintenant de onConfirm, boîte ouverte, boutons inactifs."""
+        ui = (APP_JS.parent / "ui.js").read_text(encoding="utf-8")
+        self.assertIn("onConfirm = null", ui)
+        self.assertIn("await onConfirm()", ui)
+        body = self.body()
+        self.assertIn("onConfirm: () => { request = api(\"DELETE\"", body)
+        self.assertNotIn("const sure = await CQ.ui.confirm({", body.split("onConfirm")[1])      # un seul appel, l'action dedans
+        self.assertIn("const failure = await request;", body)
+
+    def test_a_404_refreshes_the_stale_card_and_the_unsent_note_looks_at_drafts_only(self):
+        body = self.body()
+        self.assertIn("failure.status === 404", body)
+        self.assertIn("await CQ.nav.reload()", body)
+        self.assertIn("PARTS.some((k) => hasDraft(id, k))", body)         # pas la clé de temps : ouvrir un quiz sans répondre n'est pas un brouillon
+        self.assertNotIn("TIME_PREFIX", body)
+        self.assertIn("Object.assign(new Error(", self.SRC)                # api() garde le statut HTTP sur l'erreur
+
+    def test_the_link_menu_keeps_the_browsers_link_entries(self):
+        items = self.SRC[self.SRC.index("function quizMenuItems("):]
+        items = items[:items.index("\n}\n")]
+        for needle in ('"Open in a new tab"', '"Copy link address"', 'target.closest("a[href]")', "CQ.ui.copy(url)"):
+            self.assertIn(needle, items)
+
+    def test_the_modal_body_wraps_long_unbreakable_titles(self):
+        css = (APP_JS.parent / "ui.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r"\.cq-modal-b \{[^}]*overflow-wrap: anywhere")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -333,15 +333,19 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
   }
 
   /** Demande de confirmation → Promise<boolean> (Échap, clic sur le fond et « Cancel » = false). Si `danger`, le focus
-   *  initial est sur « Cancel ». */
-  function confirmDialog({ title = "Are you sure?", body = null, confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false } = {}) {
+   *  initial est sur « Cancel ». `onConfirm` (facultatif, peut renvoyer une promesse) : l'action elle-même, lancée par le bouton de
+   *  confirmation ; la boîte reste ouverte, boutons inactifs, jusqu'à sa fin (une boîte refermée dès le premier clic laissait un
+   *  double clic atteindre la page dessous). La promesse rendue se résout après. Une erreur levée par `onConfirm` est affichée
+   *  par la boîte, qui reste ouverte (voir `modal`). */
+  function confirmDialog({ title = "Are you sure?", body = null, confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false, onConfirm = null } = {}) {
     return new Promise((resolve) => {
       let answer = false;
       modal({
         title, body, onClose: () => resolve(answer),
         actions: [
           { label: cancelLabel, autofocus: !!danger, onClick: () => { answer = false; } },
-          { label: confirmLabel, primary: !danger, danger: !!danger, autofocus: !danger, onClick: () => { answer = true; } },
+          { label: confirmLabel, primary: !danger, danger: !!danger, autofocus: !danger,
+            onClick: async () => { answer = true; if (typeof onConfirm === "function") await onConfirm(); } },
         ],
       });
     });

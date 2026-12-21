@@ -645,7 +645,8 @@ def quiz_json_paths(course_dir):
 
 def scan(root=EPFL_ROOT):
     """Tous les quiz sous root (profondeur fixe) : [{path, dir, quiz|None, error|None}].
-    Les dossiers réservés de quizzes/ (slides, .trash, cheatsheet…) sont ignorés."""
+    Les dossiers réservés de quizzes/ (slides, .trash, cheatsheet…) sont ignorés. Un quiz déplacé à la corbeille pendant le
+    balayage (DELETE d'une autre requête, sans verrou ici) est simplement absent, jamais une entrée « erreur »."""
     root = Path(root)
     paths = sorted(p for p in set(root.glob("*/quizzes/*/quiz.json")) | set(root.glob("*/*/quizzes/*/quiz.json"))
                    if not is_reserved_label(p.parent.name))
@@ -653,6 +654,8 @@ def scan(root=EPFL_ROOT):
     for p in paths:
         try:
             out.append({"path": p, "dir": p.parent, "quiz": load_json(p), "error": None})
+        except FileNotFoundError:
+            continue                           # quiz.json trouvé par le glob puis déplacé (corbeille) avant la lecture : le quiz n'existe plus
         except (ValueError, OSError) as exc:
             out.append({"path": p, "dir": p.parent, "quiz": None, "error": str(exc)})
     return out
@@ -2141,6 +2144,8 @@ def index(root=EPFL_ROOT):
         for ap in attempt_paths(qdir):
             try:
                 att = load_json(ap)
+            except FileNotFoundError:
+                continue                       # quiz déplacé à la corbeille pendant le balayage
             except ValueError as exc:
                 attempts.append({"file": ap.name, "error": str(exc)})
                 continue
@@ -2176,11 +2181,14 @@ def index(root=EPFL_ROOT):
     return {"schema_version": SCHEMA_VERSION, "root": str(root), "generated_at": now_iso(), "courses": out}
 
 
+def find_quizzes(root, quiz_id):
+    """Toutes les entrées de scan() dont le quiz porte cet id (normalement une seule)."""
+    return [e for e in scan(root) if e["quiz"] and e["quiz"].get("id") == quiz_id]
+
+
 def find_quiz(root, quiz_id):
-    for entry in scan(root):
-        if entry["quiz"] and entry["quiz"].get("id") == quiz_id:
-            return entry
-    return None
+    found = find_quizzes(root, quiz_id)
+    return found[0] if found else None
 
 
 def find_attempt(root, attempt_id):
@@ -2283,7 +2291,11 @@ class QuizBusy(RuntimeError):
 
 class QuizRefused(ValueError):
     """Le quiz ne peut pas être déplacé vers la corbeille (lien symbolique, dossier hors de la racine, .trash
-    inutilisable) : refus net, rien n'a été créé ni déplacé (le serveur répond 409, pas 500)."""
+    inutilisable, id porté par plusieurs dossiers) : refus net, rien n'a été créé ni déplacé (le serveur répond 409, pas 500)."""
+
+
+class QuizAmbiguous(QuizRefused):
+    """Plusieurs dossiers portent le même id de quiz : lequel déplacer n'est pas décidable (le serveur répond 409)."""
 
 
 def trash_quiz(root, quiz_id, busy=None, stamp=None):
@@ -2292,12 +2304,18 @@ def trash_quiz(root, quiz_id, busy=None, stamp=None):
 
     Rien n'est supprimé (jamais de rmtree) : tentatives, quiz.json et rendus partent tels quels, la restauration est un
     simple déplacement en sens inverse (trash_restore, ou à la main). Le quiz est retrouvé par scan() : aucun chemin
-    n'est construit à partir de `quiz_id`. `busy(attempt_id)` → vrai si une correction automatique tourne sur cette
+    n'est construit à partir de `quiz_id`. Si plusieurs dossiers portent cet id : QuizAmbiguous (un QuizRefused ; rien n'est déplacé). `busy(attempt_id)` → vrai si une correction automatique tourne sur cette
     tentative : QuizBusy (le serveur répond 409). QuizNotFound si l'id est inconnu. À appeler sous le verrou d'écriture
     du serveur (WRITE_LOCK). Collision de nom (même seconde) : suffixe -2, -3…"""
-    entry = find_quiz(root, quiz_id) if isinstance(quiz_id, str) and quiz_id else None
-    if entry is None:
+    found = find_quizzes(root, quiz_id) if isinstance(quiz_id, str) and quiz_id else []
+    if not found:
         raise QuizNotFound(quiz_id)
+    if len(found) > 1:
+        # Deux dossiers déclarent le même id (copie à la main) : l'interface ne sait pas lequel l'utilisateur a cliqué, et
+        # déplacer « le premier » pouvait emporter l'autre. Rien n'est touché ; l'utilisateur renomme ou retire l'un des deux.
+        names = ", ".join(sorted(os.path.relpath(e["dir"], root) for e in found))
+        raise QuizAmbiguous(f"l'id {quiz_id} est porté par plusieurs dossiers ({names}) : renommez ou retirez-en un à la main")
+    entry = found[0]
     root_real = Path(root).resolve()
     quiz_dir = Path(entry["dir"])
     quizzes_dir = quiz_dir.parent
