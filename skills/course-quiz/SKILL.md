@@ -186,9 +186,9 @@ Déclencheurs : « grade my quiz `<attempt_id>` » (phrase proposée par la page
 Dès qu'une tentative contenant des réponses rédigées est soumise (questions `open`, justifications des `tf` au verdict juste), le serveur les fait corriger par la CLI `claude` locale (`scripts/autograde.py`) :
 
 - **Appel** : `claude -p` sans aucun outil (`--tools ""`, `--strict-mcp-config`, sans session gardée), dossier de travail neutre, prompt sur stdin construit par le serveur : énoncés, barèmes, réponses modèles, explications, réponses de **cette** tentative et section de la note (≤ 60 000 caractères). Pas de bilan.
-- **Règles** : celles de « 3. Noter » ci-dessous. Sortie lue au fil de l'eau : un bloc texte par question (`@@@ B2` / `CRITERES: r1, r3` / feedback / `@@@ FIN B2`, format dans `schema.md`).
-- **Écriture** : question par question, dès que son bloc est complet (couche `claude` de cette question, statut `reviewed`, pas de `claude_review`), sous le verrou du serveur, après relecture du fichier : une question déjà notée entre-temps n'est pas réécrite. Questions manquantes → un second appel pour celles-là seulement, puis échec (le reste reste noté).
-- **Page** : barre de progression « Claude is grading B3… 2 / 5 », chaque carte se remplit dès que sa note arrive (texte de Claude avec une barre violette ; barème ✓/✗, bonne réponse et réponse modèle repliée avec une barre sauge). Plus d'auto-correction au barème. En cas d'échec : « Retry » pour les questions restantes ; tentative ancienne ou serveur relancé : « Have Claude grade it » (`POST /api/attempts/<id>/review`).
+- **Règles** : celles de « 3. Noter » ci-dessous (demi-points, raisonnement implicite) ; le prompt joint trois exemples de calibrage. Sortie lue au fil de l'eau : un bloc texte par question (`@@@ B2` / `CRITERES: r1, r2=0.5, r3` / feedback / `@@@ FIN B2` ; `r2=0.5` = critère à moitié rempli, format dans `schema.md` § « Demi-points et réponses implicites »).
+- **Écriture** : question par question, dès que son bloc est complet (couche `claude` de cette question, avec `partial` pour les demi-points, statut `reviewed`, pas de `claude_review`), sous le verrou du serveur, après relecture du fichier : une question déjà notée entre-temps n'est pas réécrite. Questions manquantes → un second appel pour celles-là seulement, puis échec (le reste reste noté).
+- **Page** : barre de progression « Claude is grading B3… 2 / 5 », chaque carte se remplit dès que sa note arrive (texte de Claude avec une barre violette ; barème ✓/½/✗, bonne réponse et réponse modèle repliée avec une barre sauge). Plus d'auto-correction au barème. En cas d'échec : « Retry » pour les questions restantes ; tentative ancienne ou serveur relancé : « Have Claude grade it » (`POST /api/attempts/<id>/review`).
 - **Une relance ne renote jamais** une question déjà notée par Claude ; une review complète (`claude_review`) bloque toute relance (409) : elle effacerait les `override_auto` d'une correction manuelle.
 - **Variables** : `QUIZ_AUTOGRADE=0` (pas de correction à la soumission, le bouton reste), `QUIZ_GRADE_MODEL` (défaut `sonnet`), `QUIZ_GRADE_TIMEOUT` (défaut 300 s), `QUIZ_GRADE_MAX_PROCS` (corrections simultanées, défaut 2).
 
@@ -214,8 +214,12 @@ Lire `quiz.json` (clé comprise), la tentative, et la section de la note (`sourc
 ### 3. Noter
 
 - **Périmètre** : ne noter que les questions des parties de la tentative. `review-apply` refuse une question hors périmètre.
-- **Questions à barème** (`open`, et justification des `tf`) : retenir un critère **seulement s'il est réellement présent** dans la réponse. On juge l'idée, pas les mots-clés. Pas d'indulgence pour une réponse vague qui « frôle » le critère.
-  - Une réponse juste que le barème n'avait pas prévue : la rattacher au critère le plus proche, et le dire dans le feedback.
+- **Questions à barème** (`open`, et justification des `tf`) : pour chaque critère, trois niveaux : **rempli** (`criteria`), **à moitié rempli** (`partial`, crédit `0.5`) ou **absent**. On juge l'idée, pas les mots-clés : une paraphrase juste compte.
+  - **Crédit partiel** : un critère à moitié rempli (idée juste mais incomplète, intuition sans le mécanisme demandé, moitié du raisonnement attendu) vaut **0.5 de ses points**, pas 0. Jamais d'autre fraction : un critère est rempli, à moitié rempli ou absent. Un id n'est jamais à la fois dans `criteria` et dans `partial`.
+  - **Raisonnement implicite** : l'étudiant n'a pas à écrire les mots du critère. Si le raisonnement qu'il expose implique nécessairement l'idée attendue (ex. : il explique que les coûts de changement sont élevés, donc que le fournisseur impose ses prix → « le pouvoir du fournisseur est élevé » est rempli), le critère est rempli. Chercher d'abord la logique, ensuite les mots. En cas de doute entre 0 et 0.5 : 0.5.
+  - **Rester exigeant sur le fond** : hors-sujet, terme juste plaqué sans lien avec le raisonnement, affirmation fausse ou contraire à la note = aucun crédit.
+  - Une réponse juste que le barème n'avait pas prévue : la rattacher au critère le plus proche (rempli ou à moitié selon sa complétude), et le dire dans le feedback.
+  - Le feedback dit explicitement quels critères n'ont reçu que la moitié et ce qui manque pour l'autre moitié, et signale un critère accordé sur une idée implicite.
   - `tf` au verdict faux : la justification vaut 0 d'office (plafond) ; il suffit de l'expliquer.
 - **Questions automatiques fausses** : expliquer l'erreur de raisonnement qui mène à l'option choisie.
 - **Clé erronée** (la réponse de l'étudiant était juste) :
@@ -231,7 +235,7 @@ Lire `quiz.json` (clé comprise), la tentative, et la section de la note (`sourc
   "attempt_id": "ma1-corpstrat-w02@20260915-183012",
   "questions": {
     "A7": {"feedback": "You picked b: confuses supplier concentration with producer dispersion…"},
-    "B3": {"criteria": ["r1", "r3"], "feedback": "Correct industry definition, but no ranking of the forces — …"},
+    "B3": {"criteria": ["r1"], "partial": {"r3": 0.5}, "feedback": "Correct industry definition (r1). The ranking of the forces is only half there (r3): you name them but don't say which matters most — …"},
     "B5": {"override_auto": {"score": 2, "reason": "Key was wrong: …"}, "feedback": "…"}
   },
   "summary": "2–4 phrases : niveau global, écart Concept / Approfondir (si les deux parties), principal problème de fond.",
@@ -243,7 +247,8 @@ Lire `quiz.json` (clé comprise), la tentative, et la section de la note (`sourc
 
 **Règles de la review :**
 
-- chaque question à barème **répondue** du périmètre doit recevoir `criteria` (liste, éventuellement vide), sauf un `tf` plafonné ;
+- chaque question à barème **répondue** du périmètre doit recevoir `criteria` (liste des critères **pleinement** remplis, éventuellement vide), sauf un `tf` plafonné ;
+- `partial` (facultatif) : `{id du barème: 0.5}` pour les critères à moitié remplis ; jamais un id déjà dans `criteria`, jamais sans `criteria`, jamais sur une question sans barème ;
 - `questions` ne contient que des qid du périmètre ;
 - le feedback est rédigé dans la langue du quiz, tutoie l'étudiant et reste concret (ce qui manque, l'erreur de fond, quoi relire).
 

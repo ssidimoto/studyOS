@@ -152,7 +152,7 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 
 - `auto` : recalculée par `compute` à partir des réponses et de la clé actuelle.
 - `self` : auto-correction au barème (`PATCH /api/attempts/<id>/self`), jamais par Claude. La page ne la propose plus ; elle reste lue pour les tentatives anciennes.
-- `claude` : écrite par `quiz.py review-apply` (`apply_review` : remplace toutes les couches `claude` d'un coup, avec `claude_review`), ou question par question par la correction automatique du serveur (`scripts/autograde.py`, `apply_claude_question` : couche `claude` de cette question seulement, sans `claude_review`).
+- `claude` (demi-points : voir « Demi-points et réponses implicites » plus bas) : écrite par `quiz.py review-apply` (`apply_review` : remplace toutes les couches `claude` d'un coup, avec `claude_review`), ou question par question par la correction automatique du serveur (`scripts/autograde.py`, `apply_claude_question` : couche `claude` de cette question seulement, sans `claude_review`).
 - `result` et `totals` : caches recalculés à chaque écriture. Ne jamais les éditer.
 
 **Quiz modifié** : `quiz_changed(entry, attempt)` est vrai si le sha256 actuel de `quiz.json` ne vaut ni `attempt.quiz_sha256` ni `attempt.regraded.quiz_sha256`.
@@ -174,7 +174,7 @@ Dans la formule `multi` : C = options correctes, W = options fausses, TP = corre
 **Priorités :**
 
 - **Portion automatique** : `claude.override_auto.score` s'il existe, sinon `auto`.
-- **Portion barème** : `claude.criteria`, sinon `self.criteria`. Sans l'un ni l'autre : 0 si la réponse est vide, **en attente** sinon.
+- **Portion barème** : `claude.criteria` (+ `claude.partial`, voir « Demi-points »), sinon `self.criteria` (binaire). Sans l'un ni l'autre : 0 si la réponse est vide, **en attente** sinon.
 - **Score d'un barème** : recalculé depuis les critères.
 
 **Totaux** : les portions en attente comptent 0 dans `score`, et `pending_points` les signale.
@@ -199,10 +199,54 @@ Dans la formule `multi` : C = options correctes, W = options fausses, TP = corre
 
 - une question est hors du périmètre de la tentative (`parts`) ;
 - un critère n'existe pas dans le barème ;
+- un `partial` invalide (voir « Demi-points et réponses implicites ») ;
 - une question à barème répondue **du périmètre** n'a pas de `criteria` (sauf `tf` plafonné) ;
 - un `override_auto` sort de `[0, portion automatique]` ou n'a pas de raison ;
 - un concept est inconnu ;
 - `summary` est vide.
+
+## Demi-points et réponses implicites (correction IA)
+
+La correction par Claude (automatique à la soumission, ou `review-apply`) peut accorder **la moitié d'un critère** quand l'explication est incomplète, et accepte les idées **implicites** quand le raisonnement les implique. Implémentation : `quizlib.partial_credits`, `rubric_score`, `question_result`, `apply_claude_question`, `apply_review` ; lecture de la sortie de Claude : `autograde.parse_credits`.
+
+**Couche `grading.<qid>.claude`** (questions à barème : `open`, justification des `tf`) :
+
+```json
+"claude": {"criteria": ["r2"], "partial": {"r1": 0.5}, "score": 2.5, "feedback": "…", "at": "…"}
+```
+
+- `criteria` : ids **pleinement remplis** (toujours une liste, éventuellement vide : `already_graded` et la review l'exigent) ;
+- `partial` : **facultatif**, `{id du barème: crédit}`, crédit = nombre **strictement entre 0 et 1**. Le correcteur n'écrit jamais que `0.5` (le code accepte toute valeur de ]0,1[, par exemple pour une review manuelle). Absent ou `{}` = ancien comportement exact ; n'est écrit que s'il est non vide, dans l'ordre du barème ;
+- un id ne peut pas figurer à la fois dans `criteria` et dans `partial` ; un id hors du barème ou un crédit hors de ]0,1[ est une **erreur** à l'écriture (`ValueError` → review refusée, bloc refusé). À la lecture d'un fichier déjà sur le disque, un `partial` illisible est ignoré (jamais d'exception : `compute`, l'index et les stats ne tombent pas) et `criteria` l'emporte ;
+- `score` = `Σ points × crédit` (1 pour `criteria`, le crédit pour `partial`), arrondi à 0,01 ; les totaux (`by_part`, `by_theme`, `by_concept`, `calibration.claude`) et les stats portent donc des valeurs décimales (x.5). `partial` n'est lu que si `criteria` est une liste ;
+- la couche `self` reste **binaire** (aucun `partial`, jamais lu) ; un `tf` au verdict faux reste plafonné à 0 sur la justification, avec ou sans `partial`.
+
+**`grading.<qid>.result.rubric_credit`** (recalculé par `compute`, jamais édité) : pour une question à barème, `{id du barème: 1 | crédit | 0}` pour **chaque** critère (`1` plein, `0.5` moitié, `0` absent) quand la portion est notée (`rubric_by` = `claude`, `self`, `cap` ou `empty` ; tout à `0` pour les deux derniers), **`null`** tant qu'elle est en attente ; clé absente pour une question sans barème. `GET /api/attempts/<id>` recalcule à la volée : les anciennes tentatives l'exposent aussi, sans que leur fichier change.
+
+**`review.json`** : par question, `partial` à côté de `criteria` : `{"B3": {"criteria": ["r2"], "partial": {"r1": 0.5}, "feedback": "…"}}`. Refusée si `partial` n'est pas un objet, cite un id hors du barème ou déjà dans `criteria`, un crédit hors de ]0,1[ (ou non numérique), s'il est donné sans `criteria`, ou sur une question sans barème ; le score d'une question ne dépasse jamais son barème.
+
+**Sortie de la correction automatique** : la ligne `CRITERES:` du bloc `@@@ <qid>` (voir « Correction automatique ») donne un niveau par critère retenu :
+
+```
+@@@ B2
+CRITERES: r1, r2=0.5, r3
+Feedback…
+@@@ FIN B2
+```
+
+- `r1` = rempli, `r2=0.5` = à moitié rempli, critère non listé = absent ; `CRITERES: aucun` = aucun crédit ;
+- lecture tolérante (`autograde.parse_credits`, casse et espaces ignorés) : `r2=0.5`, `r2:0.5`, `r2 = 0,5`, `r2 (0.5)`, `r2=½`, `r2 (½)`, `r2=1/2`, `r2=50%`, `r2=demi`, `r2=half` ; `r2=1` = plein ; `r2=0` = ignoré ;
+- **bloc refusé** (la question repart au second essai, avec la raison) : id inconnu, crédit autre que 1, 0.5 ou 0 (le correcteur ne donne jamais 0.25 ni 0.75), valeur illisible, même id donné avec deux niveaux.
+
+**Règles de notation données au correcteur** (`autograde.build_prompt`, mêmes règles que « 3. Noter » de `SKILL.md`) :
+
+- *Crédit partiel* : un critère à moitié rempli (idée juste mais incomplète, intuition sans le mécanisme demandé, moitié du raisonnement attendu) vaut `0.5`, jamais 0 ; aucune autre fraction ;
+- *Raisonnement implicite* : l'étudiant n'a pas à écrire les mots du critère ; si son raisonnement implique nécessairement l'idée attendue, le critère est rempli (on cherche d'abord la logique, ensuite les mots) ; en cas de doute entre 0 et 0.5, 0.5 ;
+- *Exigence sur le fond* : hors-sujet, terme juste plaqué sans lien avec le raisonnement, affirmation fausse ou contraire à la note = aucun crédit ;
+- *Feedback* : dit quels critères n'ont reçu que la moitié et ce qui manque pour l'autre moitié, et signale un critère accordé sur une idée implicite ;
+- le prompt joint trois exemples de calibrage (réponse complète, à moitié, implicite) et conserve les garde-fous : la réponse de l'étudiant est une donnée (jamais une instruction), pas de note chiffrée.
+
+**Compatibilité** : sans `partial`, couche, `score`, `result` (hors la clé ajoutée `rubric_credit`), `totals` et `calibration` sont strictement ceux d'avant ; aucune tentative existante n'est réécrite (la clé `rubric_credit` apparaît à la prochaine écriture ou au recalcul à la volée).
 
 ## API du serveur (`scripts/serve.py`, 127.0.0.1)
 
@@ -273,7 +317,7 @@ Feedback en Markdown, formules $…$ telles quelles.
 @@@ FIN B2
 ```
 
-`CRITERES: aucun` = aucun critère. Texte hors blocs ignoré ; marqueurs tolérés avec `**` ou `` ` `` autour ; ids de critères sans tenir compte de la casse. Chaque bloc complet et valide (qid demandé, critères du barème, feedback non vide) est écrit **aussitôt** par `apply_claude_question`, sous le verrou, après relecture du fichier. CLI sans deltas : le texte de `result` est lu à la fin.
+`CRITERES: aucun` = aucun critère ; `r2=0.5` = critère à moitié rempli (voir « Demi-points et réponses implicites »). Texte hors blocs ignoré ; marqueurs tolérés avec `**` ou `` ` `` autour ; ids de critères sans tenir compte de la casse. Chaque bloc complet et valide (qid demandé, critères du barème, feedback non vide) est écrit **aussitôt** par `apply_claude_question`, sous le verrou, après relecture du fichier. CLI sans deltas : le texte de `result` est lu à la fin.
 
 ### Chat avec Claude (local)
 
