@@ -320,6 +320,111 @@ class TestNote(unittest.TestCase):
         self.assertEqual(sl.quiz_weeks(quiz), set())
 
 
+ML_NOTE = """# Week 1 — Intro, regression and loss
+## What ML is <sub>intro p12–19</sub>
+## Linear regression <sub>reg p10–14</sub>
+## Loss functions <sub>loss p2–4</sub>
+### Convexity <sub>loss p11–13</sub>
+## Additional notes — Week 1 <sub>reg p16–20, loss p15</sub>
+
+# Week 2 — Optimization
+## Learning as an optimization problem <sub>p2–4</sub>
+### Optimization landscapes <sub>p6–8</sub>
+## Non-smooth optimization <sub>p31–35</sub>
+### Optimality conditions <sub>p38–39</sub>
+
+# Week 3 — Least squares
+## Least squares <sub>ls p2–13</sub>
+## Overfitting <sub>fit p2–10</sub>
+## Ridge <sub>reg p3–15</sub>
+"""
+ML_DECKS = [
+    {"id": "w01a-intro", "file": "W01a-intro.pdf", "weeks": [1], "pages": 53, "page_prefix": "intro", "headings": ["What ML is"]},
+    {"id": "w01b-regression", "file": "W01b-regression.pdf", "weeks": [1], "pages": 20, "page_prefix": "reg", "headings": ["Linear regression"]},
+    {"id": "w01c-loss", "file": "W01c-loss.pdf", "weeks": [1], "pages": 16, "page_prefix": "loss", "headings": ["Loss functions", "Convexity"]},
+    {"id": "w02-optimization", "file": "W02-optimization.pdf", "weeks": [2], "pages": 56,
+     "headings": ["Learning as an optimization problem", "Optimization landscapes", "Non-smooth optimization",
+                                                                      "Optimality conditions"]},
+    {"id": "w03a-ls", "file": "W03a-ls.pdf", "weeks": [3], "pages": 15, "page_prefix": "ls", "headings": ["Least squares"]},
+    {"id": "w03b-fit", "file": "W03b-fit.pdf", "weeks": [3], "pages": 10, "page_prefix": "fit", "headings": ["Overfitting"]},
+    {"id": "w03d-reg", "file": "W03d-reg.pdf", "weeks": [3], "pages": 19, "page_prefix": "reg", "headings": ["Ridge"]},
+]
+
+
+class TestResolveMixedPrefixes(unittest.TestCase):
+    """ML : les semaines 1, 3… préfixent leurs pages (`loss p11–13`), la semaine 2 non. Une page sans préfixe est une page du
+    deck sans page_prefix (annexe du plan), quel que soit l'ordre de la citation et le recoupement avec les `headings`."""
+
+    DECKS = decks_fixture(ML_DECKS)
+    HEADINGS = sl.parse_note(ML_NOTE.splitlines())
+
+    def r(self, heading, pages, weeks=(1, 2)):
+        return sl.resolve_question({"heading": heading, "pages": pages}, self.DECKS, self.HEADINGS, set(weeks))
+
+    def groups(self, r):
+        return [(g["decks"], g["label"]) for g in r["groups"]]
+
+    def test_plain_pages_never_go_to_a_prefixed_deck_when_a_deck_without_prefix_is_a_candidate(self):
+        # `p2–4` tient dans le deck loss (16 p.) comme dans celui de la semaine 2, et « Loss functions › Convexity » (3 points :
+        # titre + parent listés par le deck loss) l'emporte sur « Learning as an optimization problem » (2) au score des titres
+        want = [(["w02-optimization"], "p2–4"), (["w01c-loss"], "loss p3–4")]
+        for heads in (["Learning as an optimization problem", "Convexity"], ["Convexity", "Learning as an optimization problem"]):
+            r = self.r(heads, "p2–4; loss p3–4")
+            self.assertEqual(self.groups(r), want, heads)
+            self.assertFalse(r["ambiguous"])
+            self.assertEqual(r["ranges"], [[2, 4]])
+
+    def test_the_order_of_the_citation_changes_nothing(self):
+        heads = ["Learning as an optimization problem", "Convexity"]
+        a = self.r(heads, "loss p11–13; p10–14")
+        b = self.r(heads, "p10–14; loss p11–13")
+        for r in (a, b):
+            self.assertFalse(r["ambiguous"])
+            self.assertEqual(sorted(g["decks"][0] for g in r["groups"]), ["w01c-loss", "w02-optimization"])
+        self.assertEqual(self.groups(a), [(["w01c-loss"], "loss p11–13"), (["w02-optimization"], "p10–14")])
+        self.assertEqual(self.groups(b), [(["w02-optimization"], "p10–14"), (["w01c-loss"], "loss p11–13")])
+
+    def test_real_citations_of_the_ml_quiz(self):
+        r = self.r(["Loss functions", "Non-smooth optimization", "Optimality conditions"], "p6–8, p38–39; loss p11–13")
+        self.assertEqual(self.groups(r), [(["w02-optimization"], "p6–8, p38–39"), (["w01c-loss"], "loss p11–13")])
+        r = self.r(["Loss functions", "Non-smooth optimization"], "loss p5, p11–14; p31–35")      # `;` remet le préfixe à zéro
+        self.assertEqual(self.groups(r), [(["w01c-loss"], "loss p5, p11–14"), (["w02-optimization"], "p31–35")])
+        self.assertFalse(r["ambiguous"])
+
+    def test_prefix_still_selects_its_deck_whatever_the_headings_say(self):
+        r = self.r(["Learning as an optimization problem", "Loss functions"], "reg p16–20, loss p15")
+        self.assertEqual(self.groups(r), [(["w01b-regression"], "reg p16–20"), (["w01c-loss"], "loss p15")])
+
+    def test_plain_pages_beyond_the_deck_without_prefix_are_dropped_not_given_to_another_deck(self):
+        r = self.r(["Convexity", "Learning as an optimization problem"], "loss p5; p70")      # 56 pages : p70 n'existe nulle part
+        self.assertEqual(self.groups(r), [(["w01c-loss"], "loss p5"), (["w02-optimization"], "p70")])
+        self.assertEqual(r["groups"][1]["ranges"], [])
+        self.assertEqual(r["dropped"], ["p70"])
+
+    def test_weeks_with_prefixes_only_keep_the_carried_prefix_as_a_tie_breaker(self):
+        # semaine 3 : tous les decks ont un préfixe → pas de règle « sans préfixe » ; `ls p2–4; p5` : le préfixe précédent
+        r = self.r(["Least squares", "Overfitting"], "ls p2–4; p5", weeks=[3])
+        self.assertEqual([g["decks"][0] for g in r["groups"]], ["w03a-ls"])
+        self.assertEqual(r["groups"][0]["cited"], [[2, 5]])
+        r = self.r(["Overfitting"], "p5", weeks=[3])                        # aucun préfixe nulle part : le titre décide
+        self.assertEqual((r["decks"], r["ambiguous"]), (["w03b-fit"], False))
+        r = self.r(["Least squares", "Overfitting"], "p5", weeks=[3])       # titres de deux decks, pas de préfixe : les deux
+        self.assertEqual((r["decks"], r["ambiguous"]), (["w03a-ls", "w03b-fit"], True))
+
+    def test_every_pair_of_headings_of_the_ml_note_keeps_both_decks(self):
+        heads = {1: ["What ML is", "Linear regression", "Loss functions"], 2: ["Learning as an optimization problem",
+                                                                            "Non-smooth optimization"]}
+        want = {"What ML is": ("intro p12–19", "w01a-intro"), "Linear regression": ("reg p10–14", "w01b-regression"),
+                "Loss functions": ("loss p2–4", "w01c-loss")}
+        for h1 in heads[1]:
+            for h2 in heads[2]:
+                cite, deck = want[h1]
+                for pages in (f"p2–4; {cite}", f"{cite}; p2–4"):
+                    r = self.r([h1, h2], pages)
+                    self.assertFalse(r["ambiguous"], (h1, h2, pages))
+                    self.assertEqual(sorted(g["decks"][0] for g in r["groups"]), sorted([deck, "w02-optimization"]), (h1, h2, pages))
+
+
 class TestResolve(unittest.TestCase):
     def test_simple_page_range_in_the_week_deck(self):
         r = resolve("Alpha detail", "p4")
@@ -372,7 +477,10 @@ class TestResolve(unittest.TestCase):
     def test_multi_week_quiz(self):
         r = resolve(["Alpha detail", "Marginal cost"], "p4", weeks=[1, 3])
         self.assertEqual(sorted(r["weeks"]), [1, 3])
-        self.assertEqual(r["decks"], ["w03a-short"])                       # les `headings` du deck tranchent
+        # deux semaines, citation sans préfixe : rien ne dit laquelle des deux porte p4 → les deux decks, jamais un seul en silence
+        self.assertEqual((r["decks"], r["ambiguous"]), (["w01-intro", "w03a-short"], True))
+        r = resolve("Marginal cost", "p4", weeks=[1, 3])                   # un seul titre : ses `headings` tranchent
+        self.assertEqual((r["decks"], r["ambiguous"]), (["w03a-short"], False))
         r = resolve("Orphan-free title", "p4", weeks=[1, 3])               # aucun titre retrouvé : semaines du quiz, sans indice
         self.assertEqual((r["decks"], r["ambiguous"]), (["w01-intro", "w03a-short", "w03b-long"], True))
 
@@ -397,6 +505,25 @@ class TestResolve(unittest.TestCase):
     def test_pages_that_fit_only_one_deck_break_the_tie(self):
         decks = decks_fixture([{**DECKS_RAW[2], "headings": []}, {**DECKS_RAW[3], "headings": [], "pages": 30}])
         r = resolve("Orphan-free", "p25", weeks=[3], decks=decks)
+        self.assertEqual((r["decks"], r["ambiguous"]), (["w03b-long"], False))
+
+    def test_headings_of_two_decks_without_prefix_propose_both_decks(self):
+        """Micro Ch3a / Ch3b : deux titres de decks différents, des pages sans préfixe → on ne sait pas lesquelles vont
+        où : les deux decks (`ambiguous`), pas le seul deck au meilleur score. Dans les deux ordres de citation."""
+        for heads in (["Short-run production", "Isoquants"], ["Isoquants", "Short-run production"]):
+            for pages in ("p3; p4", "p3–4"):
+                r = resolve(heads, pages, weeks=[3])
+                self.assertEqual((r["decks"], r["ambiguous"]), (["w03a-short", "w03b-long"], True), (heads, pages))
+                self.assertEqual(len(r["groups"]), 1)
+        # un titre sans indice à côté d'un titre connu : le titre connu seul décide
+        r = resolve(["Short-run production", "Not in any deck"], "p3", weeks=[3])
+        self.assertEqual((r["decks"], r["ambiguous"]), (["w03a-short"], False))
+        # deux titres du même deck : un seul deck
+        r = resolve(["Short-run production", "Marginal cost"], "p3–4", weeks=[3])
+        self.assertEqual((r["decks"], r["ambiguous"]), (["w03a-short"], False))
+        # pages qui ne tiennent que dans l'un des decks (10 pages chacun, ici l'un en compte 30) : l'autre est écarté
+        decks = decks_fixture([DECKS_RAW[2], {**DECKS_RAW[3], "pages": 30}])
+        r = resolve(["Short-run production", "Isoquants"], "p25", weeks=[3], decks=decks)
         self.assertEqual((r["decks"], r["ambiguous"]), (["w03b-long"], False))
 
     def test_prefix_selects_the_deck_within_the_week(self):

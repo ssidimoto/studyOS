@@ -380,6 +380,23 @@ def _prefix_match(deck, prefix):
     return bool(prefix and deck["page_prefix"] and deck["page_prefix"].lower() == prefix.lower())
 
 
+def heading_owners(pool, matched):
+    """Decks de `pool` auxquels les titres résolus renvoient, dans l'ordre de `pool` : pour chaque titre, le seul deck de sa
+    semaine, sinon les decks de la semaine dont les `headings` le listent (le meilleur score, parent compris) ; un titre que
+    rien ne départage n'apporte aucune information. Plus d'un deck = les titres de la question vivent dans des decks
+    différents (deux chapitres d'une même semaine, deux semaines) : sans préfixe de page dans la citation, impossible de
+    dire à quel deck va chaque page, l'interface doit proposer les decks candidats."""
+    found = set()
+    for h in matched:
+        serving = [d for d in pool if h["week"] in d["weeks"]]
+        scores = [heading_score(d, [h]) for d in serving]
+        if len(serving) == 1:
+            found.add(serving[0]["id"])
+        elif serving and max(scores) > 0:
+            found |= {d["id"] for d, s in zip(serving, scores) if s == max(scores)}
+    return [d for d in pool if d["id"] in found]
+
+
 def _best(decks, key):
     """Decks à égalité sur la meilleure clé (ordre du manifest conservé)."""
     scored = [(key(d), d) for d in decks]
@@ -460,12 +477,16 @@ def resolve_question(source_ref, decks, headings, qweeks):
     for e in prefixed:                             # un préfixe explicite désigne le deck de ces semaines qui le porte
         place([e], _best(candidates, lambda d, e=e: (_prefix_match(d, e["prefix"]), heading_score(d, matched), fits(d, e))))
     if plain:
+        # Annexe bis : une page sans préfixe est une page d'un deck sans page_prefix (ML : la semaine 2 n'en a pas, les
+        # autres si). C'est la règle, pas un départage : tant qu'un tel deck est candidat, aucun deck à préfixe ne reçoit
+        # ces pages — que `p10–14` suive ou précède `loss p11–13` dans la citation (carry : seulement sans deck sans préfixe).
         carry = next((e["carry"] for e in plain if e["carry"]), None)
-
-        def unprefixed(d):                         # pages sans préfixe : deck sans page_prefix (ou celui du dernier préfixe vu)
-            return 1 if not d["page_prefix"] else int(_prefix_match(d, carry))
-
-        place(plain, _best(candidates, lambda d: (sum(fits(d, e) for e in plain), heading_score(d, matched), unprefixed(d))))
+        pool = [d for d in candidates if not d["page_prefix"]] or candidates
+        pick = _best(pool, lambda d: (sum(fits(d, e) for e in plain), heading_score(d, matched), int(_prefix_match(d, carry))))
+        owners = heading_owners(pool, matched)
+        if len(owners) > 1 and not any(_prefix_match(d, carry) for d in pool):
+            pick = [d for d in owners if any(fits(d, e) for e in plain)] or owners     # titres de decks différents : les candidats
+        place(plain, pick)
     if not elements:                               # titres sans pages : seulement le deck de la semaine
         assigned = [(_best(candidates, lambda d: heading_score(d, matched)), [])]
         result["reason"] = "no_pages"
