@@ -18,7 +18,7 @@ NODE = shutil.which("node")
 CLOCK_NODE = r"""
 const assert = require("assert");
 const app = require(process.argv[1]);
-const { createActiveClock, attemptTimeSeconds, totalTimeSeconds, timeKey, minutes, TICK_CAP_MS } = app;
+const { createActiveClock, attemptTimeSeconds, totalTimeSeconds, timeKey, minutes, spentLabel, SPENT_MIN_S, TICK_CAP_MS } = app;
 
 // horloge et stockage factices
 function rig(stored, opts = {}) {
@@ -171,7 +171,27 @@ assert.strictEqual(totalTimeSeconds("x", NaN), 0);
 assert.strictEqual(totalTimeSeconds(-5, 0), 0);
 assert.strictEqual(minutes(54 * 60), "54 min");                // « ⏱ 54 min total »
 assert.strictEqual(minutes(5400), "1 h 30");
-assert.strictEqual(minutes(20), "1 min");
+// sous la minute : « < 1 min » (avant : minutes() arrondissait au-dessus, « ⏱ 1 min total » s'affichait pour 3 s de formulaire ouvert)
+assert.strictEqual(minutes(20), "< 1 min");
+assert.strictEqual(minutes(0), "< 1 min");
+assert.strictEqual(minutes(59), "< 1 min");
+assert.strictEqual(minutes(60), "1 min");
+assert.strictEqual(minutes(89), "1 min");
+assert.strictEqual(minutes(90), "2 min");
+assert.strictEqual(minutes(3599), "60 min");
+assert.strictEqual(minutes(undefined), "—");
+// libellé du billet : rien sous 15 s, « < 1 min » de 15 à 59 s, puis les minutes
+assert.strictEqual(SPENT_MIN_S, 15);
+assert.strictEqual(spentLabel(0), null);
+assert.strictEqual(spentLabel(3), null);
+assert.strictEqual(spentLabel(14.9), null);
+assert.strictEqual(spentLabel(15), "⏱ < 1 min total");
+assert.strictEqual(spentLabel(59), "⏱ < 1 min total");
+assert.strictEqual(spentLabel(60), "⏱ 1 min total");
+assert.strictEqual(spentLabel(54 * 60), "⏱ 54 min total");
+assert.strictEqual(spentLabel(5400), "⏱ 1 h 30 total");
+assert.strictEqual(spentLabel(NaN), null);
+assert.strictEqual(spentLabel(null), null);
 
 process.stdout.write("ok");
 """
@@ -211,7 +231,7 @@ class TestActiveTimeWiring(unittest.TestCase):
 
     def test_wiring(self):
         for needle in ("createActiveClock({ load:", "active_s: Math.min(clock.seconds(), ACTIVE_MAX_S)",
-                       "store.del(tkey)", "takeState?.leave?.()", "`⏱ ${minutes(spent)} total`",
+                       "store.del(tkey)", "takeState?.leave?.()", "spentLabel(spent)", "const SPENT_MIN_S = 15;",
                        "localTimeSeconds(q.id)", "attemptTimeSeconds(attempt)"):
             self.assertIn(needle, self.SRC)
         # le temps n'entre jamais dans le brouillon : draftStarted et hasDraft ne lisent que les clés de brouillon

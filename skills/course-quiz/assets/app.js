@@ -346,7 +346,13 @@ let LEVELS = { maitrise: 80, en_cours: 50 };     // remplacés par stats.levels 
 const tone = (p) => (typeof p !== "number" ? "n" : p >= LEVELS.maitrise ? "g" : p >= LEVELS.en_cours ? "a" : "r");
 const TONE_CLS = { g: "ok", a: "mid", r: "ko", n: "na" };
 const pctText = (p) => (typeof p === "number" ? `${fmt(p)}%` : "—");
-const minutes = (s) => (typeof s === "number" ? (s >= 3600 ? duration(s) : `${Math.max(1, Math.round(s / 60))} min`) : "—");
+/* Durée lisible : « < 1 min » sous la minute (arrondir au-dessus affichait « 1 min » pour 3 s), minutes entières jusqu'à 1 h, puis
+   « 1 h 30 ». */
+const minutes = (s) => (typeof s === "number" ? (s >= 3600 ? duration(s) : s < 60 ? "< 1 min" : `${Math.round(s / 60)} min`) : "—");
+/* Libellé « ⏱ … total » d'un billet : rien sous SPENT_MIN_S (quiz ouvert puis refermé : quelques secondes ne disent rien), « < 1 min »
+   de 15 à 59 s, puis `minutes`. */
+const SPENT_MIN_S = 15;
+const spentLabel = (s) => (typeof s === "number" && s >= SPENT_MIN_S ? `⏱ ${minutes(s)} total` : null);
 const dayFr = (iso) => { const d = new Date(iso || ""); return isNaN(d) ? "—" : d.toLocaleDateString("en-GB", { day: "numeric", month: "long" }); };
 
 /* État d'une partie dans GET /api/stats : "non_commence" | "soumis" | "auto_corrige" | "corrige_claude". */
@@ -608,7 +614,7 @@ function ticket(c, q, withCourse) {
     withCourse ? el("a", { class: "crs-tag", href: courseUrl(c.slug) }, c.name) : null,
     el("h3", {}, shortTitle(q.title) || q.label),
     el("div", { class: "meta" }, `${nQuestions(q.questions)} · ${ptsLabel(q.max_points)} · ≈ ${(q.parts?.core?.minutes || 0) + (q.parts?.deep?.minutes || 0)} min`),
-    spent > 0 ? el("div", { class: "meta time", title: "time spent on this quiz, all attempts included" }, `⏱ ${minutes(spent)} total`) : null,
+    spentLabel(spent) ? el("div", { class: "meta time", title: "time spent on this quiz, all attempts included" }, spentLabel(spent)) : null,
     line("core"), line("deep")));
   return card;
 }
@@ -1744,5 +1750,5 @@ if (typeof module !== "undefined") {
   module.exports = { md, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
     nextPart, weekNum, safeRetour, query, answeredIds, isAnswered,
     gradeSig, optionRows, optionSrText, rubricCredits, rubricRows, correctionMode, resultCard,
-    createActiveClock, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, pageIsQuiz, TICK_CAP_MS };
+    createActiveClock, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, spentLabel, SPENT_MIN_S, pageIsQuiz, TICK_CAP_MS };
 }
