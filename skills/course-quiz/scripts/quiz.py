@@ -212,6 +212,12 @@ def cmd_validate(args):
     if ql.is_style2(quiz):
         print("Lint content_style 2 : " + ("désactivé (--no-lint), avertissements seulement." if args.no_lint
                                            else "règles « slides » et « explication » en erreurs."))
+    elif quiz.get("content_style") is None or quiz.get("content_style") == 1:
+        # un quiz fraîchement généré porte toujours content_style 2 (skeleton) : s'il a disparu à la réécriture, le quiz
+        # repasse en ancien format sans qu'aucune règle ne devienne une erreur ; le dire au lieu de sortir 0 en silence
+        print(f"Format de contenu : content_style {'absent' if quiz.get('content_style') is None else '1'} = ancien format, règles "
+              "« slides » et « explication » en avertissements seulement. Un quiz généré par `skeleton` doit porter "
+              "\"content_style\": 2 : le rétablir s'il a été perdu.")
     print(f"{len(errors)} erreur(s), {len(warnings)} avertissement(s).")
     return 1 if errors else 0
 

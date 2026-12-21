@@ -63,8 +63,9 @@ def check_label(label):
     """Refuse (ValueError en français) un label de quiz invalide ou réservé ; renvoie le label sinon.
 
     Un label nomme UN SEUL dossier sous quizzes/ : ni séparateur (`/`, `\\`), ni `.` / `..`, ni caractère de contrôle
-    (octet nul compris), ni espace ou point en bordure, non vide, ≤ MAX_LABEL caractères, avec au moins une lettre ou
-    un chiffre (l'id du quiz en dérive par slugify). La réservation (RESERVED_LABELS, « . » initial, cheatsheet…) se teste
+    (octet nul compris), ni caractère invisible ou non imprimable (U+200B, U+202E, espace insécable… : « slides\u200b » ne
+    doit pas ressembler au nom réservé), ni espace ou point en bordure, non vide, ≤ MAX_LABEL caractères, avec au moins une
+    lettre ou un chiffre (l'id du quiz en dérive par slugify). La réservation (RESERVED_LABELS, « . » initial, cheatsheet…) se teste
     ensuite sur ce composant unique, sans tenir compte de la casse : « a/slides » ou « x/../y » ne la contournent plus."""
     if not isinstance(label, str):
         raise ValueError(f"label invalide ({label!r}) : une chaîne est attendue")
@@ -75,6 +76,8 @@ def check_label(label):
         raise ValueError(f"label invalide « {shown} » : plus de {MAX_LABEL} caractères")
     if any(ord(c) < 32 or ord(c) == 127 for c in label):
         raise ValueError(f"label invalide « {shown} » : caractère de contrôle (octet nul, retour à la ligne…)")
+    if not label.isprintable():                     # Cf (U+200B, U+202E…), séparateurs hors espace ASCII (U+00A0, U+2028…), non assignés
+        raise ValueError(f"label invalide « {shown} » : caractère invisible ou non imprimable (espace insécable, U+200B, U+202E…)")
     if "/" in label or "\\" in label or label in (".", ".."):
         raise ValueError(f"label invalide « {shown} » : un label nomme un seul dossier (ni « / », ni « \\ », ni « . » / « .. »)")
     if label != label.strip() or label.endswith("."):
