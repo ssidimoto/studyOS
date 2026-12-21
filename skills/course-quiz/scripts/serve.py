@@ -693,7 +693,8 @@ class Handler(BaseHTTPRequestHandler):
 
         DELETE /api/quizzes/<id> : déplace le dossier du quiz dans <cours>/quizzes/.trash/ (jamais supprimé, voir
         ql.trash_quiz) → 200 {quiz_id, trashed_to, attempts} ; 404 quiz inconnu ; 409 correction automatique en cours
-        sur une de ses tentatives. Corps ignoré. 405 sur les ressources fixes qui existent en lecture ou en écriture
+        sur une de ses tentatives ; 409 aussi si le dossier du quiz est un lien symbolique ou sort de la racine
+        (rien n'est créé). Corps ignoré. 405 sur les ressources fixes qui existent en lecture ou en écriture
         (prefs, ping, index, stats), 404 ailleurs."""
         if len(parts) == 2 and parts[0] == "quizzes":
             try:
@@ -703,6 +704,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(HTTPStatus.NOT_FOUND, "quiz not found")
             except ql.QuizBusy:
                 return self.error(HTTPStatus.CONFLICT, "Claude is still grading an attempt of this quiz: try again when it is done")
+            except ql.QuizRefused:
+                # message d'interface en anglais ; le détail français de l'exception reste dans la bibliothèque
+                return self.error(HTTPStatus.CONFLICT, "quiz not moved to trash: its folder is a symbolic link or lies "
+                                  "outside the data root, so it is left untouched (move or remove it by hand)")
             except (OSError, ValueError) as exc:
                 return self.error(HTTPStatus.INTERNAL_SERVER_ERROR, f"quiz not moved to trash: {exc}")
             return self.send(HTTPStatus.OK, res)

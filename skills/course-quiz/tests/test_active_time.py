@@ -123,6 +123,32 @@ class TestAttemptTime(unittest.TestCase):
                     {"duration_s": -1, "duration_kind": "active"}):
             self.assertIsNone(at(att), repr(att))
 
+    def test_huge_integer_does_not_raise(self):
+        """Un entier gigantesque (fichier édité à la main) faisait lever OverflowError (math.isfinite) et tombait
+        index() / stats pour toute la racine : durée inconnue (ancienne) ou plafonnée (active), jamais d'exception."""
+        at = ql.attempt_time
+        for d in (10 ** 400, 2 ** 1100, -(10 ** 400)):
+            for kind in ({}, {"duration_kind": "active"}, {"duration_kind": "wall"}):
+                got = at({"duration_s": d, **kind})
+                if d > 0 and kind.get("duration_kind") == "active":
+                    self.assertEqual(got, ql.ACTIVE_MAX_S, (d, kind))
+                else:
+                    self.assertIsNone(got, (d, kind))
+        self.assertIsNone(at({"duration_s": 1e309}))                                       # JSON « 1e309 » → inf
+
+    def test_huge_integer_does_not_break_index_and_stats(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root, dirs = make_root(tmp, ("W01",))
+        attempt_id, path = add_attempt(dirs["W01"], active_s=60)
+        att = ql.load_json(path)
+        att["duration_s"] = 10 ** 400                                                     # JSON valide, édité à la main
+        att["duration_kind"] = "active"
+        ql.write_json_atomic(path, att)
+        (course,) = ql.index(root)["courses"]                                            # ne doit pas lever
+        self.assertEqual(course["quizzes"][0]["time_s"], ql.ACTIVE_MAX_S)
+        self.assertIsNotNone(stats.build(root))
+
     def test_real_attempts_of_the_root(self):
         """Sur les 22 durées réelles : les 4 durées absurdes (11 j, 81 j, 22 h, 20 h) sortent, les 18 autres restent."""
         self.assertEqual(len(REAL_DURATIONS), 22)

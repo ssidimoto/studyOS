@@ -142,6 +142,36 @@ class TestTrashQuiz(TmpCase):
         self.assertTrue((outside / "quiz.json").is_file())
 
 
+    def test_quiz_dir_symlink_inside_the_root_is_refused_cleanly(self):
+        """Un dossier de quiz qui est un lien (cible DANS la racine) : os.replace levait IsADirectoryError (500) et un
+        .trash vide restait derrière. Refus net (QuizRefused) avant toute création, la cible n'est pas touchée."""
+        elsewhere = self.root / "Ma1" / "Test" / "elsewhere"
+        shutil.copytree(self.w2, elsewhere)
+        quiz = ql.load_json(elsewhere / "quiz.json")
+        quiz["id"] = "ma1-test-wsym"
+        ql.write_json_atomic(elsewhere / "quiz.json", quiz)
+        link = self.root / "Ma1" / "Test" / "quizzes" / "Wsym"
+        try:
+            link.symlink_to(Path("..") / "elsewhere", target_is_directory=True)
+        except OSError:
+            self.skipTest("liens symboliques indisponibles")
+        trash = self.root / "Ma1" / "Test" / "quizzes" / ".trash"
+        self.assertFalse(trash.exists())
+        with self.assertRaisesRegex(ql.QuizRefused, "lien symbolique"):
+            ql.trash_quiz(self.root, "ma1-test-wsym")
+        self.assertFalse(trash.exists())                           # pas de .trash vide laissé derrière
+        self.assertTrue(link.is_symlink())
+        self.assertTrue((elsewhere / "quiz.json").is_file())
+
+    def test_failed_move_leaves_no_empty_trash(self):
+        self.assertFalse((self.root / "Ma1" / "Test" / "quizzes" / ".trash").exists())
+        with mock.patch.object(ql.os, "replace", side_effect=PermissionError("boom")):
+            with self.assertRaises(PermissionError):
+                ql.trash_quiz(self.root, "ma1-test-w01")
+        self.assertTrue(self.w1.is_dir())
+        self.assertFalse((self.root / "Ma1" / "Test" / "quizzes" / ".trash").exists())
+
+
 class TestTrashRestore(TmpCase):
     def setUp(self):
         super().setUp()
@@ -272,6 +302,23 @@ class TestDeleteHttp(tag.Base):
         self.assertEqual(idx["courses"], [])
         st, data = self.req("GET", "/api/stats")
         self.assertEqual(data["semesters"], [])
+
+    def test_delete_symlinked_quiz_dir_is_409_not_500(self):
+        os.environ["QUIZ_AUTOGRADE"] = "0"
+        elsewhere = self.root / "Ma1" / "Test" / "elsewhere"
+        shutil.copytree(self.qdir, elsewhere)
+        quiz = ql.load_json(elsewhere / "quiz.json")
+        quiz["id"] = "ma1-test-wsym"
+        ql.write_json_atomic(elsewhere / "quiz.json", quiz)
+        try:
+            (self.root / "Ma1" / "Test" / "quizzes" / "Wsym").symlink_to(Path("..") / "elsewhere", target_is_directory=True)
+        except OSError:
+            self.skipTest("liens symboliques indisponibles")
+        st, err = self.req("DELETE", "/api/quizzes/ma1-test-wsym")
+        self.assertEqual(st, 409, err)
+        self.assertIn("symbolic link", err["error"])
+        self.assertFalse((self.root / "Ma1" / "Test" / "quizzes" / ".trash").exists())
+        self.assertTrue((elsewhere / "quiz.json").is_file())
 
     def test_delete_unknown_and_wrong_shapes(self):
         for path in ("/api/quizzes/nope", "/api/quizzes/..%2F..%2Fx", "/api/quizzes/W01", "/api/quizzes/.trash"):

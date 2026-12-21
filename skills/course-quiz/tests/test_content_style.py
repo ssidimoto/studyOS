@@ -160,12 +160,13 @@ class TestContentStyleField(unittest.TestCase):
         self.assertTrue(ql.is_style2(quiz))
 
     def test_valid_values(self):
-        for value in (None, 1, 2):
+        for value in (None, 1, 2, 1.0, 2.0):                # 2.0 = 2 : JSON et JS ne distinguent pas l'entier du flottant
             quiz = base.fixture()
             if value is not None:
                 quiz["content_style"] = value
-            errors, _ = lint_messages(quiz)
-            self.assertEqual(errors, [], value)
+            errors, warnings = lint_messages(quiz, lint=True)
+            self.assertEqual([e for e in errors if "content_style doit" in e], [], value)
+            self.assertEqual([w for w in warnings if "content_style doit" in w], [], value)
         quiz = base.fixture()
         quiz["content_style"] = None                       # null JSON = absent
         self.assertEqual(lint_messages(quiz)[0], [])
@@ -173,7 +174,7 @@ class TestContentStyleField(unittest.TestCase):
     def test_invalid_values_are_errors_only_with_lint(self):
         """Valeur inconnue : erreur dans `quiz.py validate` (lint=True), simple avertissement ailleurs, pour qu'un « 2 » en
         chaîne ou un futur 3 ne rende jamais un quiz injouable (422) ; le quiz est alors traité comme un ancien quiz."""
-        for value in ("2", 2.0, 3, 0, -1, True, False, [2], {"v": 2}):
+        for value in ("2", 3, 0, -1, 2.5, True, False, [2], {"v": 2}, float("nan")):
             quiz = base.fixture()
             quiz["content_style"] = value
             errors, warnings = lint_messages(quiz, lint=True)
@@ -185,7 +186,10 @@ class TestContentStyleField(unittest.TestCase):
 
     def test_is_style2(self):
         self.assertTrue(ql.is_style2({"content_style": 2}))
-        for quiz in ({}, {"content_style": 1}, {"content_style": "2"}, {"content_style": True}, {"content_style": 2.0}, None, [], "x"):
+        # JSON ne distingue pas 2 de 2.0 et le JS teste `=== 2` (vrai pour les deux) : Python s'aligne
+        self.assertTrue(ql.is_style2(json.loads('{"content_style": 2.0}')))
+        for quiz in ({}, {"content_style": 1}, {"content_style": "2"}, {"content_style": True}, {"content_style": 2.5},
+                     {"content_style": float("nan")}, None, [], "x"):
             self.assertFalse(ql.is_style2(quiz), quiz)
 
     def test_student_view_keeps_the_flag(self):

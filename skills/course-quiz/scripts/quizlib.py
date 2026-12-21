@@ -1238,11 +1238,14 @@ def lint_issues(quiz):
 
 
 def is_style2(quiz):
-    """Vrai si le quiz suit le format de contenu 2 (`content_style: 2`, entier). Absent, 1 ou autre : ancien format."""
+    """Vrai si le quiz suit le format de contenu 2 (`content_style: 2`). Absent, 1 ou autre : ancien format.
+
+    Aligné sur le JS (`quiz.content_style === 2`) : JSON ne distingue pas 2 de 2.0, JSON.parse donne le nombre 2 dans les
+    deux cas, donc 2 et 2.0 comptent ici aussi. Un booléen (True == 1) ou une chaîne « 2 » ne comptent pas."""
     if not isinstance(quiz, dict):
         return False
     v = quiz.get("content_style")
-    return type(v) is int and v == CONTENT_STYLE
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == CONTENT_STYLE
 
 
 def validate(quiz, quiz_path=None, check_note=True, lint=False):
@@ -1274,11 +1277,12 @@ def validate(quiz, quiz_path=None, check_note=True, lint=False):
         errors.append("source {note, ranges, sha256} incomplet")
     if not isinstance(quiz.get("errata", []), list):
         errors.append("errata doit être une liste")
-    if quiz.get("content_style") is not None and not (type(quiz["content_style"]) is int and quiz["content_style"] in CONTENT_STYLES):
+    cs = quiz.get("content_style")
+    if cs is not None and not (isinstance(cs, (int, float)) and not isinstance(cs, bool) and cs in CONTENT_STYLES):   # 2.0 = 2 (JSON/JS)
         # erreur seulement pour la CLI (lint=True) : sur le chemin serveur une valeur inconnue (« 2 » en chaîne, un futur 3)
         # donnerait un 422 et rendrait le quiz injouable ; il est alors traité comme un ancien quiz
         (errors if lint else warnings).append(f"content_style doit valoir {CONTENT_STYLE} (explication complète, aucune image des "
-                                              f"slides) ou 1 (ancien format), ou être absent ; reçu {quiz['content_style']!r}")
+                                              f"slides) ou 1 (ancien format), ou être absent ; reçu {cs!r}")
 
     concepts = quiz.get("concepts")
     concept_ids = set()
@@ -2073,12 +2077,21 @@ def attempt_time(att):
     if not isinstance(att, dict):
         return None
     d = att.get("duration_s")
-    if isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d) or d < 0:
+    if isinstance(d, bool) or not isinstance(d, (int, float)):
         return None
-    d = int(round(d))
-    if att.get("duration_kind") == "active":
-        return min(d, ACTIVE_MAX_S)
-    return d if d <= LEGACY_MAX_S else None
+    active = att.get("duration_kind") == "active"
+    # Toutes les comparaisons se font sur la valeur BRUTE, avant toute conversion : un entier gigantesque (fichier
+    # édité à la main) fait lever OverflowError à math.isfinite / round / float(), ce qui ferait tomber index() et
+    # stats pour toute la racine. `not d >= 0` écarte aussi NaN ; l'infini est refusé comme avant.
+    try:
+        if not d >= 0 or d == math.inf:
+            return None
+        if d > ACTIVE_MAX_S:
+            return ACTIVE_MAX_S if active else None   # (LEGACY_MAX_S < ACTIVE_MAX_S : une ancienne durée trop longue est inconnue)
+        d = int(round(d))
+    except (OverflowError, ValueError):
+        return None
+    return d if active or d <= LEGACY_MAX_S else None
 
 
 def quiz_changed(entry, attempt):
@@ -2246,6 +2259,11 @@ class QuizBusy(RuntimeError):
     """Une correction automatique est en cours sur une tentative du quiz : la déplacer ferait écrire dans le vide."""
 
 
+class QuizRefused(ValueError):
+    """Le quiz ne peut pas être déplacé vers la corbeille (lien symbolique, dossier hors de la racine, .trash
+    inutilisable) : refus net, rien n'a été créé ni déplacé (le serveur répond 409, pas 500)."""
+
+
 def trash_quiz(root, quiz_id, busy=None, stamp=None):
     """Déplace le dossier d'un quiz vers `<quizzes du cours>/.trash/<dossier>-<YYYYmmdd-HHMMSS>/` ; renvoie
     {quiz_id, trashed_to (chemin relatif à root), attempts (nombre de tentatives emportées)}.
@@ -2261,17 +2279,23 @@ def trash_quiz(root, quiz_id, busy=None, stamp=None):
     root_real = Path(root).resolve()
     quiz_dir = Path(entry["dir"])
     quizzes_dir = quiz_dir.parent
+    # Tous les refus AVANT de créer quoi que ce soit (pas de .trash vide laissé derrière).
+    if quiz_dir.is_symlink():
+        # os.replace d'un lien vers un dossier échouerait (IsADirectoryError) ; et déplacer le lien ne retirerait pas
+        # le quiz du disque. Le dossier cible n'est jamais touché : à l'utilisateur de décider.
+        raise QuizRefused(f"le dossier du quiz {quiz_dir.name} est un lien symbolique : supprimez le lien à la main")
     if _under(quiz_dir, root_real) is None or _under(quizzes_dir, root_real) is None:
-        raise ValueError("dossier du quiz hors de la racine")
+        raise QuizRefused("dossier du quiz hors de la racine")
     paths = attempt_paths(quiz_dir)
     if busy is not None and any(busy(f"{quiz_id}@{ap.stem}") for ap in paths):
         raise QuizBusy(f"correction automatique en cours sur une tentative de {quiz_id}")
     trash = quizzes_dir / TRASH_DIR
     if trash.is_symlink() or (trash.exists() and not trash.is_dir()):
-        raise ValueError(f"{TRASH_DIR} n'est pas un dossier")
+        raise QuizRefused(f"{TRASH_DIR} n'est pas un dossier")
+    created_trash = not trash.exists()
     trash.mkdir(exist_ok=True)
     if _under(trash, root_real) is None:
-        raise ValueError(f"{TRASH_DIR} hors de la racine")
+        raise QuizRefused(f"{TRASH_DIR} hors de la racine")
     base = f"{quiz_dir.name}-{stamp or datetime.now().strftime('%Y%m%d-%H%M%S')}"
     for n in range(1, 1000):
         dest = trash / (base if n == 1 else f"{base}-{n}")
@@ -2287,6 +2311,8 @@ def trash_quiz(root, quiz_id, busy=None, stamp=None):
     except OSError:
         try:
             dest.rmdir()
+            if created_trash:
+                trash.rmdir()                  # le .trash que nous venons de créer ne reste pas vide derrière un échec
         except OSError:
             pass
         raise
