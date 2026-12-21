@@ -7,6 +7,7 @@ Ce document est à lire en entier avant d'écrire un quiz. Le quiz doit dire, sa
 - **Fidélité.** Toute réponse attendue doit se déduire de la note, plus un raisonnement. Aucune connaissance extérieure n'est requise.
   - En Approfondir, un cas peut être inventé, mais toutes les données nécessaires sont dans le `context`, et le cas est signalé *Fictional case* / *Cas fictif*.
   - Les éléments marqués *(not from the slides)* ou *(in class)* dans la note sont utilisables. Les `[!question]` (points non tranchés par la note) ne le sont **pas**.
+- **Pas d'image.** L'étudiant ne voit ni les slides ni les figures de la note pendant le quiz : tout ce qu'une question lui demande de lire (chiffres, tableau, schéma) est écrit dans le `context` ou l'énoncé. Une question ne sert jamais à reconnaître, décrire ou retrouver une image ; elle demande d'**interpréter** des données avec les notions du cours (§9).
 - **Couverture.** Chaque section À COUVRIR est testée par au moins une question, ou écartée avec un motif dans `coverage.skipped`. Pondérer l'effort selon ce que la note met en valeur : surlignages `==…==`, gras, tableaux récapitulatifs, formules isolées, callouts `[!warning]`.
 - **Une question, une cible.** Chaque question vise une thématique (`theme`), une notion identifiable (`concepts`) et une compétence (`skill`). Pas de question fourre-tout.
 - **Parties autonomes.** Chaque partie se passe **seule** : l'étudiant peut faire Concept un jour et Approfondir un autre, ou seulement l'une des deux.
@@ -29,14 +30,15 @@ Ce document est à lire en entier avant d'écrire un quiz. Le quiz doit dire, sa
 - **Composants d'un cadre** : les éléments d'un framework, leur rôle, leur ordre ; ce qui augmente ou diminue une force, un effet, une variable (`recognize`).
 - **Distinctions** : deux notions voisines que la note sépare, par ex. corporate vs competitive strategy, ATE vs effet individuel, MSE vs MAE (`distinguish`).
 - **Hypothèses et conditions de validité** d'un résultat (`recognize`, `boundary` en version simple).
-- **Lecture du message** d'un tableau ou d'une figure de la note : ce que la donnée *montre*, pas la donnée elle-même (`recognize`).
+- **Interprétation d'une donnée** : les chiffres ou le message d'un tableau ou d'une figure de la note vont **dans le `context`** (tableau Markdown, valeurs, scénario fictif décrit en texte et signalé *Fictional case*). La question demande de les **interpréter** avec les notions du cours (mécanisme, conséquence, comparaison), jamais de reconnaître, décrire ou retrouver l'image des slides (`apply`, `recognize` ; voir §9).
 - **Application directe** d'une formule ou d'une règle vue dans la note (`apply`, `numeric`).
 
 **Formats** : `single`, `multi`, `tf` sans justification, `numeric`, `open` court (1–2 pt, ≤ 40–60 mots).
 
 **À éviter :**
 
-- **Mémoire de chiffres, de dates ou de sources** (« quel % du S&P 500… », « qui a écrit… »). Exception : la note présente elle-même le chiffre ou l'auteur comme central (surligné, cité comme définition de référence), et même alors, préférer « que montre ce chiffre ».
+- **Mémoire de chiffres, de dates ou de sources** (« quel % du S&P 500… », « qui a écrit… »). Exception : la note présente elle-même le chiffre ou l'auteur comme central (surligné, cité comme définition de référence), et même alors, préférer donner le chiffre dans l'énoncé et demander ce qu'il montre.
+- **Questions sur une image** : décrire, reconnaître ou retrouver ce que montre une figure, un graphique ou une slide, ou lire une valeur sur une figure (§9).
 - **Reprise mot pour mot** d'une phrase de la note où il suffit de reconnaître la tournure : reformuler.
 - **Questions de vocabulaire pur** quand la notion a une substance testable.
 
@@ -92,7 +94,7 @@ La partie se passe sans la partie Concept : une question ne renvoie jamais à «
 - **Nombre d'options.**
   - `single` : 4 options, une seule défendable.
   - `multi` : 4–5 options, entre 1 et n−1 bonnes. L'énoncé dit *select all that apply*. La notation pénalise les cases fausses, donc tout cocher rapporte 0.
-- **Explication.** `explanation` justifie la bonne réponse avec le raisonnement, pas seulement « see p. 12 ».
+- **Explication.** `explanation` justifie la bonne réponse avec le raisonnement, pas seulement « see p. 12 ». Elle n'explique pas à nouveau chaque distracteur : c'est le rôle de leur `option_feedback`. Pour `open` et `tf` justifié, c'est la correction complète de la question (§10).
 - **Pas de devinette par la forme.** Une option ne doit pas s'éliminer à partir de l'énoncé seul (elle contredit la question, ou décrit l'inverse de ce qui est demandé), ni se repérer par la structure :
   - dans un classement (SWOT, niveaux…), chaque option remplit toutes les cases ;
   - la bonne réponse n'est pas l'attribution majoritaire case par case ;
@@ -102,7 +104,7 @@ La partie se passe sans la partie Concept : une question ne renvoie jamais à «
 
 - **Critères.** De 2 à 5 critères **atomiques et observables** dans un texte, 1–2 pt chacun. Chaque critère porte sur une **idée** : « Identifies that high switching costs raise supplier power », pas « uses the word *switching* ».
 - **Pas de points négatifs.** Pour une erreur de fond typique, rédiger le critère positivement : « Does not confuse X with Y; states that… ».
-- **Réponse modèle.** `model_answer` coche **tous** les critères, respecte `max_words`, et reste rédigée comme une vraie bonne copie d'examen.
+- **Réponse modèle.** `model_answer` coche **tous** les critères, respecte `max_words`, et reste rédigée comme une vraie bonne copie d'examen. Elle reste obligatoire dans le JSON : le correcteur IA et le test à l'aveugle (`grade`) s'en servent. En `content_style` 2, l'étudiant ne la voit plus : il lit l'`explanation`, qui reprend chacun de ses points (§10).
 - **Limite de mots.** `max_words` réaliste : ~40–60 pour un `open` Concept, ~80–150 en Approfondir, ~40–60 pour une justification de `tf`.
 - **Somme.** Les points des critères valent exactement `points`, ou `points − verdict_points` pour un `tf`.
 
@@ -162,7 +164,7 @@ Le tableau de bord suit la maîtrise par **thématique**, puis par **concept** (
 
 - `![[…]]`, `[[…]]`, callouts `> [!…]` ;
 - HTML ;
-- images ;
+- images : un schéma se décrit en texte, en tableau ou en liste de relations (§9) ;
 - `\(` `\)` `\[` `\]` ;
 - titres `#`.
 
@@ -192,7 +194,78 @@ Un `\t`, `\b`, `\f`, `\r` ou `\n` non doublé devient silencieusement un caract�
 - `heading` peut être une liste pour une question de synthèse.
 - `pages` reprend l'ancre de la note.
 
-## 9. Checklist finale (avant `render`)
+## 9. Figures, graphiques et slides
+
+L'étudiant ne voit ni les slides ni les figures de la note, et décrire une image apprise par cœur ne prouve pas qu'il comprend. Le but est qu'il **connaisse et comprenne les notions, les termes et les mécanismes du cours**. Une figure de la note n'entre donc dans une question que par **ses données**, écrites par nous dans le `context`.
+
+**Interdit** (`quiz.py validate` en détecte une partie, voir `schema.md` : les renvois à une slide ou à une figure sont des erreurs en `content_style` 2) :
+
+- renvoyer à un support que l'étudiant n'a pas : « the chart on the slide », « in the course figure », « as shown on the slides », « the course's graph », « la figure du cours », « the figure above » sans données ;
+- demander de décrire ou de reconnaître ce qu'une image montre : « which curve is shown on p. 12 ? », « what does the bar chart show ? » ;
+- demander de retrouver une valeur lue sur une figure, ou la forme, les axes, les couleurs, la légende d'un graphique ;
+- proposer des options qui n'ont de sens qu'avec l'image ;
+- mentionner dans l'énoncé que la donnée vient d'une slide ou d'une figure (« slide data »), même quand le tableau est recopié : l'énoncé se suffit.
+
+**Autorisé :**
+
+- un **cas décrit par nous**, avec ses données dans le `context` : tableau Markdown, valeurs, scénario fictif décrit en texte, signalé *Fictional case* ; si la note donne des chiffres réels, on les recopie sans dire d'où ils viennent ;
+- un **schéma décrit en texte**, en tableau ou en liste de relations (`A → B`, légende) : tout ce qu'il faut pour répondre y est écrit ; ni image, ni bloc de code (la page ne les affiche pas) ;
+- une **formule** et des chiffres.
+
+**Démarche pour une figure de la note qui porte une idée :**
+
+1. Nommer le message et la notion qu'elle illustre (quel mécanisme, quelle comparaison).
+2. Écrire les données minimales dans le `context` (tableau, valeurs, scénario). Une figure sans chiffres devient un petit scénario décrit en mots.
+3. Poser une question qui exige la notion : pourquoi, quelle conséquence, quelle position, que changer si… Le critère de réussite : qui a compris la notion répond sans avoir jamais vu l'image ; qui a seulement mémorisé l'image échoue.
+4. Si la réponse se lit directement dans le tableau (« which firm has the lowest cost ? »), la question est triviale : ajouter l'étape de raisonnement.
+
+**Exemple (le cas qui a motivé la règle) :**
+
+- **Mauvais** : « A bar chart on the slides compares a cost leader with potential competitors that all sell at the same price, showing the costs and the margin per unit. What does the chart show about the cost leader? » La question dépend d'une image absente, ne teste que la mémoire de la figure et n'exige aucune notion.
+- **Bon** (`mechanism`, `open`, Approfondir) :
+  - `context` : *Fictional case.* Four firms sell the same product at the same price, €100 per unit.
+
+    | Firm | Price | Unit cost | Margin per unit |
+    |---|---|---|---|
+    | Leader | €100 | €60 | €40 |
+    | Rival 1 | €100 | €80 | €20 |
+    | Rival 2 | €100 | €90 | €10 |
+    | Rival 3 | €100 | €98 | €2 |
+
+  - `prompt` : « What does this table say about the position of the cost leader? Explain why this is a durable advantage and not just a better margin today. »
+  - barème : r1, la marge élevée vient d'un coût plus bas et non d'un prix plus haut (même prix pour tous) ; r2, le leader peut baisser son prix sous le coût des rivaux et rester rentable, eux non (menace de guerre des prix) ; r3, un avantage de coût structurel est difficile à copier, donc il dure et protège contre l'entrée.
+
+## 10. Explication complète (`content_style` 2)
+
+Tout nouveau quiz porte `"content_style": 2` (écrit par `skeleton`). La page de correction et `correction.md` ne montrent plus la réponse modèle : l'`explanation` est la **correction autonome** que l'étudiant lit **seule**, après avoir répondu.
+
+**`open` et `tf` justifié.** L'`explanation` :
+
+- reprend, **dans l'ordre des critères du barème**, **chaque** point que la `model_answer` mentionne : l'idée **et** son pourquoi (le mécanisme, pas seulement le résultat) ;
+- est structurée : une courte puce ou un court paragraphe par critère, avec en tête le verdict pour un `tf` (le verdict vaut `verdict_points`, les critères portent la justification) ;
+- ne se répète pas : un point n'apparaît qu'une fois, sans préambule ni rappel de l'énoncé ;
+- se lit sans la `model_answer` ni le barème sous les yeux : elle ne renvoie ni à « r2 » ni à « the model answer » ;
+- n'est **pas plus courte** que la `model_answer` : elle peut ajouter l'erreur typique ou le lien avec le cours, jamais retrancher un point. Le lint refuse une explication de moins de 70 % des mots de la réponse modèle.
+
+`model_answer` reste **obligatoire** dans le JSON (correcteur IA, `grade`), mais n'est plus affichée.
+
+**Exemple** (la question du §9). `model_answer` :
+
+> At the same price the leader earns €40 per unit against €2 to €20 for its rivals, because its unit cost is the lowest, not because it charges more. It can cut its price below the rivals' costs and stay profitable while they lose money, so it can win a price war. A structural cost advantage is hard to copy, so it lasts and deters entrants.
+
+`explanation` (une puce par critère, chaque idée avec son pourquoi) :
+
+> - **Source of the margin.** All firms sell at €100, so the leader's €40 margin (against €20, €10 and €2) comes from its lower unit cost (€60), not from a price premium.
+> - **Pricing power.** If the leader cut its price to €85 it would still earn €25 per unit, while Rivals 2 and 3 (costs €90 and €98) would sell at a loss: it can start and win a price war that rivals cannot follow.
+> - **Durability.** A cost level that comes from structure (scale, learning, process) cannot be matched by a promotion or a price cut, so the advantage persists and discourages entrants. It is a position, not a one-off margin.
+
+**`single` et `multi`.** L'`explanation` justifie la bonne réponse avec le raisonnement (§4) ; chaque distracteur a son `option_feedback`. Pas de répétition entre les deux.
+
+**`numeric`.** L'`explanation` déroule le calcul : formule, valeurs, résultat, unité.
+
+**Ancien format.** `content_style` absent (ou `1`) : l'explication reste distincte de la réponse modèle, qui s'affiche à part. On ne migre pas un quiz en masse : un quiz qui a des tentatives garde ses ids de questions, d'options et de critères.
+
+## 11. Checklist finale (avant `render`)
 
 - [ ] Chaque section À COUVRIR est couverte ou écartée avec motif ; les notions surlignées sont toutes testées.
 - [ ] Concept : pas de question de pure mémoire de chiffres ou de sources ; aucune reprise mot pour mot.
@@ -203,5 +276,7 @@ Un `\t`, `\b`, `\f`, `\r` ou `\n` non doublé devient silencieusement un caract�
 - [ ] 5–20 `keywords` ; une thématique par section `##` environ, ids réutilisés via `quiz.py themes` ; chaque concept dans exactement un thème ; chaque question a son `theme`.
 - [ ] Les paraphrases de la note restent exactes : ne pas transformer « de plus en plus d'entreprises reçoivent… » en « chaque entreprise reçoit de plus en plus… ».
 - [ ] Chaque barème est fait de critères atomiques ; la réponse modèle les coche tous et respecte `max_words`.
+- [ ] **Aucune question ne renvoie à une slide ni à une figure du cours** (énoncé, `context`, options) ; les données d'une figure sont dans le `context` et la question demande de les interpréter avec le cours (§9).
+- [ ] **Explication complète** : pour chaque `open` et `tf` justifié, l'`explanation` reprend, dans l'ordre du barème, chaque point de la `model_answer`, sans répétition, et n'est pas plus courte qu'elle (§10).
 - [ ] Aucune connaissance extérieure requise ; les cas fictifs sont signalés et contiennent toutes les données.
-- [ ] Backslashs LaTeX doublés ; `validate` à 0 erreur.
+- [ ] Backslashs LaTeX doublés ; `validate` à 0 erreur (lint compris).

@@ -43,6 +43,7 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 | `revision` | int ≥ 1 | +1 à chaque correction en place (clé erronée, faute) |
 | `errata` | liste | `{revision, date, note}` pour chaque correction en place |
 | `title`, `language`, `created_at` | str | `language` : code ISO (`en`, `fr`) ; `created_at` : ISO 8601 |
+| `content_style` | int, optionnel | `2` : format des nouveaux quiz (écrit par `skeleton`) — l'`explanation` des questions à barème est la correction complète, la réponse modèle n'est plus montrée à l'étudiant, aucune question ne renvoie à une slide ou à une figure ; **absent** (ou `1`) : ancien format, inchangé. Autre valeur : erreur de `validate`. Voir « Format de contenu » |
 | `course` | objet | `{id, name, semester, dir, moc}` ; `dir` est relatif à la racine EPFL |
 | `scope` | objet | `{label: "W02", weeks: [2]}` |
 | `source` | objet | `{vault, note, selector, ranges: [[a, b]], sha256}` ; `note` est relatif au vault ; `sha256` porte sur le texte des plages seulement |
@@ -99,6 +100,29 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 | `tf` | — | `{value: bool, verdict_points, justify?: {max_words, model_answer, rubric}}` ; `justify` obligatoire si `points > verdict_points` |
 | `numeric` | — | `{value, tolerance, relative?: bool, unit?}` |
 | `open` | `max_words` | `{model_answer, rubric: [{id: "r1", points, criterion}]}` ; Σ rubric = `points` |
+
+### Format de contenu (`content_style`) et lint de génération
+
+`quiz.content_style == 2` marque un quiz généré avec les règles de `question-design.md` §9 (figures, graphiques et slides) et §10 (explication complète). Seul un quiz **nouveau** porte ce drapeau ; un ancien quiz n'est jamais migré en masse.
+
+| Surface | `content_style: 2` | absent ou `1` |
+|---|---|---|
+| `explanation` d'un `open` / `tf` justifié | correction **autonome** : reprend, dans l'ordre du barème, chaque critère et chaque point de `model_answer`, sans répétition | explication distincte de la réponse modèle |
+| `answer.model_answer` | **obligatoire** (correcteur IA, `quiz.py grade`) mais **jamais affichée** à l'étudiant : ni dans `correction.md` (`render.py`, le barème reste), ni dans la page de correction | affichée (tiroir « Model answer », `correction.md`) |
+| `quiz.md`, `student_view` | inchangés (`student_view` transmet `content_style`) | — |
+| lint (ci-dessous) | **erreurs** avec `lint=True`, avertissements sinon | **avertissements** seulement |
+
+**Lint** (`quizlib.validate(quiz, quiz_path, check_note, lint=False)`) : règles heuristiques, donc sujettes aux faux positifs. Elles ne sont des **erreurs** que si `quiz.content_style == 2` **et** `lint=True`. Seule la commande `quiz.py validate` passe `lint=True` (`--no-lint` les rétrograde en avertissements quand un faux positif est vérifié) ; le serveur (`GET /api/quizzes/<id>` : 422 à toute erreur, `index()` : quiz marqué en erreur, `POST …/attempts`), `render` et `regrade` appellent `validate` sans lint : un faux positif ne rend jamais un quiz injouable.
+
+| Règle (préfixe du message) | Ce qui est testé | Détail |
+|---|---|---|
+| `lint slides` | `prompt`, `context`, textes des options (jamais `explanation`, `option_feedback`, `model_answer`, barème ni `coverage.skipped`, qui peuvent citer une slide) | `slide(s)` / `diapo(sitive)(s)` (hors verbe « slide into/to/down… ») ; `course|lecture|notes'? figure|chart|graph|diagram|plot|picture|image` (« the course chart », « the notes' picture ») ; `figure|chart|… of|in|from|on the course|lecture|notes` ; `as shown on|in the course|lecture` ; `the note(s) reproduces|plots|plotted|depicts`, `plotted|drawn|depicted in the notes` ; `la figure|le graphique|le schéma… du cours` |
+| `lint slides` (sans données) | idem, **sauf** si `prompt` ou `context` contient un tableau Markdown ou un bloc de code | `on the figure|chart|diagram` ; `as shown on|in the figure|chart|graph…` ; `the figure|chart|graph… above|below` ; `ci-dessus|ci-dessous` ; `in|on|from|of the <Nom Propre> figure|chart|diagram` (« In the SWOT figure ») ; `using|based on|according to|from the … figure|chart|diagram` ; `sur|dans la figure|le graphique…` |
+| `lint explication` | `open` et `tf` avec `justify` : `explanation` de **moins de 70 %** des mots de `model_answer` (si celle-ci a au moins 12 mots) | seulement pour `content_style: 2` ; ratio de longueur uniquement (comptage de mots `[0-9A-Za-zÀ-ÿ]+`) ; aucune règle dans l'ancien format, où une explication courte est normale |
+
+Les messages sont en français, de la forme `question B3 › prompt: lint slides — renvoi à une slide ou à une figure du cours (« … on the slides … »). Écrire les données dans le context…`, donc comptables par `grep "lint slides"`. Implémentation : `quizlib.lint_issues(quiz)`, `lint_slides(q)`, `lint_explanation(q)`, `is_style2(quiz)`.
+
+**Labels de quiz** (`quizlib.check_label`, utilisé par `slot` et `skeleton`) : un label nomme **un seul** dossier de `quizzes/` : ni `/` ni `\`, ni `.` ni `..`, ni caractère de contrôle (octet nul compris), ni espace ou point en bordure, 1 à 64 caractères avec au moins une lettre ou un chiffre. La réservation (`slides`, `.trash`, `cheatsheet*`, tout nom commençant par `.`) se teste ensuite sur ce composant, sans tenir compte de la casse : `a/slides` et `x/../y` sont refusés (« label invalide »).
 
 ## `attempts/<ts>.json`
 

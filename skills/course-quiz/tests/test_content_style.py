@@ -403,6 +403,40 @@ class TestValidateModes(unittest.TestCase):
         self.assertEqual(info["coverage"], {"leaves": 3, "covered": 3, "skipped": 0})
 
 
+class TestDesignDocExamples(unittest.TestCase):
+    """Les exemples de question-design.md (§9 et §10) obéissent aux règles qu'ils illustrent."""
+
+    TABLE = ("*Fictional case.* Four firms sell the same product at the same price, €100 per unit.\n\n"
+             "| Firm | Price | Unit cost | Margin per unit |\n|---|---|---|---|\n| Leader | €100 | €60 | €40 |\n"
+             "| Rival 1 | €100 | €80 | €20 |\n| Rival 2 | €100 | €90 | €10 |\n| Rival 3 | €100 | €98 | €2 |")
+    PROMPT = ("What does this table say about the position of the cost leader? Explain why this is a durable advantage "
+              "and not just a better margin today.")
+    MODEL = ("At the same price the leader earns €40 per unit against €2 to €20 for its rivals, because its unit cost is the "
+             "lowest, not because it charges more. It can cut its price below the rivals' costs and stay profitable while they "
+             "lose money, so it can win a price war. A structural cost advantage is hard to copy, so it lasts and deters entrants.")
+
+    def question(self, explanation):
+        return {"id": "B1", "type": "open", "context": self.TABLE, "prompt": self.PROMPT,
+                "answer": {"model_answer": self.MODEL, "rubric": []}, "explanation": explanation}
+
+    def test_doc_example_is_clean(self):
+        doc = (HERE.parent / "question-design.md").read_text(encoding="utf-8")
+        self.assertIn(self.PROMPT, doc)
+        self.assertIn("| Leader | €100 | €60 | €40 |", doc)
+        self.assertIn("A bar chart on the slides compares a cost leader", doc)
+        match = re.search(r"`explanation` \(une puce par critère[^\n]*\n\n((?:> - [^\n]*\n)+)", doc)
+        explanation = "\n".join(line[2:] for line in match.group(1).splitlines())
+        q = self.question(explanation)
+        self.assertEqual(ql.lint_slides(q), [])
+        self.assertIsNone(ql.lint_explanation(q))
+        self.assertGreater(len(ql.WORD.findall(explanation)), len(ql.WORD.findall(self.MODEL)))
+
+    def test_bad_example_is_flagged_and_short_explanation_too(self):
+        self.assertTrue(ql.lint_slides({"id": "A5", "prompt": SLIDE_PROMPT}))
+        self.assertEqual(ql.lint_explanation(self.question("The leader has the lowest unit cost, so a durable edge.")),
+                         (11, len(ql.WORD.findall(self.MODEL))))
+
+
 class TestServerPathNeverLints(unittest.TestCase):
     """Un faux positif du lint ne doit jamais rendre un quiz injouable : GET /api/quizzes/<id> répond 422 à toute erreur et
     index() marque le quiz en erreur. Seule la CLI `quiz.py validate` passe lint."""

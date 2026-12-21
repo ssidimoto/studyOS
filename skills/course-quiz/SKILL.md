@@ -62,11 +62,11 @@ La commande donne :
 
 **Titre de semaine absent.** Si le titre `# Week N` n'existe pas, la commande échoue et liste les titres `#` et `##` avec leurs numéros de ligne : choisir la plage avec `--lines`. Si elle signale un titre qui mentionne une autre semaine, vérifier la plage.
 
-**Lire la section.** Lire ensuite **toute** la section avec Read (`offset` / `limit`), sans survoler. Si une figure `![[…png]]` porte une information que le texte ne décrit pas, la lire (`<vault>/attachments/<Cours>/<fichier>`).
+**Lire la section.** Lire ensuite **toute** la section avec Read (`offset` / `limit`), sans survoler. Si une figure `![[…png]]` porte une information que le texte ne décrit pas, la lire (`<vault>/attachments/<Cours>/<fichier>`). **Une figure ne sert qu'à comprendre** : si elle porte une idée, en extraire les **données** (valeurs, comparaison, message) pour les écrire dans le `context` d'une question d'interprétation (§9 de `question-design.md`). L'étudiant ne verra jamais l'image : aucune question n'y renvoie.
 
 ### 3. Préparer
 
-- **Lire `question-design.md`** en entier.
+- **Lire `question-design.md`** en entier, dont §9 (figures, graphiques et slides : jamais d'image) et §10 (explication complète).
 - **Récupérer les thématiques et les concepts existants** : `$Q themes "<dossier du cours>"` et `$Q concepts "<dossier du cours>"`. Réutiliser leurs ids plutôt que d'en créer des synonymes : c'est ce qui permet de suivre une thématique ou un concept d'un quiz à l'autre (tableau de bord).
 
 ### 4. Plan de couverture (avant d'écrire)
@@ -77,6 +77,7 @@ La commande donne :
 - **Pour chaque section À COUVRIR** : sa ou ses notions clés → ids de concepts → questions Concept prévues (type, compétence).
 - **Questions Approfondir prévues** : patron (§3 de `question-design.md`) et sections mobilisées. Au moins une question doit croiser plusieurs sections.
 - **Mots-clés** : 5–20 termes techniques centraux de la section (§7 de `question-design.md`).
+- **Figures porteuses d'une idée** : la notion qu'elles illustrent et les données à mettre dans le `context` (jamais un renvoi à l'image).
 - **Sections écartées** : chacune avec son motif (hors examen, purement administrative…). Elles iront dans `coverage.skipped`.
 - **Comparaison avec la suggestion** d'`extract`. Justifier tout écart important.
 
@@ -90,13 +91,14 @@ $Q skeleton "<dossier du cours>" "<note>" --week 2 --lang en \
 # note sans # Week : --lines 210-486 --as-week 2
 ```
 
-**Ce que produit la commande.** Elle choisit le dossier (`W02`, ou `W02-v2` si `W02` a déjà des tentatives) et écrit `quiz.json` avec les métadonnées, la source, le hash, des listes `keywords` et `themes` vides et les titres des deux parties (Concept, Approfondir). Elle refuse d'écraser un `quiz.json` existant. Dans ce cas, **demander** à l'utilisateur : remplacer (`--force`, seulement s'il n'y a aucune tentative) ou créer une nouvelle version (`--label W02-v2`).
+**Ce que produit la commande.** Elle choisit le dossier (`W02`, ou `W02-v2` si `W02` a déjà des tentatives) et écrit `quiz.json` avec les métadonnées, `"content_style": 2` (explication complète, aucune image des slides), la source, le hash, des listes `keywords` et `themes` vides et les titres des deux parties (Concept, Approfondir). Elle refuse d'écraser un `quiz.json` existant. Dans ce cas, **demander** à l'utilisateur : remplacer (`--force`, seulement s'il n'y a aucune tentative) ou créer une nouvelle version (`--label W02-v2`).
 
 **Remplir le squelette.** Lire le squelette, puis écrire le `quiz.json` complet avec Write, en suivant le plan de l'étape 4 :
 
-- ne pas toucher aux champs `id`, `course`, `scope` et `source` ;
+- ne pas toucher aux champs `id`, `content_style`, `course`, `scope` et `source` ;
 - remplir `keywords` et `themes` (chaque thème avec ses `concepts`) ;
 - ajouter `concepts`, `questions` (chacune avec son `theme`) et `coverage.skipped` ;
+- pour chaque `open` et `tf` justifié, écrire l'`explanation` comme la **correction complète** (chaque critère et chaque point de la `model_answer`, §10) : la réponse modèle n'est plus montrée à l'étudiant ;
 - **doubler chaque backslash LaTeX** (`\\frac`, `\\nabla`, `\\theta`) et écrire les montants `\\$`.
 
 ### 6. Valider
@@ -115,6 +117,7 @@ $Q validate "<dossier du quiz>/quiz.json"
 - les `source_ref`, qui doivent correspondre à un titre de la section ;
 - la couverture de chaque section À COUVRIR ;
 - les biais de la clé : position ou longueur de la bonne réponse, verdicts vrai/faux ;
+- le contenu d'un quiz `content_style: 2`, en **erreurs** (avertissements pour un ancien quiz) : renvoi à une slide ou à une figure du cours dans l'énoncé, le `context` ou les options (« on the slides », « the course chart »…) ; `explanation` de moins de 70 % des mots de la `model_answer`. Règles heuristiques : un faux positif vérifié à la main se rétrograde avec `validate --no-lint`, à signaler dans le rapport ;
 - la part de la partie Approfondir dans le total ;
 - la compatibilité avec les tentatives existantes.
 
@@ -130,9 +133,9 @@ Lancer un **sous-agent neuf** (Agent, `general-purpose`, **`model: "sonnet"`**),
 
 > Tu passes un quiz de révision. Lis `<dossier>/quiz.md` et la note `<note>` (lignes `<a>–<b>` seulement). **N'ouvre pas** `quiz.json` ni `correction.md`. Réponds à chaque question en t'appuyant uniquement sur la note et sur ton raisonnement.
 >
-> Écris `<scratchpad>/blind.json` : `{"answers": {"A1": {"choice": "b"}, "A2": {"choices": ["a","c"]}, "A3": {"value": true, "text": "…"}, "B2": {"raw": "0.25"}, "B4": {"text": "…"}}, "flags": [{"id": "A5", "issue": "ambiguous | not-derivable | several-defensible | trivial", "note": "…"}]}`.
+> Écris `<scratchpad>/blind.json` : `{"answers": {"A1": {"choice": "b"}, "A2": {"choices": ["a","c"]}, "A3": {"value": true, "text": "…"}, "B2": {"raw": "0.25"}, "B4": {"text": "…"}}, "flags": [{"id": "A5", "issue": "ambiguous | not-derivable | several-defensible | trivial | missing-figure", "note": "…"}]}`.
 >
-> Signale toute question ambiguë, impossible à résoudre avec la note, avec plusieurs réponses défendables, ou triviale : réponse devinable sans avoir compris, par l'énoncé, par la structure des options ou parce qu'une autre question la donne. Signale aussi toute option ou paraphrase inexacte par rapport à la note.
+> Signale toute question ambiguë, impossible à résoudre avec la note, avec plusieurs réponses défendables, ou triviale : réponse devinable sans avoir compris, par l'énoncé, par la structure des options ou parce qu'une autre question la donne. Signale aussi toute option ou paraphrase inexacte par rapport à la note, et toute question qui renvoie à une slide, à une figure ou à une image que tu n'as pas (`missing-figure`).
 
 Puis :
 
@@ -146,7 +149,8 @@ $Q grade "<dossier du quiz>/quiz.json" <scratchpad>/blind.json
 - **question ambiguë** → reformuler ;
 - **distracteur défendable** → le remplacer ;
 - **question non déductible** → ajouter les données dans le `context` ou supprimer la question ;
-- **question triviale** → la durcir ou la supprimer.
+- **question triviale** → la durcir ou la supprimer ;
+- **renvoi à une slide ou à une figure absente** → écrire les données dans le `context` (tableau, valeurs, *Fictional case*) et reformuler en question d'interprétation (§9), ou supprimer.
 
 **Questions à barème.** Vérifier qu'une réponse juste mais formulée autrement (celle de l'agent) obtiendrait ses points. Sinon, élargir les critères.
 
@@ -161,6 +165,8 @@ Relire le fichier écrit avec Read, et contrôler :
 - **Approfondir.** Aucune réponse n'est une citation de la note. Chacune demande au moins une étape de raisonnement absente du texte, sinon la question passe en Concept ou est réécrite.
 - **Parties autonomes.** Approfondir se comprend sans avoir vu les questions Concept, et aucune question d'une partie ne donne la réponse d'une autre.
 - **Fidélité.** Aucune réponse ne requiert une connaissance extérieure à la note.
+- **Aucune image.** Aucune question ne renvoie à une slide ni à une figure du cours (énoncé, `context`, options) ; les données d'une figure sont dans le `context` et la question demande de les interpréter.
+- **Explication complète.** `correction.md` ne montre plus la réponse modèle : pour chaque `open` et `tf` justifié, l'`explanation` couvre **tous** les critères du barème et chaque point de la `model_answer`, dans l'ordre du barème, sans répétition.
 - **Distracteurs.** Chaque distracteur correspond à une erreur plausible, et son `option_feedback` l'explique.
 - **Concept.** Pas de question de pure mémoire de chiffres ou de sources (§2).
 - **Justesse.** Les explications sont correctes, et les renvois `source_ref` et les pages exacts.
