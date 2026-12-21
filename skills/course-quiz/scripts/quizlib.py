@@ -976,7 +976,13 @@ EXPLANATION_MIN_WORDS = 12     # en dessous, une réponse modèle est trop court
 
 _FIG = r"(?:figure|(?:chart|graph|diagram|plot|picture|illustration|image)s?)"   # « figures » seul = des chiffres
 _SRC = r"(?:course|lecture|notes?)"                                               # pas « class » (class diagram UML)
+_SHOWN = r"shown|seen|illustrated|depicted|drawn|plotted"      # verbes visuels : « as presented in the lecture » n'est PAS un renvoi à une figure
+_IN_COURSE = r"(?:(?:the|this|our)\s+)?(?:course\b(?!\s+of\b)|lecture\b|class\b|notes?\b)"
 _FIG_FR = r"(?:figure|graphique|schéma|courbe|image|illustration)s?"
+# « sur / dans la … » : seuls les noms qui désignent d'abord une figure (pas « courbe », concept du cours comme « curve » en anglais,
+# ni « image » / « illustration »), et jamais suivis de « de / du / des / d' » (« dans le schéma de financement proposé par le CFO »,
+# « sur la figure de coûts ci-dessous » restent hors d'atteinte : faux négatif préféré au faux positif, le test à l'aveugle suit)
+_FIG_FR_SUR = r"(?:figure|graphique|schéma|diagramme)(?!\s+(?:(?:de|du|des)\b|d['’]))"
 # « figure out », « chart out » sont des verbes (« use the data to figure out… »), pas le nom d'une figure : refusés après le nom,
 # et un « to » (ou un auxiliaire) dans la fenêtre « use the … figure » signale l'infinitif, jamais un groupe nominal
 _NOT_VERB = r"(?!(?:\s+(?:it|this|that|them))?\s+out\b(?!\s+of\b))"
@@ -986,8 +992,10 @@ _NOUN_WINDOW = r"(?:(?!(?:to|then|can|could|will|would|should|must|may|might)\b)
 LINT_SLIDE_RULES = (
     ("figure du cours", re.compile(rf"\b{_SRC}(?:['’]s?)?\s+{_FIG}\b", re.I)),                  # course chart, course's figure, notes' picture
     ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:of|in|from|on)\s+(?:the|this|our)\s+(?:course|lecture|notes?)\b", re.I)),
-    ("figure du cours", re.compile(r"\bas\s+(?:shown|seen|illustrated|depicted|drawn|plotted)\s+(?:on|in)\s+(?:the|this|our)\s+"
-                                   r"(?:course|lecture)\b", re.I)),
+    # « as shown in the lecture », « as seen in class », « as presented in notes » (article facultatif ; « in the course of… » n'en est pas)
+    ("figure du cours", re.compile(rf"\bas\s+(?:{_SHOWN})\s+(?:on|in|during)\s+{_IN_COURSE}", re.I)),
+    ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:{_SHOWN}|presented|displayed|given|used|discussed)\s+(?:on|in|during)\s+{_IN_COURSE}", re.I)),   # the graph presented in class
+    ("figure du cours", re.compile(rf"\bas\s+in\s+{_IN_COURSE}", re.I)),                                                       # as in the lecture, …
     ("figure du cours", re.compile(r"\b(?:the|this)\s+(?:notes?|lecture|course)\s+(?:reproduces?|plots?|plotted|depicts?)\b"
                                    r"|\b(?:plotted|drawn|depicted|reproduced)\s+in\s+the\s+(?:notes?|lecture|course)\b", re.I)),
     # « cours » = aussi cours de bourse ou de change (« le graphique du cours de l'action », « du cours de change EUR/CHF ») :
@@ -998,7 +1006,9 @@ LINT_SLIDE_RULES = (
                                    r"|titres?|baril|devises?|monnaie|bitcoin|crypto\w*)\b)"
                                    r"|polycopié|notes?|lecture|support|présentation)\b", re.I)),
     # figure ou page numérotée : « Figure 3 », « Fig. 2 », « p. 12 », « on page 12 » (Fig en majuscule : « fig » = fruit)
-    ("figure numérotée", re.compile(r"(?-i:\bFig(?:ure)?s?\b\.?)\s*\d|\bfig\.\s*\d", re.I)),
+    # et en minuscules derrière une préposition de renvoi (« as shown in figure 3 », « see figure 3 ») ; « the figure 3.5 » (un nombre) non
+    ("figure numérotée", re.compile(r"(?-i:\bFig(?:ure)?s?\b\.?)\s*\d|\bfig\.\s*\d"
+                                    r"|\b(?:in|see|on|from|at|cf\.?|refer(?:ring)?\s+to)\s+(?:the\s+)?figures?\s+\d+\b(?![.,]\d)", re.I)),
     ("page du cours", re.compile(r"\bpp?\.\s*\d|\b(?:on|at|see|from|sur|voir|à)\s+pages?\s+\d", re.I)),
 )
 # Règles qui ne s'appliquent qu'en l'absence de données dans l'énoncé (tableau Markdown ou ligne de relations dans prompt/context) :
@@ -1012,7 +1022,7 @@ LINT_FIGURE_RULES = (
     ("figure sans données", re.compile(r"\b(?:in|on|from|of)\s+the\s+(?-i:(?:[A-Z][\w&'’-]*\s+){1,3})(?:figure|chart|diagram)\b", re.I)),
     ("figure sans données", re.compile(r"\b(?:using|use|apply|applying|reading|read|refer(?:ring)?\s+to|according\s+to|based\s+on|from)\s+"
                                        rf"(?:the|this)\s+{_NOUN_WINDOW}(?:figure|chart|diagram)\b{_NOT_VERB}", re.I)),
-    ("figure sans données", re.compile(rf"\b(?:sur|dans)\s+(?:la|le|cette|ce)\s+{_FIG_FR}\b", re.I)),
+    ("figure sans données", re.compile(rf"\b(?:sur|dans)\s+(?:la|le|cette|ce)\s+{_FIG_FR_SUR}", re.I)),
     # position sur la page : « the graph on the left », « le graphique de droite »
     ("figure sans données", re.compile(r"\b(?:figure|chart|graph|diagram|plot|picture|image)s?\s+(?:on|at|to)\s+the\s+"
                                        r"(?:left|right|top|bottom)\b"
@@ -1020,20 +1030,30 @@ LINT_FIGURE_RULES = (
 )
 # « données » d'un énoncé : ligne de tableau Markdown ou ligne de relations (A → B, flèche Unicode ou ->). Un bloc de code
 # multiligne n'en est pas une (la page n'affiche pas les blocs de code, question-design.md § 9) : _FENCE les retire d'abord.
-_DATA = re.compile(r"^\s*\|.*\|.*$|^.*(?:→|⇒|↔|->).*$", re.MULTILINE)
+_DATA = re.compile(r"^[ \t]*\|.*\|.*$|^.*(?:→|⇒|↔|->).*$", re.MULTILINE)       # [ \t] et non \s : \s traverse les \n (quadratique)
 _FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
-# Le mot « slide(s) » : un nom (renvoi à un support), sauf le verbe « to slide » (« the curve slides to the left »), reconnu à
-# un mot de direction qui suit. « slides » au pluriel précédé d'un déterminant, d'une préposition ou d'un mot-source
-# (« the slides to answer », « lecture slides to the notes », « on the slides up to week 4 ») reste un nom, même suivi d'un mot de direction.
+# Le mot « slide(s) » : un nom (renvoi à un support), sauf le verbe « to slide » (« the curve slides to the left »), reconnu (1) à
+# un mot de direction ou de manière qui suit, (2) à un complément d'objet (« the filter slides the window across the image »,
+# « Slide the threshold up ») quand rien ne le précède qui annonce un nom. « slides » au pluriel précédé d'un déterminant, d'une
+# préposition ou d'un mot-source (« the slides to answer », « lecture slides to the notes », « on the slides up to week 4 ») reste
+# un nom, même suivi d'un mot de direction ; et tout « slide(s) » précédé d'un tel mot reste un nom devant un complément
+# (« on the slides the leader has a lower cost »).
 _SLIDE_WORD = re.compile(r"\b(?:slides?|diapos?|diapositives?)\b", re.I)
-_SLIDE_MOTION = re.compile(r"\s+(?:into|toward|towards|down|up|along|off|back|across|past|over|out|apart|away|around|through|to)\b", re.I)
-_NOUN_CUE = re.compile(r"(?:\b(?:the|these|those|our|your|my|his|her|its|their|some|any|all|no|each|every|several|many|few|more|other"
-                       r"|both|lecture|course|class|week|see|on|in|from|of|per|via|using|use)|\d|['’]s?)\s*$", re.I)
+_SLIDE_MOTION = re.compile(r"\s+(?:into|toward|towards|down|up|along|off|back|across|past|over|out|apart|away|around|through|to"
+                           r"|left|right|forward|backwards?|sideways|upward|downward|smoothly|slowly|gradually|steadily|gently|freely)\b", re.I)
+_SLIDE_OBJECT = re.compile(r"\s+(?:the|an?|this|that|these|those|its|his|her|their|each|every|it|them|one|both|all|my|your|our)\b", re.I)
+_NOUN_CUE = re.compile(r"(?:\b(?:the|this|a|an|these|those|our|your|my|his|her|its|their|some|any|all|no|each|every|several|many|few|more"
+                       r"|other|both|lecture|course|class|week|see|on|in|from|of|per|via|using|use)|\d|['’]s?)\s*$", re.I)
+_CUE_WINDOW = 40        # le déterminant est cherché dans les 40 caractères qui précèdent, pas dans tout le préfixe (coût linéaire)
 # Mentions qui ne sont PAS un renvoi au cours : le nom propre « Google Slides » et le scénario où quelqu'un prépare ou présente
 # des slides (« The consultant presents slides at the board meeting ») ; masqués avant l'analyse (mêmes positions)
 _NOT_COURSE = re.compile(r"\bGoogle\s+Slides?\b"
                          r"|\b(?:present(?:s|ed|ing)?|prepar(?:e|es|ed|ing)|creat(?:e|es|ed|ing)|build(?:s|ing)?|built"
-                         r"|design(?:s|ed|ing)?|draft(?:s|ed|ing)?)\s+(?:(?:some|new|his|her|their|its|several|\d+)\s+)?slides\b",
+                         r"|design(?:s|ed|ing)?|draft(?:s|ed|ing)?|upload(?:s|ed|ing)?|post(?:s|ed|ing)?|shar(?:e|es|ed|ing)"
+                         r"|send(?:s|ing)?|sent|e-?mail(?:s|ed|ing)?|publish(?:es|ed|ing)?|writ(?:e|es|ing)|wrote|written"
+                         r"|print(?:s|ed|ing)?|distribut(?:e|es|ed|ing)|forward(?:s|ed|ing)?)"
+                         r"\s+(?:(?:some|new|my|your|our|his|her|their|its|several|\d+)\s+)?"
+                         r"(?:(?:lecture|course|class|conference|keynote|training|sales|pitch|marketing)\s+)?slides\b",
                          re.I)
 
 
@@ -1041,8 +1061,15 @@ def _slide_spans(text):
     """Positions des mots slide(s) / diapo(s) qui renvoient à un support (le nom), pas au verbe « to slide »."""
     out = []
     for m in _SLIDE_WORD.finditer(text):
-        if _SLIDE_MOTION.match(text, m.end()) and not (m.group().lower() == "slides" and _NOUN_CUE.search(text[:m.start()])):
-            continue
+        word = m.group().lower()
+        motion = _SLIDE_MOTION.match(text, m.end())
+        obj = word.startswith("slide") and _SLIDE_OBJECT.match(text, m.end())
+        if motion or obj:
+            noun = _NOUN_CUE.search(text, max(0, m.start() - _CUE_WINDOW), m.start())
+            # direction / manière : seul « slides » (pluriel) précédé d'un mot-source reste un nom ; complément d'objet : tout
+            # « slide(s) » précédé d'un mot-source reste un nom, sinon c'est le verbe
+            if (motion and not (word == "slides" and noun)) or (obj and not noun):
+                continue
         out.append(m.span())
     return out
 

@@ -225,6 +225,20 @@ class TestLintSlides(unittest.TestCase):
         "Use the following figure to find the leader.",
         "Using the performance figure and the cost curve, decide.",
         "Prepare the slides for the exam.",
+        # renvois en minuscules, sans article, ou sans les mots « slide » / « Figure »
+        "As shown in figure 3, which firm leads?",
+        "See figure 3 for the data.",
+        "Which firm leads in figure 3?",
+        "Refer to figures 3 and 4 and say which firm leads.",
+        "The figure shown in lecture 3 displays a Lorenz curve. Which household is richest?",
+        "The graph presented in class shows the demand of a monopolist. What is the elasticity at the midpoint?",
+        "As seen in class, the firm sets its price above marginal cost.",
+        "As shown in notes, the firm sets its price above marginal cost.",
+        "As in the lecture, the firm sets its price above marginal cost.",
+        "Sur le schéma, quel acteur domine ?",
+        "Dans le diagramme, quelle force est la plus forte ?",
+        "Sur la figure, que représente l'axe horizontal ?",
+        "Dans le graphique, que représente l'axe horizontal ?",
     )
     NEGATIVES = (
         "The iterates slide into the saddle point, so only the second weight moves.",       # verbe « to slide » (ml B9)
@@ -269,6 +283,24 @@ class TestLintSlides(unittest.TestCase):
         "A landing page 3 clicks from the homepage converts less. Why?",
         "Round the figure 3.5 to the nearest integer.",
         "Which fig is ripe? The fig 3 is.",
+        "Round the figure 3.5 to the nearest integer; in figure 3.5 the 5 is the last digit.",
+        "In the course of the project, the firm lost its main client. Which risk materialised?",
+        "In agency theory as presented in the lecture, between which parties does the conflict arise?",    # ma1-corpstrat-w09 A3
+        # le français « sur / dans la courbe / le schéma de … » : un concept ou un objet de la question, pas un renvoi
+        "Sur la courbe de demande, que se passe-t-il quand le prix baisse ?",
+        "Sur la courbe de Phillips, que se passe-t-il quand le chômage baisse ?",
+        "Dans le schéma de financement proposé par le CFO, quel risque domine ?",
+        "Dans l'illustration d'un jeu à deux joueurs que l'on construit, quel est l'équilibre de Nash ?",
+        # le VERBE « to slide » avec un complément d'objet, ou un manque de déterminant : pas un renvoi au support
+        "The convolution filter slides the window across the image. What is the output size?",
+        "Slide the threshold up: what happens to precision and recall?",
+        "The kernel slides the window by one pixel at each step. How many positions are there?",
+        "Slide a window of width 3 over the series and compute each average.",
+        "The curve slides smoothly to the left as costs fall. Why?",
+        # scénario : quelqu'un publie, partage ou envoie ses propres slides
+        "A professor uploads her lecture slides to Moodle. Which information asymmetry is reduced?",
+        "A consultant shares his slides with the client before the meeting. Which bias is at work?",
+        "The team sent our course slides to the printer.",
         "The probability is approx. 5 times larger. Stop. 5 minutes later it is smaller.",
     )
 
@@ -353,6 +385,12 @@ class TestLintSlides(unittest.TestCase):
         self.assertEqual(self.hits("Prices slide down to the floor price."), [])
         self.assertTrue(self.hits("Slide 12 shows a cost curve."))                    # « Slide 12 » : nom, sans mot de direction
 
+    def test_slide_noun_before_an_object_is_still_a_hit(self):
+        """« the slides the leader… » : le déterminant qui précède fait de « slides » un nom, pas un verbe suivi d'un complément."""
+        self.assertTrue(self.hits("On the slides the leader has a lower cost than every follower. Why?"))
+        self.assertTrue(self.hits("In the lecture slides the leader keeps a margin. Which firm leads?"))
+        self.assertTrue(self.hits("Which statement matches this slide the professor drew?"))
+
     def test_not_course_mentions_are_masked_without_hiding_real_hits(self):
         (field, excerpts), = self.hits("Google Slides is popular. As shown on the slides, the leader keeps a margin.")
         self.assertEqual(field, "prompt")
@@ -360,6 +398,17 @@ class TestLintSlides(unittest.TestCase):
         self.assertIn("on the slides", excerpts[0])
         self.assertEqual(self.hits("Google Slides is popular, and the consultant presents slides at the board meeting."), [])
         self.assertTrue(self.hits("The consultant presents the slides of the course."))      # « the slides » reste un renvoi
+
+    def test_pathological_texts_stay_linear(self):
+        """Avant correction : « slides to the » x5000 ≈ 48 s (le déterminant était cherché dans tout le préfixe à chaque
+        occurrence), 50 000 sauts de ligne ≈ 4 s (`^\\s*\\|` traversait les \\n). lint_issues tourne aussi dans index() et
+        dans GET /api/quizzes/<id>, donc sur du texte de quiz que le serveur ne maîtrise pas. Bornes très larges (marge x20 à x100)."""
+        import time
+        for text in ("slides to the " * 5000, "\n" * 100000 + "x", "->" * 40000, "| a\n" * 20000, "on the figure " * 5000,
+                     ("slides" + " " * 50) * 1300, "in figure 3. " * 5000):
+            t0 = time.monotonic()
+            ql.lint_slides({"id": "A1", "prompt": text, "context": text})
+            self.assertLess(time.monotonic() - t0, 5.0, text[:20])
 
     def test_lint_slides_is_memoised_and_returns_fresh_lists(self):
         q = {"id": "A1", "prompt": "Memo test: as shown on the slides, which firm leads? (unique text 5c1f)"}
@@ -762,12 +811,17 @@ class TestCliValidate(unittest.TestCase):
 class TestRealQuizzes(unittest.TestCase):
     """Non-régression sur les quiz réels : les quiz.json de `ql.EPFL_ROOT` (QUIZ_ROOT, par défaut ~/Documents/EPFL) sont
     LUS puis COPIÉS dans une racine temporaire ; la source n'est jamais modifiée. Seul test de ce fichier qui dépend des
-    données vivantes de l'utilisateur : ignoré s'il n'y en a aucune (les autres tests utilisent tests/fixture-quiz.json)."""
+    données vivantes de l'utilisateur, donc NON hermétique : ignoré sauf si QUIZ_TEST_REAL_QUIZZES=1 (et s'il n'y a aucun
+    quiz sous la racine). Les autres tests utilisent tests/fixture-quiz.json.
+
+        QUIZ_TEST_REAL_QUIZZES=1 python3 -m unittest tests.test_content_style.TestRealQuizzes"""
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
         cls.entries = []
+        if os.environ.get("QUIZ_TEST_REAL_QUIZZES") != "1":
+            return
         for entry in ql.scan(ql.EPFL_ROOT):
             if entry["quiz"] is None:
                 continue
@@ -781,6 +835,8 @@ class TestRealQuizzes(unittest.TestCase):
         shutil.rmtree(cls.tmp, True)
 
     def setUp(self):
+        if os.environ.get("QUIZ_TEST_REAL_QUIZZES") != "1":
+            self.skipTest("non hermétique : lit les quiz réels de ql.EPFL_ROOT ; QUIZ_TEST_REAL_QUIZZES=1 pour l'exécuter")
         if not self.entries:
             self.skipTest("aucun quiz réel sous ql.EPFL_ROOT")
 
