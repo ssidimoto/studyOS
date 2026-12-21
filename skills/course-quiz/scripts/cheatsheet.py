@@ -6,9 +6,10 @@ de serve.py importée par erreur aurait ses propres verrous) : les verrous de ce
 
 Stockage, dans <cours>/quizzes/ (noms réservés : jamais un quiz, cf. quizlib.is_reserved_label) :
   cheatsheet.md                    la feuille (Markdown), écrite atomiquement
-  cheatsheet.meta.json             {revision, updated_at, sha256} : compteur de révisions. Si le contenu de cheatsheet.md ne
-                                   correspond plus au sha256 (modifié à la main, dans Obsidian…), la révision est augmentée à
-                                   la prochaine lecture : un éditeur resté sur l'ancienne version reçoit alors 409
+  cheatsheet.meta.json             {revision, updated_at, sha256, external?} : compteur de révisions. Si le contenu de
+                                   cheatsheet.md ne correspond plus au sha256 (modifié à la main, dans Obsidian…), la révision est
+                                   augmentée à la prochaine lecture (un éditeur resté sur l'ancienne version reçoit alors 409) et
+                                   `external: true` est posé jusqu'à la prochaine écriture du serveur, qui photographie ce texte
   .cheatsheet-history/<ts>.md      instantané de la feuille AVANT chaque écriture (<AAAAmmjj-HHMMSS>[-n].md) ; les 30 derniers
 
 Routes (le cours vient du slug de l'URL, via quizlib.find_course : aucun chemin n'est construit depuis la requête) :
@@ -16,7 +17,9 @@ Routes (le cours vient du slug de l'URL, via quizlib.find_course : aucun chemin 
   PUT  /api/courses/<slug>/cheatsheet              {markdown, revision} → l'état ; 409 si la révision est périmée (édition manuelle)
   POST /api/courses/<slug>/cheatsheet/add          {text (1–8000), source:{where, quiz_id?, attempt_id?, question_id?}} → 202 {job}
   GET  /api/courses/<slug>/cheatsheet/jobs/<id>    → {id, state: queued | running | done | failed, section, error, note, revision, …}
-  POST /api/courses/<slug>/cheatsheet/undo         {revision?} → restaure le dernier instantané (409 s'il n'y en a pas)
+  POST /api/courses/<slug>/cheatsheet/undo         {revision?} → restaure le dernier instantané (409 s'il n'y en a pas, si
+                                                   `revision` est périmée, ou si la feuille a été modifiée hors du serveur
+                                                   depuis : ce texte n'a aucun instantané, l'annulation l'effacerait)
 
 L'IA : la CLI `claude -p` SANS aucun outil (comme autograde.py), prompt sur stdin, jamais de shell. Elle reçoit la feuille
 actuelle, l'extrait (une DONNÉE à ranger, balisée par un jeton aléatoire) et le contexte, et renvoie la feuille COMPLÈTE
@@ -169,11 +172,23 @@ def _read_meta(path):
     if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:
         return None
     return {"revision": rev, "updated_at": data.get("updated_at") if isinstance(data.get("updated_at"), str) else None,
-            "sha256": data.get("sha256") if isinstance(data.get("sha256"), str) else None}
+            "sha256": data.get("sha256") if isinstance(data.get("sha256"), str) else None,
+            "external": data.get("external") is True}
 
 
-def _write_meta(course, revision, updated_at, text):
-    ql.write_json_atomic(meta_path(course), {"revision": revision, "updated_at": updated_at, "sha256": ql.sha256_text(text)})
+def _write_meta(course, revision, updated_at, text, external=False):
+    """`external` : le texte écrit ne vient pas du serveur (édition à la main) et aucun instantané ne le couvre encore ;
+    toute écriture du serveur (update, undo) remet le drapeau à faux, après avoir photographié ce texte."""
+    meta = {"revision": revision, "updated_at": updated_at, "sha256": ql.sha256_text(text)}
+    if external:
+        meta["external"] = True
+    ql.write_json_atomic(meta_path(course), meta)
+
+
+def external_edit(course) -> bool:
+    """Vrai si la feuille a été modifiée hors du serveur depuis sa dernière écriture (à appeler sous course_lock, après load())."""
+    known = _read_meta(meta_path(course))
+    return bool(known and known["external"])
 
 
 def _mtime_iso(path):
@@ -186,7 +201,8 @@ def _mtime_iso(path):
 def load(course) -> dict:
     """État courant {markdown, revision, updated_at} (À APPELER SOUS course_lock). Feuille absente : markdown vide,
     révision 0. Si cheatsheet.md a changé hors du serveur depuis la dernière écriture, la révision est augmentée et la
-    méta mise à jour (les éditeurs restés sur l'ancienne version recevront 409)."""
+    méta mise à jour avec `external` (les éditeurs restés sur l'ancienne version recevront 409, et undo refusera d'écraser ce
+    texte tant qu'une écriture du serveur ne l'a pas photographié)."""
     sheet = sheet_path(course)
     meta = meta_path(course)
     text = _read_text(sheet)
@@ -196,12 +212,12 @@ def load(course) -> dict:
         if not exists:
             return {"markdown": "", "revision": 0, "updated_at": None}
         state = {"markdown": text, "revision": 1, "updated_at": _mtime_iso(sheet)}
-        _write_meta(course, 1, state["updated_at"], text)
+        _write_meta(course, 1, state["updated_at"], text, external=True)
         return state
     if known["sha256"] != ql.sha256_text(text):
         state = {"markdown": text, "revision": known["revision"] + 1,
                  "updated_at": _mtime_iso(sheet) if exists else ql.now_iso()}
-        _write_meta(course, state["revision"], state["updated_at"], text)
+        _write_meta(course, state["revision"], state["updated_at"], text, external=True)
         return state
     return {"markdown": text, "revision": known["revision"], "updated_at": known["updated_at"]}
 
@@ -283,9 +299,19 @@ class NothingToUndo(Exception):
     pass
 
 
+class ExternalEdit(Exception):
+    """La feuille a été modifiée hors du serveur depuis sa dernière écriture : aucun instantané ne couvre ce texte, undo
+    l'effacerait (→ 409). Un PUT ou un ajout le photographie, après quoi l'annulation le restitue."""
+
+    def __init__(self, state):
+        super().__init__("the cheat sheet was edited outside the app")
+        self.state = state
+
+
 def undo(course, expected_revision=None) -> dict:
     """Restaure le dernier instantané puis le supprime (annulations successives = on remonte l'historique). Stale si
-    `expected_revision` est donné et périmé ; NothingToUndo s'il n'y a aucun instantané."""
+    `expected_revision` est donné et périmé ; NothingToUndo s'il n'y a aucun instantané ; ExternalEdit si le texte actuel
+    vient d'une édition hors du serveur (aucun instantané ne le couvre : il serait détruit)."""
     with course_lock(course):
         state = load(course)
         if expected_revision is not None and state["revision"] != expected_revision:
@@ -293,6 +319,8 @@ def undo(course, expected_revision=None) -> dict:
         snaps = snapshots(course)
         if not snaps:
             raise NothingToUndo()
+        if external_edit(course):
+            raise ExternalEdit(state)
         text = Path(snaps[-1]).read_text(encoding="utf-8", errors="replace")      # strict : un instantané introuvable n'efface rien
         write_text_atomic(sheet_path(course), text)
         new = {"markdown": text, "revision": state["revision"] + 1, "updated_at": ql.now_iso()}
@@ -305,9 +333,12 @@ def undo(course, expected_revision=None) -> dict:
 
 
 def public_state(course, state) -> dict:
+    """État public : `undo_available` est faux si le texte actuel vient d'une édition hors du serveur (`external_edit` :
+    undo le détruirait, cf. ExternalEdit)."""
     with course_lock(course):
-        can_undo = bool(snapshots(course))
-    return {**state, "undo_available": can_undo, "pending": JOBS.active(course)}
+        has_snapshots = bool(snapshots(course))
+        outside = has_snapshots and external_edit(course)
+    return {**state, "undo_available": has_snapshots and not outside, "external_edit": outside, "pending": JOBS.active(course)}
 
 
 def clean_sheet(markdown) -> str:
@@ -939,4 +970,8 @@ def undo_last(h, course):
     except Stale as stale:
         return h.send(409, {"error": "the cheat sheet changed since this addition: use “Undo” on the cheat sheet page",
                             **public_state(course, stale.state)})
+    except ExternalEdit as outside:
+        return h.send(409, {"error": "the cheat sheet was edited outside the app since its last change here, so nothing was "
+                                     "undone: review it with Edit first (saving it keeps a restore point)",
+                            **public_state(course, outside.state)})
     return h.send(200, public_state(course, state))

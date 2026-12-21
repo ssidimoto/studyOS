@@ -253,6 +253,8 @@ class TestCheatsheetJs(unittest.TestCase):
         self.assertNotIn("onClick: () => addToSheet", js)                      # ui.js appelle onSelect, pas onClick
         self.assertNotIn("contextmenu", js.replace("contextMenu", ""))        # un seul écouteur contextmenu global (ui.js)
         self.assertNotIn("innerHTML", js)
+        self.assertIn('apiUrl(slug, "/undo"), { revision: S.data.revision }', js)      # le bouton de la page envoie la révision affichée
+        self.assertNotIn('"/undo"), {}', js)
         chat = (ASSETS / "chat.js").read_text(encoding="utf-8")
         self.assertIn("CQ.chat = { context:", chat)
         self.assertIn("/assets/cheatsheet.js", (ASSETS / "app.html").read_text(encoding="utf-8"))

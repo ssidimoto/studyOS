@@ -138,7 +138,8 @@ class TestRoutes(CheatCase):
     def test_empty_sheet_is_valid(self):
         st, data, _ = self.req("GET", BASE)
         self.assertEqual(st, 200)
-        self.assertEqual(data, {"markdown": "", "revision": 0, "updated_at": None, "undo_available": False, "pending": 0})
+        self.assertEqual(data, {"markdown": "", "revision": 0, "updated_at": None, "undo_available": False,
+                                "external_edit": False, "pending": 0})
         self.assertFalse((self.quizzes / "cheatsheet.md").exists())          # lire n'écrit rien quand il n'y a rien
 
     def test_unknown_course_and_routes(self):
@@ -465,6 +466,65 @@ class TestEditAndUndo(CheatCase):
         job = self.add_wait("first ever", {"where": "chat"})
         st, data, _ = self.req("POST", f"{BASE}/undo", {"revision": job["revision"]})
         self.assertEqual((st, data["markdown"], data["revision"]), (200, "", job["revision"] + 1))
+
+    def outside_edit(self, text="\n## Written in Obsidian\n- precious note I typed by hand\n"):
+        """Modification de la feuille hors du serveur (éditeur externe) : ajoute `text` à cheatsheet.md."""
+        with open(self.quizzes / "cheatsheet.md", "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def history_texts(self):
+        folder = self.quizzes / ".cheatsheet-history"
+        return [p.read_text(encoding="utf-8") for p in folder.iterdir()] if folder.exists() else []
+
+    def check_undo_keeps_an_outside_edit(self, read_between):
+        self.assertEqual(self.put("## A\n- x\n")[0], 200)
+        self.add_wait("notion Y", {"where": "quiz"})
+        self.outside_edit()
+        if read_between:                                     # la page recharge la feuille : load() a déjà absorbé l'édition
+            data = self.sheet()
+            self.assertIn("precious note", data["markdown"])
+            self.assertFalse(data["undo_available"])
+            self.assertTrue(data["external_edit"])
+        for body in ({}, {"revision": self.sheet()["revision"]} if read_between else {}):
+            st, err, _ = self.req("POST", f"{BASE}/undo", body)
+            self.assertEqual(st, 409, body)                  # jamais un 200 qui écraserait l'édition
+            self.assertIn("outside", err["error"])
+            self.assertEqual(err["markdown"], self.sheet()["markdown"])
+            self.assertTrue(err["external_edit"])
+            self.assertIn("precious note", (self.quizzes / "cheatsheet.md").read_text(encoding="utf-8"))
+        # un PUT range d'abord le texte hors-serveur dans l'historique : l'annulation le rend ensuite
+        self.assertEqual(self.put("## B\n- mine\n")[0], 200)
+        self.assertTrue(any("precious note" in t for t in self.history_texts()))
+        data = self.sheet()
+        self.assertEqual((data["undo_available"], data["external_edit"]), (True, False))
+        st, back, _ = self.req("POST", f"{BASE}/undo", {"revision": data["revision"]})
+        self.assertEqual(st, 200)
+        self.assertIn("precious note", back["markdown"])
+
+    def test_undo_refuses_after_an_outside_edit_never_destroys_it(self):
+        self.check_undo_keeps_an_outside_edit(read_between=False)
+
+    def test_undo_refuses_after_an_outside_edit_already_read(self):
+        self.check_undo_keeps_an_outside_edit(read_between=True)
+
+    def test_an_addition_after_an_outside_edit_snapshots_it_first(self):
+        self.assertEqual(self.put("## A\n- x\n")[0], 200)
+        self.outside_edit()
+        job = self.add_wait("notion Z", {"where": "chat"})
+        self.assertEqual(job["state"], "done")
+        self.assertTrue(any("precious note" in t for t in self.history_texts()))
+        st, data, _ = self.req("POST", f"{BASE}/undo", {"revision": job["revision"]})
+        self.assertEqual(st, 200)
+        self.assertIn("precious note", data["markdown"])
+        self.assertNotIn("notion Z", data["markdown"])
+
+    def test_sheet_created_by_hand_is_not_undoable_but_nothing_is_lost(self):
+        (self.quizzes / "cheatsheet.md").write_text("## Hand\n- made in Obsidian\n", encoding="utf-8")
+        self.assertEqual(self.req("POST", f"{BASE}/undo", {})[0], 409)                  # aucun instantané : rien à annuler
+        self.assertIn("made in Obsidian", (self.quizzes / "cheatsheet.md").read_text(encoding="utf-8"))
+        self.assertEqual(self.put("## Hand\n- made in Obsidian\n- more\n")[0], 200)
+        st, data, _ = self.req("POST", f"{BASE}/undo", {})
+        self.assertEqual((st, data["markdown"]), (200, "## Hand\n- made in Obsidian\n"))
 
     def test_snapshots_are_capped_at_30_newest_first_to_go(self):
         for i in range(1, 36):

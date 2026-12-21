@@ -566,10 +566,20 @@ async function viewSheet(app, ctx) {
     }
   }
 
+  /** « Undo last change » : envoie la révision AFFICHÉE (un ajout terminé ou une édition faite ailleurs depuis le chargement
+   *  → 409, la page se recharge et rien n'est défait : on n'annule jamais ce que l'étudiant n'a pas vu). */
   async function undoLast() {
     S.busy = true; draw();
     try {
-      const r = await call("POST", apiUrl(slug, "/undo"), {});
+      const r = await call("POST", apiUrl(slug, "/undo"), { revision: S.data.revision });
+      if (r.status === 409) {
+        if (typeof r.data.markdown === "string") S.data = r.data; else await load({ quiet: true });
+        throw new Error(r.data.external_edit
+          ? "The cheat sheet was edited outside the app since its last change here, so nothing was undone. Review it with Edit: saving keeps a restore point."
+          : typeof r.data.markdown === "string"
+            ? "The cheat sheet changed since you opened this page: it was reloaded and nothing was undone. Check it, then undo again if you still want to."
+            : "Nothing to undo.");
+      }
       if (!r.ok) throw new Error(errorOf(r));
       S.data = r.data; S.error = null;
       toast("Last change undone.");
@@ -635,7 +645,9 @@ async function viewSheet(app, ctx) {
         button("Edit", () => { S.editing = true; S.base = d.revision; S.draft = d.markdown; S.conflict = null; draw(); }, { disabled: S.busy }),
         button("Copy markdown", () => copyMarkdown(d.markdown), { disabled: !d.markdown.trim() }),
         button("Print", () => window.print(), { disabled: !d.markdown.trim() }),
-        button("Undo last change", undoLast, { disabled: S.busy || !d.undo_available, title: "Restores the version before the last addition or edit" })),
+        button("Undo last change", undoLast, { disabled: S.busy || !d.undo_available,
+          title: d.external_edit ? "The sheet was edited outside the app: edit and save it to make a restore point first"
+            : "Restores the version before the last addition or edit" })),
         viewer(d.markdown));
     }
     root.replaceChildren(...courseHeader(c), ...body);
