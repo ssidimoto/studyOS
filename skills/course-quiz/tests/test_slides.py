@@ -1215,6 +1215,35 @@ class TestCli(unittest.TestCase):
         self.assertTrue(any("A2" in p and "p20–30" in p and "dépasse la fin" in p for p in problems))
         self.assertTrue(any("A3" in p and "p40" in p for p in problems))
 
+    def test_resolve_does_not_count_unreadable_pages_as_resolved(self):
+        self.assertEqual(self.add("--headings", "The Five Forces of Competition")[0], 0)
+        quiz = quiz_fixture(self.note)
+        quiz["scope"] = {"label": "W02", "weeks": [2]}
+        long_text = "p10–11 " + "voir aussi les slides de la semaine passée " * 8
+        quiz["questions"] = [
+            {"id": "A1", "source_ref": {"heading": "The Five Forces of Competition", "pages": "p10–11"}},
+            {"id": "A2", "source_ref": {"heading": "The Five Forces of Competition", "pages": 5}},
+            {"id": "A3", "source_ref": {"heading": "The Five Forces of Competition", "pages": "see the slides"}},
+            {"id": "A4", "source_ref": {"heading": "The Five Forces of Competition", "pages": long_text + "xx"}},
+        ]
+        qpath = self.course / "quizzes" / "W02" / "quiz.json"
+        qpath.write_text(json.dumps(quiz), encoding="utf-8")
+        code, out = cli("slides", "resolve", str(qpath), *self.common)
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 résolue(s)", out)
+        self.assertIn("3 en échec", out)
+        for line in out.splitlines():
+            if line.startswith(("A2", "A3", "A4")):
+                self.assertIn("pages illisibles", line)
+                self.assertNotIn("[ok]", line)
+        a4 = next(line for line in out.splitlines() if line.startswith("A4"))
+        self.assertLess(len(a4), 200)                                        # la citation est coupée à 40 caractères
+        self.assertIn("…", a4)
+        warnings = sl.page_warnings(quiz, self.course)
+        self.assertTrue(any(w.startswith("A2") and "illisible" in w for w in warnings), warnings)
+        self.assertTrue(any(w.startswith("A3") and "illisible" in w for w in warnings), warnings)
+        self.assertFalse(any(w.startswith("A1") for w in warnings), warnings)
+
     def test_resolve_without_library(self):
         qpath = self.course / "quizzes" / "W02" / "quiz.json"
         qpath.write_text(json.dumps(quiz_fixture(self.note)), encoding="utf-8")

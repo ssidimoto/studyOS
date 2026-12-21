@@ -960,8 +960,9 @@ def _slug(text):
 
 
 def deck_name(weeks, slug, existing_decks):
-    """Nom uniforme du PDF et id du deck : `W<NN>-<slug>.pdf` ; lettre `a`, `b`… après le numéro quand la semaine a déjà
-    un deck (`W03b-…`). → (file, id)."""
+    """Nom uniforme du PDF et id du deck : `W<NN>-<slug>.pdf` pour le premier deck de la semaine (on ne renomme jamais un
+    deck existant : son id est cité par les quiz), puis `W<NN>b-…`, `c`… quand la semaine en a déjà (`--name W03a-…` pour
+    imposer un autre nom). → (file, id)."""
     first = min(weeks)
     siblings = [d for d in existing_decks if min(d["weeks"]) == first]
     letter = "" if not siblings else "abcdefghijklmnopqrstuvwxyz"[min(len(siblings), 25)]
@@ -1083,6 +1084,8 @@ def page_warnings(quiz, course_dir):
         res = row["result"]
         if not res:
             continue
+        if row["pages"] and res["reason"] == "no_pages":
+            warnings.append(f"{row['id']} : source_ref.pages « {' '.join(str(row['pages']).split())[:60]} » illisible (attendu « p10–13, p20 »)")
         for g in res["groups"]:
             deck = by_id.get(g["decks"][0])
             names = ", ".join(f"{i} ({by_id[i]['pages']} p.)" for i in g["decks"] if i in by_id)
