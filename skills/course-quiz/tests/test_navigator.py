@@ -174,7 +174,7 @@ const g = (score, max, pending = 0) => ({ result: { score, max, pending } });
   assert.strictEqual(navSummary("results", []).sub, "");
   assert.strictEqual(navSummary("results", [{ tone: "none", score: 0, max: 0 }]).sub, "");          // pas de division par zéro
   // légende : teintes présentes seulement, dans l'ordre
-  assert.deepStrictEqual(navLegend(p).map((l) => l.text), ["1 full", "1 partial", "1 0 pts", "2 pending", "2 no answer"]);
+  assert.deepStrictEqual(navLegend(p).map((l) => l.text), ["1 full", "1 partial", "1 missed", "2 pending", "2 no answer"]);
   assert.deepStrictEqual(navLegend(navState("take", qs, { answered: new Set() })), []);
   // à revoir : tout sauf « full », dans l'ordre du quiz
   const rv = reviewItems(p);

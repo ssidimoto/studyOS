@@ -19,7 +19,7 @@
 // ------------------------------------------------------------------ fonctions pures
 
 const GLYPH = { answered: "✓", todo: "○", full: "✓", partial: "½", zero: "✗", pending: "…", none: "—" };
-const TONE_WORD = { full: "full", partial: "partial", zero: "0 pts", pending: "pending", none: "no answer" };
+const TONE_WORD = { full: "full", partial: "partial", zero: "missed", pending: "pending", none: "no answer" };
 const LEGEND_ORDER = ["full", "partial", "zero", "pending", "none"];
 const REVIEW_TONES = new Set(["partial", "zero", "pending", "none"]);
 const SEP = " › ";
@@ -280,8 +280,8 @@ function build(aside, mode, payload, questions, pills, sig) {
 
   st.count = el("div", { class: "qn-count" });
   st.sub = el("div", { class: "qn-sub" });
-  st.toggle = el("button", { class: "qn-toggle", type: "button", "aria-expanded": "false", "aria-controls": "qn-body", title: "Show the list of questions" },
-    el("span", { class: "qn-chev", "aria-hidden": "true" }, "▾"), el("span", { class: "qn-sr" }, "Show the list of questions"));
+  st.toggle = el("button", { class: "qn-toggle", type: "button", "aria-expanded": "false", "aria-controls": "qn-body", title: "Question list" },
+    el("span", { class: "qn-chev", "aria-hidden": "true" }, "▾"), el("span", { class: "qn-sr" }, "Question list"));   // aria-expanded dit l'état
   const head = el("div", { class: "qn-head" }, el("h2", { class: "qn-title" }, "Questions"), st.count, st.sub, st.toggle);
 
   const bodyNodes = [];
