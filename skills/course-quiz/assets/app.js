@@ -173,7 +173,9 @@ const ql = (quiz) => QL[quiz.language] || QL.en;
    questions, answered:Set<qid>, draft} (affichage du formulaire, puis à chaque réponse enregistrée : léger et
    idempotent) · "results:update" {attempt, quiz, questions, job} (affichage de la correction, après chaque carte
    rafraîchie et chaque relevé de la correction par Claude). Pages `take` et `attempt` : div.qlayout > div.qmain +
-   aside#qnav.qnav (vide, pour navigator.js). CQ.nav / CQ.h : accès aux données de navigation et aux aides. */
+   aside#qnav.qnav (vide, pour navigator.js). CQ.nav / CQ.h : accès aux données de navigation et aux aides ;
+   CQ.h.courseHead(c, tab) = l'en-tête d'une page de cours (retour, bannière d'archivage, titre, statistiques, onglets) :
+   les pages de modules (cheat sheet) l'utilisent pour ressembler aux pages Quizzes et Themes. */
 
 const PART_KEYS = { core: "core", concept: "core", deep: "deep", "deep-dive": "deep", approfondir: "deep", complet: "all", tout: "all", all: "all" };
 
@@ -191,7 +193,7 @@ const CQ = {
   PART_SLUG: { core: "concept", deep: "deep" },
   partKey: (s) => (typeof s === "string" && Object.hasOwn(PART_KEYS, s) ? PART_KEYS[s] : null),  // "core" | "deep" | "all" | null
   page: null,                                  // dernier {name, ctx} émis
-  h: { el, api, md, mdEl, mdInline, esc, toast, store, fmt, dateFr, duration, aid, words },
+  h: { el, api, md, mdEl, mdInline, esc, toast, store, fmt, dateFr, duration, aid, words, courseHead },
 };
 if (typeof window !== "undefined") window.CQ = CQ;
 

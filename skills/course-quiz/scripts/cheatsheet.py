@@ -16,7 +16,10 @@ Stockage, dans <cours>/quizzes/ (noms réservés : jamais un quiz, cf. quizlib.i
                                    son nom (jamais d'instantané tronqué)
 
 Routes (le cours vient du slug de l'URL, via quizlib.find_course : aucun chemin n'est construit depuis la requête) :
-  GET  /api/courses/<slug>/cheatsheet              → {markdown, revision, updated_at, undo_available, pending}
+  GET  /api/courses/<slug>/cheatsheet              → {markdown, revision, updated_at, undo_available, external_edit, pending}
+                                                   (`external_edit` : la feuille a été modifiée hors du serveur — Obsidian, à la main —
+                                                   depuis sa dernière écriture et des instantanés existent ; `undo_available` est
+                                                   alors faux ; levé par la prochaine écriture du serveur)
   PUT  /api/courses/<slug>/cheatsheet              {markdown, revision} → l'état ; 409 si la révision est périmée (édition manuelle)
   POST /api/courses/<slug>/cheatsheet/add          {text (1–8000), source:{where, quiz_id?, attempt_id?, question_id?}} → 202 {job}
   GET  /api/courses/<slug>/cheatsheet/jobs/<id>    → {id, state: queued | running | done | failed, section, error, note, revision, …}
@@ -577,26 +580,44 @@ def build_prompt(sheet, excerpt, ctx, nonce) -> str:
 
 
 _REPLY_BLOCK = re.compile(r"<<<CHEATSHEET[ \t]*\n?")
+_REPLY_END = "CHEATSHEET>>>"
 _FENCE = re.compile(r"^```[A-Za-z]*[ \t]*\n(.*?)\n```[ \t]*$", re.DOTALL)
+_SECTION_LINE = re.compile(r"^\s*SECTION\s*:\s*(.+?)\s*$", re.MULTILINE)
 
 
 def parse_reply(text):
-    """(feuille, section dite par Claude) d'après la dernière paire complète `<<<CHEATSHEET … CHEATSHEET>>>` ; (None, None)
-    si le texte n'en contient pas. Une clôture ``` autour de la feuille est retirée."""
+    """(feuille, section dite par Claude) d'après la dernière paire `<<<CHEATSHEET … CHEATSHEET>>>` de la réponse ; (None, None)
+    si elle n'en contient pas, ou si elle est ambiguë. Une clôture ``` autour de la feuille est retirée.
+
+    Les paires se lisent dans l'ordre : le corps d'un bloc s'arrête au PREMIER `CHEATSHEET>>>` qui suit son `<<<CHEATSHEET`
+    (le dernier fermait avant le corps d'un bloc complet suivi d'un `CHEATSHEET>>>` littéral : la première fermeture et la
+    ligne `SECTION:` se retrouvaient dans la feuille). Un corps qui contient encore un `<<<CHEATSHEET` (ouverture sans
+    fermeture avant une autre) est une réponse illisible : refusée, rien n'est écrit. Quand la réponse se corrige elle-même
+    (deux blocs complets), c'est la dernière paire qui compte. La ligne `SECTION:` est la première après la fermeture
+    retenue, à défaut la dernière avant l'ouverture. Un `CHEATSHEET>>>` en trop, sans ouverture, est ignoré."""
     text = str(text or "").replace("\r\n", "\n")
-    end = text.rfind("CHEATSHEET>>>")
-    if end < 0:
+    pairs, pos = [], 0
+    while True:
+        start = _REPLY_BLOCK.search(text, pos)
+        if not start:
+            break
+        end = text.find(_REPLY_END, start.end())
+        if end < 0:
+            break
+        if _REPLY_BLOCK.search(text, start.end(), end):          # une autre ouverture avant la fermeture : ambigu
+            return None, None
+        pairs.append((start, end))
+        pos = end + len(_REPLY_END)
+    if not pairs:
         return None, None
-    starts = [m for m in _REPLY_BLOCK.finditer(text, 0, end)]
-    if not starts:
-        return None, None
-    body = text[starts[-1].end():end].strip("\n")
+    start, end = pairs[-1]
+    body = text[start.end():end].strip("\n")
     fenced = _FENCE.match(body.strip())
     if fenced:
         body = fenced.group(1)
-    outside = text[:starts[-1].start()] + "\n" + text[end + len("CHEATSHEET>>>"):]
-    said = re.findall(r"^\s*SECTION\s*:\s*(.+?)\s*$", outside, re.MULTILINE)
-    return body, (said[-1] if said else None)
+    after = _SECTION_LINE.search(text, end + len(_REPLY_END))
+    before = _SECTION_LINE.findall(text[:start.start()])
+    return body, (after.group(1) if after else (before[-1] if before else None))
 
 
 # --------------------------------------------------------------------------- contexte de la question

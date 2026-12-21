@@ -319,6 +319,28 @@ class TestAddJob(CheatCase):
             after = self.sheet()
             self.assertEqual((after["markdown"], after["revision"], self.history()), (before["markdown"], before["revision"], snaps), mode)
 
+    def test_a_stray_end_marker_after_the_block_never_reaches_the_sheet(self):
+        """Réponse : bloc complet, SECTION, puis un autre `CHEATSHEET>>>` littéral. Le dernier marqueur fermait le corps : la première
+        fermeture et la ligne SECTION étaient écrites dans cheatsheet.md (ni le garde-fou de perte ni celui de croissance ne le voient)."""
+        self.assertEqual(self.put("## A\n- one\n- two\n- three\n")[0], 200)
+        job = self.add_wait("new thing", {"where": "chat"}, FAKE_CLAUDE_CHEAT="stray")
+        self.assertEqual((job["state"], job["fallback"]), ("done", False), job)
+        md = self.sheet()["markdown"]
+        self.assertIn("new thing", md)
+        for junk in ("CHEATSHEET", "SECTION:", ">>>", "<<<"):
+            self.assertNotIn(junk, md)
+        for line in ("- one", "- two", "- three"):
+            self.assertIn(line, md)
+
+    def test_an_ambiguous_reply_is_refused_and_writes_nothing(self):
+        self.add_wait("seed")
+        before, snaps = self.sheet(), self.history()
+        job = self.add_wait("new idea", FAKE_CLAUDE_CHEAT="twoopen")
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("didn't contain a cheat sheet", job["error"])
+        after = self.sheet()
+        self.assertEqual((after["markdown"], after["revision"], self.history()), (before["markdown"], before["revision"], snaps))
+
     def test_missing_cli_is_a_clear_english_failure(self):
         job = self.add_wait("x", QUIZ_CLAUDE_BIN=str(self.tmp / "no-such-claude"))
         self.assertEqual(job["state"], "failed")
@@ -772,6 +794,24 @@ class TestPure(unittest.TestCase):
         self.assertEqual(m.parse_reply("<<<CHEATSHEET\nsans fin"), (None, None))
         self.assertEqual(m.parse_reply("CHEATSHEET>>>\nsans début"), (None, None))
         self.assertEqual(m.parse_reply("<<<CHEATSHEET\nCHEATSHEET>>>")[0], "")
+
+    def test_parse_reply_closes_the_body_at_the_first_end_marker(self):
+        """Un bloc complet suivi d'un autre `CHEATSHEET>>>` littéral : le DERNIER marqueur fermait le corps, si bien que la première
+        fermeture et la ligne SECTION se retrouvaient dans la feuille."""
+        m = self.m
+        sheet = "## A\n- one\n- new thing"
+        stray = f"<<<CHEATSHEET\n{sheet}\nCHEATSHEET>>>\nSECTION: A\nCHEATSHEET>>>"
+        self.assertEqual(m.parse_reply(stray), (sheet, "A"))
+        self.assertEqual(m.parse_reply(stray + "\n"), (sheet, "A"))
+        self.assertEqual(m.parse_reply(f"<<<CHEATSHEET\n{sheet}\nCHEATSHEET>>>\nCHEATSHEET>>>\nSECTION: A"), (sheet, "A"))
+        self.assertEqual(m.parse_reply(f"Voici.\n<<<CHEATSHEET\n{sheet}\nCHEATSHEET>>>\nSECTION: A\nFin : CHEATSHEET>>> (rien d'autre)"), (sheet, "A"))
+        # un corps qui contient encore une ouverture (ouverture sur ouverture, une seule fermeture) : illisible, jamais « le dernier »
+        self.assertEqual(m.parse_reply(f"<<<CHEATSHEET\n## A\n<<<CHEATSHEET\n{sheet}\nCHEATSHEET>>>\nSECTION: A"), (None, None))
+        self.assertEqual(m.parse_reply("<<<CHEATSHEET\nCHEATSHEET>>><<<CHEATSHEET\nx"), ("", None))        # la 2e ouverture n'a pas de fermeture
+        # SECTION : la première ligne après la fermeture retenue, sinon la dernière avant l'ouverture
+        self.assertEqual(m.parse_reply(f"SECTION: Z\n<<<CHEATSHEET\n{sheet}\nCHEATSHEET>>>"), (sheet, "Z"))
+        self.assertEqual(m.parse_reply(f"<<<CHEATSHEET\n{sheet}\nCHEATSHEET>>>\nSECTION: A\nSECTION: B")[1], "A")
+        self.assertEqual(m.parse_reply(f"<<<CHEATSHEET\n{sheet}\nCHEATSHEET>>>")[1], None)
 
     def test_sections(self):
         m = self.m

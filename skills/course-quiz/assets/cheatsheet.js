@@ -123,6 +123,8 @@ function element(n) {
   if (SKIP.has(tag) || attrOf(n, "hidden") !== null || attrOf(n, "aria-hidden") === "true") return "";
   if (/display\s*:\s*none/i.test(String(attrOf(n, "style") || ""))) return "";
   const inner = () => joinKids(kidsOf(n));
+  // source d'une carte de correction : « Theme: … » puis « Reread: … » sont deux lignes (deux boîtes à l'écran), pas une phrase
+  if (cls.has("src")) return `\n\n${kidsOf(n).map(walk).map((t) => t.trim()).filter(Boolean).join("\n")}\n\n`;
   if (cls.has("math-display")) return `\n\n${inner().trim()}\n\n`;
   switch (tag) {
     case "BR": return "\n";
@@ -349,7 +351,7 @@ const withSource = (html, src) => (typeof html === "string"
   ? html.replace('<span class="katex"', () => `<span class="katex" data-tex="${escAttr(src)}"`) : html);
 
 if (typeof module !== "undefined") {
-  module.exports = { selectionToMarkdown, sheetToHtml, listHtml, locate, doneMessage, withSource, slugify, texSource, MAX_TEXT };
+  module.exports = { selectionToMarkdown, rangeMarkdown, sheetToHtml, listHtml, locate, doneMessage, withSource, slugify, texSource, MAX_TEXT };
 }
 if (typeof window === "undefined" || typeof document === "undefined" || !window.CQ) return;
 
@@ -497,12 +499,16 @@ const navAdapter = () => ({
 });
 
 /** Markdown d'une Range : une sélection entièrement DANS une formule vaut la formule entière (cloneContents ne renverrait
- *  que des morceaux de KaTeX sans leur enveloppe) ; sinon le fragment cloné (une formule coupée garde son enveloppe et son data-tex). */
+ *  que des morceaux de KaTeX sans leur enveloppe) ; sinon le fragment cloné (une formule coupée garde son enveloppe et son data-tex).
+ *  Dans une formule hors texte (`.katex-display`), y compris quand c'est ce conteneur-là qui est l'ancêtre commun (la sélection
+ *  ne contient alors que son `.katex`), l'extrait reste en `$$…$$` : `closest(".katex")` ne le trouve pas depuis le conteneur. */
 function rangeMarkdown(range) {
   const anc = range.commonAncestorContainer;
   const host = anc && anc.nodeType === 1 ? anc : anc && anc.parentElement;
+  const display = host && host.closest && host.closest(".katex-display");
+  if (display) return selectionToMarkdown(display);
   const inside = host && host.closest && host.closest(".katex");
-  if (inside) return selectionToMarkdown(inside.closest(".katex-display") || inside);
+  if (inside) return selectionToMarkdown(inside);
   const tex = host && host.closest && host.closest("code.tex");
   if (tex) return tex.textContent.trim();
   return selectionToMarkdown(range.cloneContents());

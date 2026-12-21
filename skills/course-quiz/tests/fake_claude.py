@@ -206,6 +206,9 @@ def grade(prompt):
 #                cheatsheet.md ni dans l'état du job)
 #   bloat        feuille mise à jour comme « ok », puis répétée 40 fois (aucune ligne perdue, mais une feuille démesurée :
 #                garde-fou de croissance → « ## Inbox »)
+#   stray        comme « ok », puis un `CHEATSHEET>>>` littéral de plus après la ligne SECTION (la feuille ne doit contenir ni lui
+#                ni la ligne SECTION : le corps s'arrête à la PREMIÈRE fermeture)
+#   twoopen      deux ouvertures `<<<CHEATSHEET` avant la fermeture : réponse ambiguë, refusée (rien n'est écrit)
 #   nomarkers    texte libre sans marqueurs
 #   empty        marqueurs avec une feuille vide
 #   big          feuille de plus de 200 ko
@@ -282,6 +285,10 @@ def cheat(prompt):
         new = new + "- " + "x" * 210_000 + "\n"
     text = (f"<<<CHEATSHEET\n{new}CHEATSHEET>>>\nSECTION: {section}\n" if mode != "nomarkers"
             else "Voici la feuille mise à jour : j'ai ajouté ta notion, bonne révision !")
+    if mode == "stray":
+        text += "CHEATSHEET>>>\n"
+    elif mode == "twoopen":
+        text = f"<<<CHEATSHEET\n{sheet}<<<CHEATSHEET\n{new}CHEATSHEET>>>\nSECTION: {section}\n"
     for i in range(0, len(text), 400):
         cheat_emit(delta("", {"type": "text_delta", "text": text[i:i + 400]}))
     cheat_emit(assistant("", "sonnet", "msg_c", [{"type": "text", "text": text}]))

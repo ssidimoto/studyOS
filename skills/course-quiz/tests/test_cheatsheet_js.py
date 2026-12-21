@@ -109,9 +109,16 @@ assert.strictEqual(md(E("code", {}, "echo $HOME"), " and ", E("pre", {}, E("code
 assert.strictEqual(md(E("span", { class: "katex" }, E("span", { class: "katex-html" }, "$5"))), "\\$5");             // formule sans source : texte visible, `$` échappé
 assert.strictEqual(md(E("p", {}, "Is ", E("code", { class: "tex" }, "$\\beta$"), " worth $4?")), "Is $\\beta$ worth \\$4?");
 
+// ---- source d'une carte : « Theme: … » et « Reread: … » sont deux lignes de l'extrait envoyé (pas collées en une phrase)
+assert.strictEqual(md(E("p", { class: "src" }, E("span", {}, "Theme: ", E("a", {}, "Introduction to machine learning")), E("span", { class: "reread" }, "Reread: What machine learning is (p12)"))),
+  "Theme: Introduction to machine learning\nReread: What machine learning is (p12)");
+assert.strictEqual(md(E("p", { class: "src" }, E("span", { class: "reread" }, "Reread: p3"))), "Reread: p3");                  // une seule ligne
+assert.strictEqual(md(E("p", { class: "src" }, E("span", {}, "Theme: ", E("a", {}, "T")), E("span", { class: "reread" }, "Reread: ", E("span", { class: "sl-p" }, "p10–13")))),
+  "Theme: T\nReread: p10–13");
+assert.strictEqual(md(E("p", {}, "answer text"), E("p", { class: "src" }, E("span", {}, "Theme: T"), E("span", {}, "Reread: x (p1)"))),
+  "answer text\n\nTheme: T\nReread: x (p1)");
+
 // ---- éléments voisins sans rien entre eux : boîtes distinctes à l'écran, séparées par une espace dans le Markdown
-assert.strictEqual(md(E("p", { class: "src" }, E("span", {}, "Theme: ", E("a", {}, "Introduction to machine learning")), E("span", {}, "Reread: What machine learning is (p12)"))),
-  "Theme: Introduction to machine learning Reread: What machine learning is (p12)");
 assert.strictEqual(md(E("div", { class: "k" }, E("span", { class: "tick ok" }, "✓"), E("span", {}, E("b", {}, "c) "), E("span", { class: "md" }, "Training: audio")),
   E("span", { class: "cp" }, "0 / 1 pt"))), "✓ **c)** Training: audio 0 / 1 pt");
 assert.strictEqual(md(E("li", {}, E("span", {}, "one"), E("span", {}, "two"))), "- one two");
@@ -287,10 +294,48 @@ class TestCheatsheetJs(unittest.TestCase):
         res = node("-e", "const m = require(process.argv[1]); process.stdout.write(Object.keys(m).sort().join());",
                    str(ASSETS / "cheatsheet.js"))
         self.assertEqual((res.returncode, res.stdout),
-                         (0, "MAX_TEXT,doneMessage,listHtml,locate,selectionToMarkdown,sheetToHtml,slugify,texSource,withSource"), res.stderr)
+                         (0, "MAX_TEXT,doneMessage,listHtml,locate,rangeMarkdown,selectionToMarkdown,sheetToHtml,slugify,texSource,withSource"), res.stderr)
 
     def test_selection_to_markdown(self):
         self.run_node(SELECTION)
+
+    def test_range_markdown_inside_a_display_formula_stays_display(self):
+        """Sélection exactement à l'intérieur d'une formule hors texte : l'ancêtre commun est le `.katex-display` lui-même,
+        `closest(".katex")` ne le trouve pas, cloneContents perdait l'enveloppe et l'extrait partait en `$…$` au lieu de `$$…$$`."""
+        self.run_node(DOM + r"""
+// DOM minimal avec parent et closest (sélecteurs ".classe" et "tag.classe")
+const tree = (name, attrs, ...kids) => {
+  const n = E(name, attrs, ...kids);
+  n.parentElement = null;
+  n.classList = new Set(String((attrs && attrs.class) || "").split(/\s+/).filter(Boolean));
+  n.closest = (sel) => {
+    const [tag, cls] = sel.startsWith(".") ? [null, sel.slice(1)] : sel.split(".");
+    for (let x = n; x; x = x.parentElement) if ((!tag || x.nodeName === tag.toUpperCase()) && x.classList && x.classList.has(cls)) return x;
+    return null;
+  };
+  for (const k of n.childNodes) k.parentElement = n;
+  return n;
+};
+const katex = (tex) => tree("span", { class: "katex", "data-tex": tex }, "x=y");
+const display = tree("span", { class: "katex-display" }, katex("\\sum_{i=1}^n x_i"));
+const inline = tree("span", { class: "katex", "data-tex": "a^2" }, "inline");
+const para = tree("p", {}, "Sum: ", display, " done");
+const range = (anc, frag) => ({ commonAncestorContainer: anc, cloneContents: () => frag });
+const lost = F(E("span", { class: "katex", "data-tex": "\\sum_{i=1}^n x_i" }, "x=y"));      // cloneContents d'une sélection dans le conteneur : sans l'enveloppe
+// 1. l'ancêtre commun EST le .katex-display (selectAllChildren) : $$…$$ (avant : $…$)
+assert.strictEqual(cs.rangeMarkdown(range(display, lost)), "$$\\sum_{i=1}^n x_i$$");
+// 2. l'ancêtre commun est dans le .katex (un morceau de la formule) : $$…$$ aussi
+assert.strictEqual(cs.rangeMarkdown(range(display.childNodes[0].childNodes[0], lost)), "$$\\sum_{i=1}^n x_i$$");
+assert.strictEqual(cs.rangeMarkdown(range(display.childNodes[0], lost)), "$$\\sum_{i=1}^n x_i$$");
+// 3. une formule en ligne reste en ligne
+assert.strictEqual(cs.rangeMarkdown(range(inline.childNodes[0], F())), "$a^2$");
+// 4. la sélection englobe toute la formule hors texte (l'ancêtre commun est le paragraphe) : cloneContents garde l'enveloppe
+assert.strictEqual(cs.rangeMarkdown(range(para, F(T("Sum: "), E("span", { class: "katex-display" }, E("span", { class: "katex", "data-tex": "z" }, "z")), T("done")))),
+  "Sum:\n\n$$z$$\n\ndone");
+// 5. hors formule : le fragment cloné
+assert.strictEqual(cs.rangeMarkdown(range(para, F(T("just text")))), "just text");
+process.stdout.write("ok");
+""")
 
     def test_sheet_to_html(self):
         self.run_node(HTML, str(ASSETS / "app.js"))
@@ -307,6 +352,9 @@ class TestCheatsheetJs(unittest.TestCase):
     def test_wiring_in_the_sources(self):
         """Contrôles de texte : ce qui ne se voit que dans le navigateur (menu, route, chat)."""
         js = (ASSETS / "cheatsheet.js").read_text(encoding="utf-8")
+        app = (ASSETS / "app.js").read_text(encoding="utf-8")
+        self.assertIn("words, courseHead },", app)                              # CQ.h.courseHead : la vraie en-tête de cours (statistiques, archivage)
+        self.assertIn('CQ.h.courseHead(c, "cheatsheet")', js)
         for needle in ("CQ.ui.contextMenu.register(provide)", 'CQ.register("cheatsheet"', "patchKatex();", 'label: "Add to cheat sheet"',
                        "onSelect: () => addToSheet(found, text)", "cur: { slug: parts[1] }", "CQ.chat.context()"):
             self.assertIn(needle, js)

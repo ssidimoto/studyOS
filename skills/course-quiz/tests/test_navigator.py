@@ -380,6 +380,7 @@ for (const f of ["app.js", "ui.js", "navigator.js"]) {
 }
 const CQ = ctx.window.CQ;
 assert.ok(CQ && CQ.h && CQ.nav, "window.CQ");
+assert.strictEqual(typeof CQ.h.courseHead, "function", "CQ.h.courseHead (en-tête de cours, utilisé par la page cheat sheet)");
 for (const evt of ["take:update", "results:update", "hint:used", "page"]) assert.ok((CQ.handlers[evt] || []).length >= 1, evt);
 // sans #qnav dans la page, les événements passent sans erreur ni rien dessiner
 const qs = [{ id: "A1", type: "single", part: "core", points: 1 }];
