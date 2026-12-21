@@ -12,7 +12,8 @@ Stockage, dans <cours>/quizzes/ (noms réservés : jamais un quiz, cf. quizlib.i
                                    `external: true` est posé jusqu'à la prochaine écriture du serveur, qui photographie ce texte
   .cheatsheet-history/<n>-<ts>.md  instantané de la feuille AVANT chaque écriture ; les 30 derniers. <n> = numéro d'ordre
                                    (6 chiffres, 1 + le plus grand présent) : l'ordre ne dépend jamais de l'horloge ; <ts> =
-                                   AAAAmmjj-HHMMSS en UTC, à titre indicatif
+                                   AAAAmmjj-HHMMSS en UTC, à titre indicatif ; écrit en entier dans un temporaire puis lié sous
+                                   son nom (jamais d'instantané tronqué)
 
 Routes (le cours vient du slug de l'URL, via quizlib.find_course : aucun chemin n'est construit depuis la requête) :
   GET  /api/courses/<slug>/cheatsheet              → {markdown, revision, updated_at, undo_available, pending}
@@ -27,7 +28,8 @@ L'IA : la CLI `claude -p` SANS aucun outil (comme autograde.py), prompt sur stdi
 actuelle, l'extrait (une DONNÉE à ranger, balisée par un jeton aléatoire) et le contexte, et renvoie la feuille COMPLÈTE
 entre `<<<CHEATSHEET` et `CHEATSHEET>>>` + une ligne `SECTION: …`. Garde-fous : rien n'est écrit si la sortie est vide ou sans
 marqueurs ; si la nouvelle feuille perd plus de 30 % des lignes de l'ancienne (aucun plancher) ou UN SEUL de ses titres,
-ou si la feuille a changé pendant que Claude travaillait (PUT, undo), l'extrait est ajouté tel quel sous « ## Inbox » (job
+ou si elle grossit de plus de 4 × l'extrait + 2000 octets (répétitions, délayage), ou si la feuille a changé pendant que Claude
+travaillait (PUT, undo), l'extrait est ajouté tel quel sous « ## Inbox » (job
 `done`, `fallback: true`, avec une note) ; un instantané précède chaque écriture ; au plus un appel de la CLI à la fois par
 cours (file FIFO), MAX_PROCS en tout.
 
