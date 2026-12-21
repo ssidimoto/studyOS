@@ -795,6 +795,9 @@ class Jobs:
                 self._finish(job, "failed", error=f"internal error: {type(exc).__name__}: {exc}")
 
     def _finish(self, job, state, **fields):
+        for key in ("section", "error", "note"):        # texte venu de Claude ou d'une exception : sert au JSON des sondages
+            if isinstance(fields.get(key), str):        # (une surrogate isolée ferait répondre 500 à chaque sondage)
+                fields[key] = strip_unsafe(fields[key])
         with self._lock:
             job.update(fields, state=state, finished_at=ql.now_iso())
             if self._running.get(job["key"]) is job:

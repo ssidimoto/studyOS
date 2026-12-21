@@ -47,12 +47,7 @@ COST, DURATION, TURNS = 0.0123, 1234, 3
 
 
 def emit(obj):
-    line = json.dumps(obj, ensure_ascii=False)
-    try:
-        line.encode("utf-8")
-    except UnicodeEncodeError:                 # surrogate isolée (mode « ctrl ») : échappée \udXXX, comme le fait JSON.stringify
-        line = json.dumps(obj)
-    sys.stdout.write(line + "\n")
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
 
@@ -197,8 +192,9 @@ def grade(prompt):
 #   lossy        feuille réduite à la seule nouvelle puce (perd tout l'existant : garde-fou → « ## Inbox »)
 #   noheadings   feuille mise à jour comme « ok » mais sans aucun titre (lignes `#`) : les puces restent, la structure
 #                disparaît (garde-fou des titres → « ## Inbox »)
-#   ctrl         feuille mise à jour comme « ok » + une puce qui contient une surrogate isolée, ESC, BEL et U+202E
-#                (nettoyés à l'écriture : rien de tout cela ne doit arriver dans cheatsheet.md)
+#   ctrl         feuille mise à jour comme « ok » + une puce (une seule fois) qui contient une surrogate isolée, ESC, BEL et
+#                U+202E, et une ligne SECTION qui en contient aussi (nettoyés : rien de tout cela ne doit arriver dans
+#                cheatsheet.md ni dans l'état du job)
 #   nomarkers    texte libre sans marqueurs
 #   empty        marqueurs avec une feuille vide
 #   big          feuille de plus de 200 ko
@@ -208,6 +204,17 @@ def grade(prompt):
 CHEAT_SHEET = re.compile(r"<<<FEUILLE_ACTUELLE:(\w+)\n(.*?)\nFEUILLE_ACTUELLE:\1>>>", re.S)
 CHEAT_EXCERPT = re.compile(r"<<<EXTRAIT:(\w+)\n(.*?)\nEXTRAIT:\1>>>", re.S)
 CHEAT_COST = 0.0789
+
+
+def cheat_emit(obj):
+    """emit() qui échappe une surrogate isolée en \\udXXX (comme JSON.stringify) au lieu de lever UnicodeEncodeError."""
+    line = json.dumps(obj, ensure_ascii=False)
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        line = json.dumps(obj)
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
 
 
 def is_cheat_prompt(prompt):
@@ -240,9 +247,9 @@ def cheat(prompt):
     excerpt = CHEAT_EXCERPT.search(prompt).group(2)
     theme = (re.search(r"^  Thématique : (.+)$", prompt, re.M) or [None, "Notes"])[1].strip()
     tag = (re.search(r"^- Balise de provenance à utiliser : (.+)$", prompt, re.M) or [None, ""])[1].strip()
-    emit({"type": "system", "subtype": "init", "session_id": "", "model": "sonnet", "tools": []})
+    cheat_emit({"type": "system", "subtype": "init", "session_id": "", "model": "sonnet", "tools": []})
     if mode == "slow":
-        emit(delta("", {"type": "text_delta", "text": "<<<CHEAT"}))
+        cheat_emit(delta("", {"type": "text_delta", "text": "<<<CHEAT"}))
         mark = os.environ.get("FAKE_CLAUDE_MARK")
         if mark:
             Path(mark).touch()
@@ -254,7 +261,8 @@ def cheat(prompt):
     elif mode == "noheadings":
         new = "".join(f"{l}\n" for l in new.splitlines() if not l.lstrip().startswith("#"))
     elif mode == "ctrl":
-        new = new + "- ctrl \ud800 \x1b[31m\x07 \u202e end\n"
+        new = new if "- ctrl" in new else new + "- ctrl \ud800 \x1b[31m\x07 \u202e end\n"
+        section = "Weird \ud800 \x1b[31m title"
     elif mode == "empty":
         new = ""
     elif mode == "big":
@@ -262,9 +270,9 @@ def cheat(prompt):
     text = (f"<<<CHEATSHEET\n{new}CHEATSHEET>>>\nSECTION: {section}\n" if mode != "nomarkers"
             else "Voici la feuille mise à jour : j'ai ajouté ta notion, bonne révision !")
     for i in range(0, len(text), 400):
-        emit(delta("", {"type": "text_delta", "text": text[i:i + 400]}))
-    emit(assistant("", "sonnet", "msg_c", [{"type": "text", "text": text}]))
-    emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": DURATION, "num_turns": 1,
+        cheat_emit(delta("", {"type": "text_delta", "text": text[i:i + 400]}))
+    cheat_emit(assistant("", "sonnet", "msg_c", [{"type": "text", "text": text}]))
+    cheat_emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": DURATION, "num_turns": 1,
           "session_id": "", "total_cost_usd": CHEAT_COST, "result": text})
     return 0
 

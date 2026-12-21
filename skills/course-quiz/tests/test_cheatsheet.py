@@ -279,6 +279,12 @@ class TestAddJob(CheatCase):
         self.assertIn("- ctrl  [31m  end", md)
         for bad in ("\ud800", "\x1b", "\x07", "\u202e"):
             self.assertNotIn(bad, md)
+        # la ligne SECTION de Claude (utilisée quand rien n'a changé) passe dans le JSON des sondages : jamais de surrogate
+        job = self.add_wait("another idea", FAKE_CLAUDE_CHEAT="ctrl")
+        self.assertEqual((job["state"], job["changed"]), ("done", False))
+        st, polled, _ = self.req("GET", f"{BASE}/jobs/{job['id']}")
+        self.assertEqual(st, 200)                                                                        # avant : 500 UnicodeEncodeError
+        self.assertEqual(polled["section"], "Weird  [31m title")
 
     def test_second_add_merges_into_the_same_section_and_dedups(self):
         src = {"where": "quiz", "quiz_id": "ma1-test-w01", "question_id": "A1"}
