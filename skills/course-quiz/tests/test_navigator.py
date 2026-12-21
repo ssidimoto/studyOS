@@ -79,6 +79,27 @@ class TestNavigatorCss(unittest.TestCase):
         self.assertIn('.qn-pill[data-tone="none"] { border-style: dashed; }', self.CSS)       # sans réponse : contour tireté
         self.assertIn('.qn-pill[aria-current="location"]', self.CSS)
 
+    def test_white_on_the_partial_pill_keeps_aa_contrast_in_light_theme(self):
+        """Le blanc de la pastille ambre (clair) n'avait que 4,37:1 avec 90 % d'ambre, 3,64 sans mélange : WCAG AA = 4,5:1."""
+        style = (ASSETS / "style.css").read_text(encoding="utf-8")
+        root = style[:style.index("@media (prefers-color-scheme: dark)")]
+        def color(name):
+            h = re.search(rf"--{name}:\s*#([0-9a-fA-F]{{3,6}})\b", root).group(1)
+            return "#" + ("".join(c * 2 for c in h) if len(h) == 3 else h)
+
+        amber, on_ink = color("amber"), color("on-ink")
+        base = self.CSS[:self.CSS.index("@media (prefers-color-scheme: dark)", self.CSS.index('data-tone="partial"'))]
+        pct = int(re.search(r'\[data-tone="partial"\] \{ --tc: color-mix\(in srgb, var\(--mid\) (\d+)%, #000\)', base).group(1))
+
+        def lum(hexcolor):
+            chans = [int(hexcolor[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in chans]
+            return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+        mixed = "#" + "".join(f"{round(int(amber[i:i + 2], 16) * pct / 100):02x}" for i in (1, 3, 5))
+        hi, lo = sorted((lum(on_ink), lum(mixed)), reverse=True)
+        self.assertGreaterEqual((hi + 0.05) / (lo + 0.05), 4.5, f"{pct} % d'ambre {amber} → {mixed}")
+
     def test_colors_come_from_the_house_variables(self):
         for var in ("--good", "--mid", "--bad", "--pending", "--core", "--deep"):
             self.assertIn(f"var({var})", self.CSS, var)
@@ -89,9 +110,9 @@ NAV_NODE = r"""
 const assert = require("assert");
 const nav = require(process.argv[1]);
 const app = require(process.argv[2]);
-const { navState, navSummary, navLegend, reviewItems, sourceOf, shortHeading, pickCurrent, navSignature, answeredIn, jobActive } = nav;
+const { navState, navSummary, navLegend, reviewItems, sourceOf, shortHeading, pickCurrent, navSignature, answeredIn, jobActive, openSlidesOr } = nav;
 assert.deepStrictEqual(Object.keys(nav).sort(), ["answeredIn", "jobActive", "navLegend", "navSignature", "navState", "navSummary",
-  "pickCurrent", "reviewItems", "shortHeading", "sourceOf"]);
+  "openSlidesOr", "pickCurrent", "reviewItems", "shortHeading", "sourceOf"]);
 
 const Q = (id, type, points, extra = {}) => ({ id, type, points, part: id[0] === "B" ? "deep" : "core", ...extra });
 const tones = (pills) => pills.map((p) => p.tone);
@@ -284,6 +305,43 @@ const g = (score, max, pending = 0) => ({ result: { score, max, pending } });
   assert.strictEqual(pickCurrent(order, new Map([["A2", NaN], ["A3", "12"]])), "A3");
 }
 
+// ---- charges utiles malformées : jamais d'exception (un take:update / results:update sans objet ne doit pas faire planter l'image suivante)
+{
+  const q = Q("A1", "single", 1);
+  for (const mode of ["take", "results"]) {
+    for (const data of [null, undefined, {}, { attempt: null }, { draft: null, answered: null }, { attempt: { grading: null, answers: null, hints: null } }]) {
+      assert.strictEqual(navState(mode, [q], data).length, 1, `${mode} ${JSON.stringify(data)}`);
+    }
+    assert.deepStrictEqual(navState(mode, [null, undefined, 5, "x", q, [] ], {}).map((x) => x.id), ["A1"]);   // éléments non objets écartés
+    assert.deepStrictEqual(navState(mode, undefined, undefined), []);
+  }
+  assert.doesNotThrow(() => navSignature("take", null, []));
+  assert.doesNotThrow(() => navSignature("results", undefined, []));
+}
+
+// ---- « To review » : rien à montrer = false, null, undefined (directs ou par promesse), promesse rejetée, open qui lève → défilement jusqu'à la carte
+(async () => {
+  const run = async (open) => {
+    let calls = 0, seen = null;
+    const slides = { open: (o) => { seen = o; return open(o); } };
+    const originalError = console.error;
+    console.error = () => {};
+    try { openSlidesOr(slides, { quiz: { id: "q" }, question: { id: "A1" }, attempt: { attempt_id: "q@1" } }, () => { calls++; }); }
+    finally { console.error = originalError; }
+    await new Promise((r) => setTimeout(r, 5));
+    return [calls, seen && seen.attempt && seen.attempt.attempt_id];
+  };
+  const modal = { dialog: {}, close() {} };
+  const results = {
+    false: await run(() => false), null: await run(() => null), undefined: await run(() => undefined),
+    promiseFalse: await run(() => Promise.resolve(false)), promiseNull: await run(() => Promise.resolve(null)),
+    promiseUndefined: await run(() => Promise.resolve(undefined)), rejected: await run(() => Promise.reject(new Error("x"))),
+    throws: await run(() => { throw new Error("boom"); }), modal: await run(() => modal), promiseModal: await run(() => Promise.resolve(modal)),
+  };
+  for (const [name, [calls]] of Object.entries(results)) assert.strictEqual(calls, name === "modal" || name === "promiseModal" ? 0 : 1, name);
+  assert.strictEqual(results.modal[1], "q@1");                                         // l'appel transmet la tentative corrigée
+})().catch((e) => { console.error(e); process.exit(1); });
+
 // ---- empreinte de structure : change avec la partie, la tentative, la liste de questions, pas avec les réponses
 {
   const qs = [Q("A1", "single", 1), Q("B1", "single", 1)];
@@ -331,6 +389,18 @@ CQ.emit("results:update", { attempt: null, quiz: null, questions: null, job: nul
 CQ.emit("hint:used", { quiz_id: "q", part: "core", qid: "A1" });
 CQ.emit("page", { name: "course", ctx: {} });
 assert.deepStrictEqual(errors, []);
+// avec une colonne #qnav dans la page, une charge utile absente ou malformée ne lève pas non plus (dans le rendu différé
+// par requestAnimationFrame, une exception serait restée sans capteur : CQ.emit ne l'attrape pas)
+const aside = { replaceChildren() {}, hasAttribute: () => false, getAttribute: () => null, setAttribute() {}, removeAttribute() {} };
+doc.getElementById = (id) => (id === "qnav" ? aside : null);
+const pending = [];
+process.on("uncaughtException", (e) => { pending.push(e); });
+for (const bad of [undefined, null, 5, "x", [], { questions: null }, { questions: [null, undefined, 5] }]) {
+  CQ.emit("take:update", bad);
+  CQ.emit("results:update", bad);
+}
+new Promise((r) => setTimeout(r, 30)).then(() => { assert.deepStrictEqual(pending.map(String), []); assert.deepStrictEqual(errors, []); })
+  .catch((e) => { console.error(e); process.exit(1); });
 // l'IIFE ne laisse aucun nom de plus dans la portée globale de la page
 for (const name of ["GLYPH", "navState", "navSummary", "state", "render", "build", "paint", "goTo", "teardown", "SEP", "THRESHOLDS", "setText", "cardOf"]) {
   assert.strictEqual(vm.runInContext(`typeof ${name}`, ctx), "undefined", name);
@@ -348,7 +418,7 @@ class TestNavigatorPure(unittest.TestCase):
     def test_loading_without_dom_is_harmless(self):
         res = node("-e", "const m = require(process.argv[1]); process.stdout.write(Object.keys(m).sort().join());", str(ASSETS / "navigator.js"))
         self.assertEqual((res.returncode, res.stdout),
-                         (0, "answeredIn,jobActive,navLegend,navSignature,navState,navSummary,pickCurrent,reviewItems,shortHeading,sourceOf"), res.stderr)
+                         (0, "answeredIn,jobActive,navLegend,navSignature,navState,navSummary,openSlidesOr,pickCurrent,reviewItems,shortHeading,sourceOf"), res.stderr)
 
     def test_no_name_collision_with_the_other_scripts_and_events_without_dom(self):
         res = node("-e", VM_NODE, str(ASSETS))

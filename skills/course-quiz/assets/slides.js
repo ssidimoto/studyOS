@@ -2,10 +2,13 @@
 /* course-quiz — slides.js (demande 9) : dans la correction, la source d'une question (bloc .src de resultCard :
    « Reread: <titre> (p10–13) ») devient des pastilles cliquables ; un clic ouvre, dans une fenêtre devant le quiz
    (CQ.ui.modal), les pages de slides concernées, servies par scripts/slides.py :
-     GET /api/quizzes/<id>/slides                        → decks et plages résolus de chaque question (UNE fois, en cache)
+     GET /api/quizzes/<id>/slides?attempt=<tentative>    → decks et plages résolus de chaque question (UNE fois, en cache) ;
+                                                           sans `attempt`, le serveur ne donne que la liste des decks (la
+                                                           source d'une question n'est pas montrée avant la correction)
      GET /api/quizzes/<id>/slides/<deck>/pages/<n>.png   → une page en image (?dpi=110|150|200)
      GET /api/quizzes/<id>/slides/<deck>.pdf             → le PDF (lien « Open PDF at page N »)
-   Expose CQ.slides = {open({quiz, question, range?, prefix?, explain?}), canOpen(quiz), load(quiz), chipsFor}. open()
+   Expose CQ.slides = {open({quiz, question, attempt?, range?, prefix?, explain?}), canOpen(quiz, attempt?), load(quiz, attempt?),
+   chipsFor}. `attempt` = la tentative corrigée (objet ou id) ; à défaut, celle de la page de correction (CQ.page). open()
    rend la fenêtre (CQ.ui.modal), ou `false` — directement ou par une Promise — quand il n'y a rien à montrer pour cette
    question (pas de bibliothèque, pas de deck, pages hors du deck) : l'appelant (navigator.js, « To review ») défile alors
    jusqu'à la carte ; `explain: true` (clic sur une pastille) ouvre au contraire une fenêtre qui dit pourquoi. Sans
@@ -92,16 +95,22 @@ function shortenTitle(heading, max = 28) {
   return parts.slice(-2).map(cut).join(" › ");
 }
 
+/** Titre court d'une section pour une pastille : le DERNIER segment du chemin « A › B › C » (« C »), sans article ni
+ *  numérotation « (1/5) », coupé à `max` caractères. Le chemin complet reste dans l'infobulle de la pastille. */
+function shortHead(heading, max = 32) {
+  const parts = String(heading || "").replace(/\u2044/g, "/").split(/\s*›\s*/).map((p) => p.trim()).filter(Boolean);
+  return parts.length ? shortenTitle(parts[parts.length - 1], max) : "";
+}
+
 /** Pastilles de la source d'une question : [{label, head, title, pages, prefix, ranges, clickable}]. Une par groupe de pages
- *  (préfixe de deck) : « Five Forces › Buyers · p10–13 ». Sans pages : une pastille de texte (clickable false). Sans
- *  titre ni pages : []. `head` = les titres tels que la note les cite (« A; B »), SANS raccourci : le texte « Reread: … »
- *  d'origine reste lisible, et c'est la mise en page (CSS, ellipse) qui coupe s'il le faut ; `pages` = « p10–13, p20 » ;
- *  `ranges` = plages citées dans la note ; `title` = texte complet (infobulle). */
+ *  (préfixe de deck) : « Buyers · p10–13 ». Sans pages : une pastille de texte (clickable false) au texte d'origine. Sans
+ *  titre ni pages : []. `head` = le dernier segment du titre de la note, raccourci (« A; B » pour plusieurs titres) ; le
+ *  chemin complet est dans `title` (infobulle) ; `pages` = « p10–13, p20 » ; `ranges` = plages citées dans la note. */
 function chipsFor(question) {
   const ref = (question && question.source_ref) || {};
   const heads = [].concat(ref.heading || []).filter((x) => typeof x === "string" && x.trim());
-  const short = heads.map((h) => h.trim()).join("; ");
-  const full = short;
+  const full = heads.map((h) => h.trim()).join("; ");
+  const short = heads.map((h) => shortHead(h)).filter(Boolean).join("; ");
   const groups = [];
   for (const e of parsePages(ref.pages)) {
     let g = groups.find((x) => (x.prefix || "").toLowerCase() === (e.prefix || "").toLowerCase());
@@ -110,8 +119,8 @@ function chipsFor(question) {
   }
   if (!groups.length) {                                      // aucune page lisible : le texte d'origine, pages illisibles comprises
     const raw = typeof ref.pages === "string" ? ref.pages.trim() : "";
-    const text = [short, raw && (short ? `(${raw})` : raw)].filter(Boolean).join(" ");
-    return text ? [{ label: text, head: short, title: text, pages: "", prefix: null, ranges: [], clickable: false }] : [];
+    const text = [full, raw && (full ? `(${raw})` : raw)].filter(Boolean).join(" ");
+    return text ? [{ label: text, head: full, title: text, pages: "", prefix: null, ranges: [], clickable: false }] : [];
   }
   return groups.map((g) => {
     const ranges = mergeRanges(g.ranges);
@@ -194,6 +203,21 @@ function chipAvailable(chip, qi, decks = []) {
   }));
 }
 
+/** Pages citées qui ne sont pas dans le deck : « p99 is beyond this deck (37 pages) », une phrase par groupe de pages qui en
+ *  a. Écartées par le serveur (`groups[].dropped`) : sans cette mention, la fenêtre ne montrerait qu'une partie des pages
+ *  citées sans le dire. `decks` = ceux de la réponse de /slides. */
+function droppedNotes(qi, decks = []) {
+  const byId = new Map((decks || []).map((d) => [d.id, d]));
+  const out = [];
+  for (const g of (qi && qi.groups) || []) {
+    const dropped = (g.dropped || []).filter(Boolean);
+    if (!dropped.length) continue;
+    const lead = byId.get((g.decks || [])[0]);
+    out.push(`${dropped.join(", ")} ${dropped.length === 1 ? "is" : "are"} beyond this deck${lead && lead.pages ? ` (${lead.pages} pages)` : ""}`);
+  }
+  return out;
+}
+
 /** Phrase expliquant pourquoi aucune slide n'est montrée (info = réponse complète, qi = entrée de la question ou null). */
 function unavailableText(info, qi) {
   if (!info || !info.available) return (info && info.message) || "No slides have been added for this course yet.";
@@ -201,13 +225,16 @@ function unavailableText(info, qi) {
     const weeks = qi && qi.weeks && qi.weeks.length ? ` for week ${qi.weeks.join(", ")}` : "";
     return `This course's slide library has no deck${weeks}.`;
   }
-  if (qi.reason === "out_of_range") return `The cited pages (${(qi.dropped || []).join(", ") || qi.label}) are not in the slide deck.`;
+  if (qi.reason === "out_of_range") {
+    const notes = droppedNotes(qi, info.decks);
+    return notes.length ? `${notes.join("; ")}.` : `The cited pages (${(qi.dropped || []).join(", ") || qi.label}) are not in the slide deck.`;
+  }
   return "This question cites no slide pages.";
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { parsePages, fmtPages, mergeRanges, pdfPage, clipRange, shortenTitle, chipsFor, dpiFor, stepZoom,
-    tabsFor, tabForHint, viewable, chipAvailable, unavailableText, ZOOMS };
+  module.exports = { parsePages, fmtPages, mergeRanges, pdfPage, clipRange, shortenTitle, shortHead, chipsFor, dpiFor, stepZoom,
+    tabsFor, tabForHint, viewable, chipAvailable, droppedNotes, unavailableText, ZOOMS };
 }
 
 // ------------------------------------------------------------------ navigateur
@@ -217,30 +244,43 @@ const CQ = window.CQ;
 const { el, api } = CQ.h;
 
 const TTL = 5 * 60 * 1000;                     // la réponse de /slides est gardée 5 min : un seul appel par page
-const cache = new Map();                       // quiz id → {at, promise, value}
+const cache = new Map();                       // quiz id + tentative → {at, promise, value}
 const quizId = (quiz) => (typeof quiz === "string" ? quiz : quiz && quiz.id);
 const base = (id) => `/api/quizzes/${encodeURIComponent(id)}/slides`;
 
-/** Réponse de GET /api/quizzes/<id>/slides (jamais rejetée : erreur → {available: false, reason: "error"}). */
-function load(quiz) {
+/** Id de la tentative corrigée : celle qu'on donne (objet ou id), à défaut celle de la page de correction ouverte (/a/<id>,
+ *  /q/<id>/<partie> d'une partie faite) quand elle est de CE quiz. "" sans tentative : le serveur ne donne alors que les decks. */
+function attemptIdFor(quiz, attempt) {
   const id = quizId(quiz);
-  const hit = cache.get(id);
+  const page = CQ.page;
+  const candidates = [typeof attempt === "string" ? attempt : attempt && attempt.attempt_id,
+    page && page.name === "results" && page.ctx && page.ctx.attempt_id];
+  return candidates.find((a) => typeof a === "string" && a.startsWith(`${id}@`)) || "";
+}
+const cacheKey = (quiz, attempt) => `${quizId(quiz)}|${attemptIdFor(quiz, attempt)}`;
+
+/** Réponse de GET /api/quizzes/<id>/slides?attempt=<tentative> (jamais rejetée : erreur → {available: false, reason: "error"}). */
+function load(quiz, attempt) {
+  const id = quizId(quiz);
+  const aid = attemptIdFor(quiz, attempt);
+  const key = `${id}|${aid}`;
+  const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL) return hit.promise;
   const entry = { at: Date.now(), value: null };
-  entry.promise = api("GET", base(id)).catch((err) => ({
+  entry.promise = api("GET", base(id) + (aid ? `?attempt=${encodeURIComponent(aid)}` : "")).catch((err) => ({
     available: false, reason: "error", message: `Slides could not be loaded (${err.message}).`, decks: [], questions: {},
   })).then((v) => {
     entry.value = v;
-    if (v.reason === "error") cache.delete(id);              // une erreur réseau ne reste pas en cache
+    if (v.reason === "error") cache.delete(key);              // une erreur réseau ne reste pas en cache
     return v;
   });
-  cache.set(id, entry);
+  cache.set(key, entry);
   return entry.promise;
 }
 
 /** Des slides peuvent-elles s'ouvrir pour ce quiz ? Faux tant que load(quiz) n'a pas répondu. */
-function canOpen(quiz) {
-  const hit = cache.get(quizId(quiz));
+function canOpen(quiz, attempt) {
+  const hit = cache.get(cacheKey(quiz, attempt));
   return !!(hit && hit.value && hit.value.available);
 }
 
@@ -259,25 +299,28 @@ function chipNode(chip, ok, onOpen, showHead = true) {
 }
 
 /** Remplace le texte « Reread: … » d'une carte par des pastilles (idempotent : une carte n'est décorée qu'une fois). */
-function decorate(card, q, quiz, info) {
+function decorate(card, q, quiz, info, attempt) {
   const holder = card && card.querySelector && card.querySelector(".src .reread");
-  if (!holder || holder.dataset.slides === "1" || !info || !info.available) return;
+  if (!holder || holder.dataset.slides === "1" || !info || info.detail === false) return;
+  // Sans bibliothèque (ni manifest, ni réponse) le texte « Reread: … » reste tel quel. Avec une bibliothèque qui n'a pas de deck
+  // pour ce cours ou pour ces semaines, les pastilles s'affichent en pointillé : un clic dit « slides not available for this lecture ».
+  if (!info.available && info.reason !== "no_deck" && info.reason !== "invalid_manifest") return;
   const chips = chipsFor(q);
   if (!chips.length) return;
   const qi = info.questions && info.questions[q.id];
   holder.replaceChildren("Reread: ", ...chips.flatMap((c, i) => [i ? " " : "", chipNode(c, chipAvailable(c, qi, info.decks), (chip) =>
-    open({ quiz, question: q, range: chip.ranges[0], prefix: chip.prefix || null, explain: true }), i === 0)]));
+    open({ quiz, question: q, attempt, range: chip.ranges[0], prefix: chip.prefix || null, explain: true }), i === 0)]));
   holder.dataset.slides = "1";
 }
 
-CQ.on("results:card", ({ card, q, quiz }) => {
+CQ.on("results:card", ({ card, q, quiz, attempt }) => {
   if (!card || !q || !quiz || !q.source_ref) return;
-  load(quiz).then((info) => decorate(card, q, quiz, info));
+  load(quiz, attempt).then((info) => decorate(card, q, quiz, info, attempt));
 });
 
 // ---------------------------------------------------------------- fenêtre
 
-/** Ouvre la fenêtre des slides d'une question : open({quiz, question, range?, prefix?, explain?}).
+/** Ouvre la fenêtre des slides d'une question : open({quiz, question, attempt?, range?, prefix?, explain?}).
  *  `range` = [a, b] tel que cité dans la note et `prefix` = son préfixe de deck (null = aucun) : l'onglet qui les contient
  *  s'ouvre en premier. Retourne la modale (CQ.ui.modal) ; `false` quand il n'y a rien à montrer (jamais de fenêtre vide) ;
  *  une Promise de l'un des deux si la réponse de /slides n'est pas encore là. `explain: true` (clic sur une pastille) :
@@ -286,12 +329,12 @@ function open(opts = {}) {
   const { quiz, question, explain = false } = opts;
   if (!quizId(quiz) || !question || !CQ.ui) return false;
   if (explain) return openWindow(opts, null);
-  const hit = cache.get(quizId(quiz));
+  const hit = cache.get(cacheKey(quiz, opts.attempt));
   const ready = (info) => (viewable(info, question) ? openWindow(opts, info) : false);
-  return hit && hit.value ? ready(hit.value) : load(quiz).then(ready);
+  return hit && hit.value ? ready(hit.value) : load(quiz, opts.attempt).then(ready);
 }
 
-function openWindow({ quiz, question, range = null, prefix }, loaded) {
+function openWindow({ quiz, question, attempt, range = null, prefix }, loaded) {
   const fill = (...nodes) => body.replaceChildren(...nodes);
   const body = el("div", { class: "sl-body" }, el("p", { class: "sl-msg muted", role: "status" }, "Loading slides…"));
   let closed = false;
@@ -313,7 +356,7 @@ function openWindow({ quiz, question, range = null, prefix }, loaded) {
     fill(viewer.el);
     viewer.start();
   };
-  if (loaded) show(loaded); else load(quiz).then(show);
+  if (loaded) show(loaded); else load(quiz, attempt).then(show);
   return modal;
 }
 
@@ -338,9 +381,12 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   const prevBtn = el("button", { type: "button", class: "btn small ghost sl-more", onclick: () => extend(-1) });
   const nextBtn = el("button", { type: "button", class: "btn small ghost sl-more", onclick: () => extend(1) });
   const scroller = el("div", { class: "sl-scroll", tabindex: "0", "aria-label": "Slide pages" }, prevBtn, pagesEl, nextBtn);
+  // pages citées mais absentes du deck (écartées par le serveur) : dites, au lieu de disparaître sans un mot
+  const notes = droppedNotes(info.questions && info.questions[question.id], info.decks);
   const head = el("div", { class: "sl-head" },
     el("div", { class: "sl-row" }, deckSel, context, el("span", { class: "grow" }), pager, pdfLink),
-    el("div", { class: "sl-row" }, tabBar, el("span", { class: "grow" }), el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn, zoomFit)));
+    el("div", { class: "sl-row" }, tabBar, el("span", { class: "grow" }), el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn, zoomFit)),
+    notes.length ? el("p", { class: "sl-note", role: "note" }, `${notes.join("; ")}.`) : null);
   const root = el("div", { class: "sl-viewer" }, head, scroller);
 
   const tabInfo = () => tabs[st.tab];

@@ -8,9 +8,11 @@ Ce module fait trois choses :
      build_quiz_slides : fonctions pures, sans disque) ;
   3. servir (GET seulement ; Host déjà vérifié par serve.py ; jamais de chemin construit depuis la requête : `deck` est
      un id cherché dans le manifest, le fichier est celui du manifest, re-vérifié sous quizzes/slides/) :
-       /api/quizzes/<id>/slides                          → decks et plages de chaque question
+       /api/quizzes/<id>/slides                          → les decks ; avec ?attempt=<id> d'une tentative existante du quiz
+                                                           (la correction) : aussi decks et plages de chaque question
        /api/quizzes/<id>/slides/<deck>/pages/<n>.png     → page n du deck en PNG (pdftoppm, cache disque)
        /api/quizzes/<id>/slides/<deck>.pdf               → le PDF (Range : 200 / 206 / 416)
+     URL canonique seulement : barre finale, « // », « %xx » ou zéros de tête (pages/003.png) → 404.
 
 Ne jamais faire `import serve` ici : serve.py tourne en __main__, l'import créerait une seconde copie (autre WRITE_LOCK).
 Les verrous de ce module sont les siens (par fichier de cache, et un sémaphore pour les rendus simultanés).
@@ -28,6 +30,7 @@ import threading
 import time
 from http import HTTPStatus
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import quizlib as ql  # noqa: E402
@@ -48,7 +51,30 @@ MAX_OFFSET = 10_000
 DPI_MIN, DPI_MAX, DPI_DEFAULT = 60, 200, 110
 RENDER_TIMEOUT = 30                         # secondes par page
 MAX_RENDERS = 3                             # pdftoppm simultanés
-CACHE_LIMIT = int(float(os.environ.get("QUIZ_SLIDES_CACHE_MB", "1000")) * 1_000_000)
+CACHE_MB_DEFAULT = 1000
+
+
+def cache_limit_from_env(environ=None):
+    """Limite du cache de rendus en octets, lue dans $QUIZ_SLIDES_CACHE_MB (Mo, décimales permises). Une valeur illisible
+    (« abc », « nan », « inf », négative) ne doit pas lever à l'import : elle ferait répondre 500 à toutes les routes de slides.
+    On prend alors la valeur par défaut (1000 Mo) et on le dit sur stderr (sauf $QUIZ_QUIET)."""
+    environ = os.environ if environ is None else environ
+    raw = environ.get("QUIZ_SLIDES_CACHE_MB")
+    if raw is None or not str(raw).strip():
+        return CACHE_MB_DEFAULT * 1_000_000
+    try:
+        mb = float(str(raw).strip())
+        if not 0 <= mb < 1e9:                  # écarte NaN, infini et les valeurs négatives (comparaison fausse)
+            raise ValueError("hors limites")
+        return int(mb * 1_000_000)
+    except ValueError:
+        if not environ.get("QUIZ_QUIET"):
+            sys.stderr.write(f"course-quiz: QUIZ_SLIDES_CACHE_MB={str(raw)[:40]!r} illisible (attendu un nombre de Mo "
+                             f"≥ 0) : valeur par défaut, {CACHE_MB_DEFAULT} Mo\n")
+        return CACHE_MB_DEFAULT * 1_000_000
+
+
+CACHE_LIMIT = cache_limit_from_env()
 PRUNE_EVERY = 25                            # rendus entre deux élagages du cache
 
 
@@ -542,13 +568,17 @@ def _deck_view(deck):
     return view
 
 
-def build_quiz_slides(quiz, decks, lines=None, problems=None):
-    """Réponse de GET /api/quizzes/<id>/slides : {available, reason?, message?, decks, questions}. Pure (le contenu de
-    la note, `lines`, est fourni par l'appelant ; None = note introuvable → repli sur les semaines du quiz)."""
+def build_quiz_slides(quiz, decks, lines=None, problems=None, detail=True):
+    """Réponse de GET /api/quizzes/<id>/slides : {available, detail, reason?, message?, decks, questions}. Pure (le contenu
+    de la note, `lines`, est fourni par l'appelant ; None = note introuvable → repli sur les semaines du quiz).
+
+    `detail` faux : SEULE la liste des decks des semaines du quiz, `questions` vide. Le détail par question (decks, plages
+    de pages, `label`) révèle d'où vient chaque question : `GET /api/quizzes/<id>` retire volontairement `source_ref`
+    avant la correction, donc le serveur ne le donne que pour une tentative existante (`?attempt=<id>`, voir handle)."""
     headings = parse_note(lines) if lines else []
     qweeks = quiz_weeks(quiz, lines)
     questions = {}
-    for q in _list(quiz.get("questions")):
+    for q in _list(quiz.get("questions")) if detail else []:
         if not isinstance(q, dict) or not isinstance(q.get("id"), str) or not isinstance(q.get("source_ref"), dict):
             continue
         ref = q["source_ref"]
@@ -559,7 +589,7 @@ def build_quiz_slides(quiz, decks, lines=None, problems=None):
     wanted = {i for r in questions.values() for i in r["decks"]}
     wanted |= {d["id"] for d in decks if set(d["weeks"]) & qweeks}
     shown = [d for d in decks if d["id"] in wanted]
-    out = {"available": bool(shown), "decks": [_deck_view(d) for d in shown], "questions": questions}
+    out = {"available": bool(shown), "detail": bool(detail), "decks": [_deck_view(d) for d in shown], "questions": questions}
     if not shown:
         sorted_weeks = ", ".join(str(w) for w in sorted(qweeks)) or "?"
         out.update(reason="no_deck", message=f"No slides for week {sorted_weeks} of this quiz in the course library.")
@@ -649,12 +679,32 @@ def course_slides(root, entry):
     return {**loaded, "problems": loaded["problems"] + missing}, decks, sdir
 
 
-def quiz_slides(root, entry):
+def attempt_belongs(entry, attempt_id):
+    """`attempt_id` (valeur brute de `?attempt=`) est-il celui d'une tentative EXISTANTE de ce quiz ? Aucun chemin n'est
+    construit sans avoir passé ATTEMPT_ID ; l'identifiant doit commencer par l'id du quiz demandé ; le fichier doit se lire."""
+    quiz = entry["quiz"]
+    qid = quiz.get("id") if isinstance(quiz, dict) else None
+    if not isinstance(attempt_id, str) or not isinstance(qid, str) or not ql.ATTEMPT_ID.match(attempt_id):
+        return False
+    owner, stem = attempt_id.split("@", 1)
+    if owner != qid:
+        return False
+    path = Path(entry["dir"]) / "attempts" / f"{stem}.json"
+    try:
+        return path.is_file() and isinstance(ql.load_json(path), dict)
+    except (ValueError, OSError):
+        return False
+
+
+def quiz_slides(root, entry, detail=True):
+    """Réponse de /slides pour un quiz du scan. `detail` : résolution par question (réservée à la correction d'une tentative
+    existante, voir `attempt_belongs`) ; sinon la seule liste des decks."""
     loaded, decks, sdir = course_slides(root, entry)
     if not loaded["ok"]:
-        return {"available": False, "reason": loaded["code"], "message": loaded["message"], "decks": [], "questions": {}}
+        return {"available": False, "detail": bool(detail), "reason": loaded["code"], "message": loaded["message"],
+                "decks": [], "questions": {}}
     quiz = entry["quiz"]
-    out = build_quiz_slides(quiz, decks, read_note_lines(quiz), loaded["problems"])
+    out = build_quiz_slides(quiz, decks, read_note_lines(quiz), loaded["problems"], detail=detail)
     files = {d["id"]: deck_file(sdir, d) for d in decks}
     for view in out["decks"]:                         # `rev` : clé d'URL des pages en PNG (cache navigateur d'une heure)
         rev = deck_rev(files[view["id"]]) if files.get(view["id"]) else None
@@ -811,12 +861,17 @@ def handle(h, method, parts):
     entry = ql.find_quiz(h.root, parts[1])
     if not entry or not isinstance(entry["quiz"], dict):
         return h.error(HTTPStatus.NOT_FOUND, "quiz not found")
+    # URL canonique seulement : « / » final, « // », « %xx » ou zéros de tête (pages/003.png) désignaient le même fichier
+    # (et, pour une page, la même entrée de cache) sous plusieurs adresses : 404. Aucun id de quiz ou de deck n'a besoin d'un
+    # caractère codé, donc le chemin brut doit être exactement le chemin reconstitué.
+    if urlsplit(h.path).path != "/api/" + "/".join(parts):
+        return h.error(HTTPStatus.NOT_FOUND, "not found")
     rest = parts[3:]
     if not rest:
-        return h.send(HTTPStatus.OK, quiz_slides(h.root, entry))
+        return h.send(HTTPStatus.OK, quiz_slides(h.root, entry, detail=attempt_belongs(entry, h.query().get("attempt"))))
     if len(rest) == 1 and rest[0].endswith(".pdf"):
         return serve_pdf(h, entry, rest[0][:-4])
-    if len(rest) == 3 and rest[1] == "pages" and re.fullmatch(r"[0-9]{1,5}\.png", rest[2]):
+    if len(rest) == 3 and rest[1] == "pages" and re.fullmatch(r"[1-9][0-9]{0,4}\.png", rest[2]):
         return serve_page(h, entry, rest[0], int(rest[2][:-4]))
     return h.error(HTTPStatus.NOT_FOUND, "not found")
 

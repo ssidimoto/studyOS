@@ -86,6 +86,7 @@ function sourceOf(ref) {
  *                   "pending" (une note de Claude manque : prioritaire, comme la carte) | "none" (sans réponse, 0 pt).
  *  data.isAnswered (facultatif) remplace la copie locale de isAnswered. `n` = rang dans la partie (1, 2, …). */
 function navState(mode, questions, data = {}) {
+  data = data || {};                                         // null / undefined : charge utile malformée, jamais d'exception
   const results = mode === "results";
   const isAns = typeof data.isAnswered === "function" ? data.isAnswered : answeredIn;
   const attempt = data.attempt || {};
@@ -93,7 +94,7 @@ function navState(mode, questions, data = {}) {
   const done = data.answered instanceof Set ? data.answered : Array.isArray(data.answered) ? new Set(data.answered) : null;
   const active = jobActive(data.job);
   const ranks = new Map();
-  return (Array.isArray(questions) ? questions : []).map((q) => {
+  return (Array.isArray(questions) ? questions : []).filter((q) => q && typeof q.id === "string").map((q) => {
     const part = q.part || null;
     const n = (ranks.get(part) || 0) + 1;
     ranks.set(part, n);
@@ -187,8 +188,24 @@ function navSignature(mode, payload, pills) {
   return [mode, (p.quiz && p.quiz.id) || "", which, pills.map((x) => `${x.part || ""}:${x.id}`).join(",")].join("|");
 }
 
+/** Ouvre les slides d'une question par `slides.open(opts)` ; appelle `fallback()` (défiler jusqu'à la carte) quand il n'y a rien
+ *  à montrer : false, null ou undefined (un `open` qui ne sait pas répondre), directement ou par une promesse, promesse rejetée,
+ *  ou `open` qui lève. Jamais un clic sans effet. Pur (testé sous node). */
+function openSlidesOr(slides, opts, fallback) {
+  const none = (r) => r === false || r === null || r === undefined;
+  try {
+    const r = slides.open(opts);
+    if (none(r)) fallback();
+    else if (typeof r.then === "function") r.then((v) => { if (none(v)) fallback(); }, () => fallback());
+  } catch (err) {
+    console.error("course-quiz: CQ.slides.open failed", err);
+    fallback();
+  }
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { navState, navSummary, navLegend, reviewItems, sourceOf, shortHeading, pickCurrent, navSignature, answeredIn, jobActive };
+  module.exports = { navState, navSummary, navLegend, reviewItems, sourceOf, shortHeading, pickCurrent, navSignature, answeredIn, jobActive,
+    openSlidesOr };
 }
 
 // ------------------------------------------------------------------ navigateur
@@ -231,7 +248,8 @@ function teardown() {
 function render(mode, payload) {
   const aside = document.getElementById("qnav");
   if (!aside) { teardown(); return; }
-  const questions = Array.isArray(payload.questions) ? payload.questions : [];
+  if (!payload || typeof payload !== "object") return;       // take:update / results:update sans charge utile : rien à dessiner
+  const questions = (Array.isArray(payload.questions) ? payload.questions : []).filter((q) => q && typeof q.id === "string");
   if (!questions.length) { teardown(); aside.replaceChildren(); return; }        // pas de colonne sans question
   const pills = navState(mode, questions, mode === "take"
     ? { answered: payload.answered, draft: payload.draft, isAnswered: CQ.h.isAnswered }
@@ -442,13 +460,10 @@ function openReview(id) {
   const q = st && st.q.get(id);
   const slides = window.CQ && window.CQ.slides;
   if (q && slides && typeof slides.open === "function") {
-    try {
-      const r = slides.open({ quiz: st.payload.quiz, question: q });
-      if (r === false) goTo(id);
-      else if (r && typeof r.then === "function") r.then((v) => { if (v === false) goTo(id); }, () => goTo(id));
-      if (st.open) closePanel();
-      return;
-    } catch (err) { console.error("course-quiz: CQ.slides.open failed", err); }
+    // `attempt` : la correction ouverte (le serveur ne donne la source d'une question que pour une tentative existante)
+    openSlidesOr(slides, { quiz: st.payload.quiz, question: q, attempt: st.payload.attempt }, () => goTo(id));
+    if (st.open) closePanel();
+    return;
   }
   goTo(id);
 }

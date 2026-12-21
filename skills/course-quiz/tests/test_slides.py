@@ -710,6 +710,18 @@ class TestResolve(unittest.TestCase):
         self.assertEqual(out["questions"]["B1"]["reason"], "no_deck")
         self.assertEqual(set(out["decks"][0]), {"id", "title", "kind", "pages", "weeks", "page_offset"})
 
+    def test_build_without_detail_gives_only_the_decks(self):
+        quiz = {"scope": {"weeks": [1]}, "source": {}, "questions": [
+            {"id": "A1", "source_ref": {"heading": "Alpha detail", "pages": "p4"}},
+            {"id": "B1", "source_ref": {"heading": "Orphan topic", "pages": "p2"}}]}
+        out = sl.build_quiz_slides(quiz, DECKS, LINES, detail=False)
+        self.assertEqual((out["detail"], out["questions"], out["available"]), (False, {}, True))
+        self.assertEqual([d["id"] for d in out["decks"]], ["w01-intro"])                      # semaines du quiz
+        self.assertNotIn("p4", json.dumps(out))
+        self.assertTrue(sl.build_quiz_slides(quiz, DECKS, LINES)["detail"])
+        out = sl.build_quiz_slides({"scope": {"weeks": [5]}, "questions": []}, DECKS, LINES, detail=False)
+        self.assertEqual((out["available"], out["reason"]), (False, "no_deck"))
+
     def test_build_without_note_uses_quiz_weeks(self):
         quiz = {"scope": {"weeks": [3]}, "questions": [{"id": "A1", "source_ref": {"heading": "Anything", "pages": "p2"}}]}
         out = sl.build_quiz_slides(quiz, DECKS, None)
@@ -794,6 +806,7 @@ class SlidesServerCase(unittest.TestCase):
             {"id": "w01-intro", "file": "W01-intro.pdf", "title": "Lecture 1", "weeks": [1], "pages": 12},
             {"id": "w02-industry", "file": "W02-industry.pdf", "title": "Lecture 2", "weeks": [2], "pages": 24, "page_offset": 1},
             {"id": "w03-ghost", "file": "W03-ghost.pdf", "title": "Fichier absent", "weeks": [3], "pages": 5}]})
+        cls.attempt_id = cls.add_attempt(quiz_dir, QUIZ_ID)         # le détail par question n'est donné que pour une correction
         cls.server = serve.make_server(cls.root, 0)
         cls.port = cls.server.server_address[1]
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -803,6 +816,17 @@ class SlidesServerCase(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def add_attempt(cls, quiz_dir, quiz_id, stem="20261221-100000"):
+        """Écrit une tentative minimale dans `quiz_dir` ; renvoie son id (le serveur ne regarde que son existence)."""
+        (quiz_dir / "attempts").mkdir(exist_ok=True)
+        (quiz_dir / "attempts" / f"{stem}.json").write_text(json.dumps({"attempt_id": f"{quiz_id}@{stem}", "answers": {}}), encoding="utf-8")
+        return f"{quiz_id}@{stem}"
+
+    def detail_url(self, quiz_id=QUIZ_ID, attempt_id=None):
+        """GET /slides avec le détail par question (comme la page de correction : ?attempt=<id>)."""
+        return f"/api/quizzes/{quiz_id}/slides?attempt={attempt_id or self.attempt_id}"
 
     @classmethod
     def write_manifest(cls, data):
@@ -833,7 +857,7 @@ class SlidesServerCase(unittest.TestCase):
 
 class TestSlidesIndexEndpoint(SlidesServerCase):
     def test_resolved_questions(self):
-        st, body, r = self.get(f"/api/quizzes/{QUIZ_ID}/slides")
+        st, body, r = self.get(self.detail_url())
         self.assertEqual(st, 200)
         self.assertTrue(body["available"])
         self.assertEqual([d["id"] for d in body["decks"]], ["w01-intro", "w02-industry"])      # w03-ghost : PDF absent
@@ -845,6 +869,50 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
         self.assertEqual(q["A4"]["reason"], "no_deck")
         self.assertEqual(q["A5"]["reason"], "out_of_range")
         self.assertEqual(r.getheader("Cache-Control"), "no-store")
+
+    def test_without_attempt_only_the_decks_are_given(self):
+        """`GET /api/quizzes/<id>` retire source_ref avant la correction ; /slides ne doit pas le rendre par la bande : sans
+        tentative existante du quiz, ni plages de pages, ni label, ni decks propres à chaque question — seulement la liste
+        des decks des semaines du quiz."""
+        urls = {
+            "no attempt": f"/api/quizzes/{QUIZ_ID}/slides",
+            "empty": f"/api/quizzes/{QUIZ_ID}/slides?attempt=",
+            "unknown attempt": f"/api/quizzes/{QUIZ_ID}/slides?attempt={QUIZ_ID}@20200101-000000",
+            "attempt of another quiz": f"/api/quizzes/{QUIZ_ID}/slides?attempt=ma1-other-w01@20261221-100000",
+            "not an id": f"/api/quizzes/{QUIZ_ID}/slides?attempt=../../etc/passwd",
+            "traversal": f"/api/quizzes/{QUIZ_ID}/slides?attempt={QUIZ_ID}@..%2F..%2Fquiz",
+            "id of the quiz only": f"/api/quizzes/{QUIZ_ID}/slides?attempt={QUIZ_ID}",
+        }
+        for name, url in urls.items():
+            st, body, _ = self.get(url)
+            self.assertEqual(st, 200, name)
+            self.assertEqual((body["detail"], body["questions"]), (False, {}), name)
+            self.assertEqual([d["id"] for d in body["decks"]], ["w01-intro"], name)             # semaines du quiz (1) seulement
+            text = json.dumps(body)
+            for leak in ('"label"', '"ranges"', '"cited"', '"dropped"', "p3–5", "p40"):
+                self.assertNotIn(leak, text, name)
+        st, body, _ = self.get(self.detail_url())
+        self.assertEqual((st, body["detail"]), (200, True))
+        self.assertEqual(body["questions"]["A2"]["label"], "p3–5, p9")
+
+    def test_attempt_must_belong_to_this_quiz_and_exist(self):
+        other = self.course / "quizzes" / "W05"
+        other.mkdir()
+        self.addCleanup(shutil.rmtree, other, True)
+        quiz = quiz_fixture(self.tmp / "note.md")
+        quiz.update(id="ma1-test-w05", scope={"label": "W05", "weeks": [1]})
+        (other / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
+        foreign = self.add_attempt(other, "ma1-test-w05")
+        st, body, _ = self.get(f"/api/quizzes/{QUIZ_ID}/slides?attempt={foreign}")             # tentative d'un AUTRE quiz
+        self.assertEqual((st, body["detail"], body["questions"]), (200, False, {}))
+        st, body, _ = self.get(self.detail_url("ma1-test-w05", foreign))
+        self.assertEqual((st, body["detail"], sorted(body["questions"])), (200, True, ["A1", "A2", "A3", "A4", "A5"]))
+        corrupt = other / "attempts" / "20261221-110000.json"
+        corrupt.write_text("{oops", encoding="utf-8")                                           # illisible : n'existe pas
+        st, body, _ = self.get(self.detail_url("ma1-test-w05", "ma1-test-w05@20261221-110000"))
+        self.assertEqual((st, body["detail"]), (200, False))
+        corrupt.write_text("[]", encoding="utf-8")
+        self.assertFalse(self.get(self.detail_url("ma1-test-w05", "ma1-test-w05@20261221-110000"))[1]["detail"])
 
     def test_manifest_absent(self):
         shutil.move(self.slides / "manifest.json", self.tmp / "manifest.bak")
@@ -862,7 +930,7 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
 
     def test_unknown_quiz_and_shapes(self):
         self.assertEqual(self.get("/api/quizzes/nope/slides")[0], 404)
-        self.assertEqual(self.get(f"/api/quizzes/{QUIZ_ID}/slides/")[0], 200)                  # « / » final ignoré comme ailleurs
+        self.assertEqual(self.get(f"/api/quizzes/{QUIZ_ID}/slides/")[0], 404)                  # URL canonique seulement (voir TestCanonicalUrls)
         for path in (f"/api/quizzes/{QUIZ_ID}/slides/x/y", f"/api/quizzes/{QUIZ_ID}/slides/a.png",
                      f"/api/quizzes/{QUIZ_ID}/slides/w01-intro/pages", f"/api/quizzes/{QUIZ_ID}/slides/w01-intro/other/1.png"):
             self.assertEqual(self.get(path)[0], 404, path)
@@ -881,12 +949,13 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
         quiz_dir = self.course / "quizzes" / "W08"
         quiz_dir.mkdir()
         self.addCleanup(shutil.rmtree, quiz_dir, True)
+        aid = self.add_attempt(quiz_dir, "ma1-test-w08")
         for name, change in malformed_quizzes(self.tmp / "note.md").items():
             quiz = quiz_fixture(self.tmp / "note.md")
             quiz.update(id="ma1-test-w08", scope={"label": "W08", "weeks": [1]})
             quiz.update(change)
             (quiz_dir / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
-            st, body, _ = self.get("/api/quizzes/ma1-test-w08/slides")
+            st, body, _ = self.get(self.detail_url("ma1-test-w08", aid))
             self.assertEqual(st, 200, f"{name} : {body}")
             self.assertIsInstance(body["questions"], dict, name)
             self.assertNotIn("Error", json.dumps(body), name)
@@ -895,6 +964,7 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
         quiz_dir = self.course / "quizzes" / "W08"
         quiz_dir.mkdir()
         self.addCleanup(shutil.rmtree, quiz_dir, True)
+        aid = self.add_attempt(quiz_dir, "ma1-test-w08")
         fifo = self.tmp / "pipe.md"
         os.mkfifo(fifo)
         self.addCleanup(fifo.unlink)
@@ -902,7 +972,7 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
             quiz = quiz_fixture(note)
             quiz.update(id="ma1-test-w08", scope={"label": "W08", "weeks": [1]})
             (quiz_dir / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
-            st, body, _ = self.get("/api/quizzes/ma1-test-w08/slides")              # le client a 20 s : un tube nommé ferait échouer ici
+            st, body, _ = self.get(self.detail_url("ma1-test-w08", aid))             # le client a 20 s : un tube nommé ferait échouer ici
             self.assertEqual((st, body["available"]), (200, True), note)
             self.assertEqual(body["questions"]["A1"]["decks"], ["w01-intro"], note)    # repli sur les semaines du quiz
 
@@ -933,7 +1003,8 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
         quiz["source"]["ranges"] = []
         (quiz_dir / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
         self.addCleanup(shutil.rmtree, quiz_dir, True)
-        st, body, _ = self.get("/api/quizzes/ma1-test-w09/slides")
+        aid = self.add_attempt(quiz_dir, "ma1-test-w09")
+        st, body, _ = self.get(self.detail_url("ma1-test-w09", aid))
         self.assertEqual(st, 200)
         self.assertEqual(body["questions"]["A1"].get("guess"), True)                          # repli : deck assez long
         self.assertTrue(body["available"])
@@ -946,20 +1017,21 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
         quiz["source"]["selector"]["weeks"] = [1, 2]
         (quiz_dir / "quiz.json").write_text(json.dumps(quiz), encoding="utf-8")
         self.addCleanup(shutil.rmtree, quiz_dir, True)
-        st, body, _ = self.get("/api/quizzes/ma1-test-w01-w02/slides")
+        aid = self.add_attempt(quiz_dir, "ma1-test-w01-w02")
+        st, body, _ = self.get(self.detail_url("ma1-test-w01-w02", aid))
         self.assertEqual([d["id"] for d in body["decks"]], ["w01-intro", "w02-industry"])
         self.assertEqual(body["questions"]["A3"]["decks"], ["w02-industry"])
         self.assertEqual(body["questions"]["A1"]["decks"], ["w01-intro"])
 
     def test_decks_carry_a_rev_that_changes_when_the_file_is_replaced(self):
-        st, body, _ = self.get(f"/api/quizzes/{QUIZ_ID}/slides")
+        st, body, _ = self.get(self.detail_url())
         revs = {d["id"]: d.get("rev") for d in body["decks"]}
         self.assertTrue(all(isinstance(r, str) and len(r) == 12 for r in revs.values()), revs)
         self.assertNotEqual(revs["w01-intro"], revs["w02-industry"])
         pdf = self.slides / "W01-intro.pdf"
         self.addCleanup(pdf.write_bytes, self.pdf1)
         pdf.write_bytes(make_pdf(13))                                                        # deck remplacé (slides add --force)
-        _, body2, _ = self.get(f"/api/quizzes/{QUIZ_ID}/slides")
+        _, body2, _ = self.get(self.detail_url())
         self.assertNotEqual({d["id"]: d["rev"] for d in body2["decks"]}["w01-intro"], revs["w01-intro"])
         self.assertEqual({d["id"]: d["rev"] for d in body2["decks"]}["w02-industry"], revs["w02-industry"])
 
@@ -992,6 +1064,44 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
         st, body, _ = self.get("/api/quizzes/ma1-other-w01/slides")
         self.assertEqual((st, body["available"], body["reason"]), (200, False, "no_manifest"))
         self.assertEqual(self.get("/api/quizzes/ma1-other-w01/slides/w01-evil.pdf")[0], 404)
+
+
+class TestCanonicalUrls(SlidesServerCase):
+    """Une seule adresse par ressource : barre finale, « // », « %xx » et zéros de tête désignaient le même fichier (et la même
+    entrée du cache de rendus) sous d'autres URL ; ils répondent désormais 404. Les URL canoniques, elles, passent."""
+
+    def raw(self, path):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        c.request("GET", path, headers={"Host": f"127.0.0.1:{self.port}"})     # chemin tel quel (pas de normalisation du client)
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status
+
+    def test_canonical_urls_answer(self):
+        base = f"/api/quizzes/{QUIZ_ID}/slides"
+        for path in (base, f"{base}?attempt={self.attempt_id}", f"{base}/w01-intro.pdf", f"{base}/w01-intro/pages/3.png",
+                     f"{base}/w01-intro/pages/3.png?dpi=80&v=abc"):
+            self.assertEqual(self.raw(path), 200, path)
+
+    def test_aliases_are_404(self):
+        base = f"/api/quizzes/{QUIZ_ID}/slides"
+        for path in (f"{base}/", f"{base}/?attempt={self.attempt_id}", f"{base}/w01-intro/pages/003.png", f"{base}/w01-intro/pages/03.png",
+                     f"{base}/w01-intro/pages/3.png/", f"{base}//w01-intro.pdf", f"{base}/w01-intro.pdf/", f"{base}/w01-intro//pages/3.png",
+                     f"{base}/w01-intro/pages/%33.png", f"{base}/w01%2Dintro.pdf", f"/api/quizzes/{QUIZ_ID}//slides",
+                     f"/api/quizzes/%6da1-test-w01/slides", f"/api//quizzes/{QUIZ_ID}/slides", f"{base}/w01-intro/pages/0.png",
+                     f"{base}/w01-intro/pages/00001.png", f"{base}/w01-intro/pages/-3.png"):
+            self.assertEqual(self.raw(path), 404, path)
+
+    def test_page_cache_has_one_entry_per_page(self):
+        """pages/3.png et pages/003.png partageaient une entrée de cache : une seule URL valide, un seul fichier."""
+        croot = self.root / ".course-quiz" / "slides-cache"
+        shutil.rmtree(croot, True)
+        base = f"/api/quizzes/{QUIZ_ID}/slides/w01-intro/pages"
+        if shutil.which("pdftoppm"):
+            self.assertEqual(self.raw(f"{base}/3.png"), 200)
+            self.assertEqual(self.raw(f"{base}/003.png"), 404)
+            self.assertEqual(len(list(croot.glob("*/*.png"))), 1)
 
 
 class TestSlidesPdfEndpoint(SlidesServerCase):
@@ -1247,6 +1357,39 @@ class TestCachePrune(unittest.TestCase):
             self.assertEqual(removed, 4)
             self.assertEqual(sl.prune_cache(croot, limit=10 ** 9), 0)
             self.assertEqual(sl.prune_cache(croot / "absent", limit=1), 0)
+
+
+class TestCacheLimitFromEnv(unittest.TestCase):
+    """QUIZ_SLIDES_CACHE_MB non numérique levait ValueError À L'IMPORT : toutes les routes de slides répondaient 500."""
+
+    def test_valid_values(self):
+        self.assertEqual(sl.cache_limit_from_env({}), 1_000_000_000)
+        self.assertEqual(sl.cache_limit_from_env({"QUIZ_SLIDES_CACHE_MB": "250"}), 250_000_000)
+        self.assertEqual(sl.cache_limit_from_env({"QUIZ_SLIDES_CACHE_MB": " 0.5 "}), 500_000)
+        self.assertEqual(sl.cache_limit_from_env({"QUIZ_SLIDES_CACHE_MB": "0"}), 0)
+        self.assertEqual(sl.cache_limit_from_env({"QUIZ_SLIDES_CACHE_MB": ""}), 1_000_000_000)
+
+    def test_invalid_values_fall_back_and_are_logged(self):
+        import contextlib
+        import io
+        for raw in ("abc", "nan", "inf", "-5", "1e999", "10 Mo", "1,5", "0x10", "\x00"):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(sl.cache_limit_from_env({"QUIZ_SLIDES_CACHE_MB": raw}), 1_000_000_000, raw)
+            self.assertIn("QUIZ_SLIDES_CACHE_MB", err.getvalue(), raw)
+            self.assertIn("1000 Mo", err.getvalue(), raw)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            sl.cache_limit_from_env({"QUIZ_SLIDES_CACHE_MB": "abc", "QUIZ_QUIET": "1"})
+        self.assertEqual(err.getvalue(), "")                                                    # QUIZ_QUIET : pas de journal
+
+    def test_import_survives_a_bad_value(self):
+        env = {**os.environ, "QUIZ_SLIDES_CACHE_MB": "abc"}
+        env.pop("QUIZ_QUIET", None)
+        p = subprocess.run([sys.executable, "-c", "import slides; print(slides.CACHE_LIMIT)"], cwd=SKILL / "scripts",
+                           capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "1000000000"), p.stderr)
+        self.assertIn("QUIZ_SLIDES_CACHE_MB", p.stderr)
 
 
 # --------------------------------------------------------------------------- quiz.py slides
@@ -1591,25 +1734,62 @@ class TestSlidesJs(unittest.TestCase):
         buyers, three, prefixed, plain, nothing, empty, none_, unreadable, sorted_ = got
         self.assertEqual((buyers[0]["pages"], buyers[0]["prefix"], buyers[0]["ranges"], buyers[0]["clickable"]),
                          ("p10–11", None, [[10, 11]], True))
-        # le titre est celui de la note, en entier (le texte « Reread: … » d'origine reste lisible : seule la mise en page coupe)
-        self.assertEqual(buyers[0]["head"], "The Five Forces of Competition › (1/5) Bargaining power of buyers")
-        self.assertEqual(buyers[0]["label"], buyers[0]["head"] + " · p10–11")
+        # la pastille montre le DERNIER segment du chemin (sans « (1/5) »), le chemin complet est dans l'infobulle
+        self.assertEqual(buyers[0]["head"], "Bargaining power of buyers")
+        self.assertEqual(buyers[0]["label"], "Bargaining power of buyers · p10–11")
         self.assertEqual(len(buyers), 1)
-        self.assertTrue(buyers[0]["label"].startswith("The Five Forces of Competition › (1/5) Bargaining power"))
-        self.assertTrue(buyers[0]["label"].endswith(" · p10–11"))
-        self.assertIn("The Five Forces of Competition › (1/5) Bargaining power of buyers", buyers[0]["title"])
+        self.assertEqual(buyers[0]["title"], "The Five Forces of Competition › (1/5) Bargaining power of buyers — p10–11")
         self.assertEqual([(c["label"], c["ranges"]) for c in three],
                          [("Globalisation; Sustainability; Complexity · p6–9", [[6, 9]])])
         self.assertEqual([(c["prefix"], c["pages"], c["ranges"]) for c in prefixed],
                          [(None, "p6–8, p38–39", [[6, 8], [38, 39]]), ("loss", "loss p11–13", [[11, 13]])])
         self.assertTrue(all(c["label"].startswith("Optimization landscapes; Convexity · ") for c in prefixed))
         self.assertEqual(plain, [{"label": "Only a title", "head": "Only a title", "title": "Only a title", "pages": "", "prefix": None, "ranges": [],
-                                  "clickable": False}])
+                                  "clickable": False}])                                   # sans pages : le texte d'origine, sans raccourci
         self.assertEqual([c["label"] for c in nothing], ["p3"])
         self.assertEqual((empty, none_), ([], []))
         self.assertFalse(unreadable[0]["clickable"])
         self.assertEqual(unreadable[0]["label"], "x (unreadable)")                  # pages illisibles : le texte d'origine, pas perdu
         self.assertEqual(sorted_[0]["ranges"], [[10, 13], [20, 20]])
+
+    def test_short_head_keeps_the_last_segment_only(self):
+        got = run_node("""const m=require('./assets/slides.js');
+          console.log(JSON.stringify([m.shortHead('Five Forces › Buyers'), m.shortHead('A › B › (3⁄5) The C'), m.shortHead('Solo'), m.shortHead(''),
+            m.shortHead(undefined), m.shortHead(' › '), m.shortHead('x › ' + 'long '.repeat(30)).length,
+            m.chipsFor({source_ref: {heading: ['Five Forces › Buyers', 'Five Forces › Suppliers'], pages: 'p10–13'}})[0].label]))""")
+        self.assertEqual(got[:6], ["Buyers", "C", "Solo", "", "", ""])
+        self.assertLessEqual(got[6], 32)
+        self.assertEqual(got[7], "Buyers; Suppliers · p10–13")
+
+    def test_dropped_notes_say_which_pages_are_outside_the_deck(self):
+        got = run_node("""const m=require('./assets/slides.js');
+          const decks=[{id:'a',pages:37},{id:'b',pages:10}];
+          const qi={groups:[{decks:['a'],ranges:[[5,7]],dropped:['p99']},{decks:['b'],ranges:[[2,3]],dropped:['loss p40','loss p50'],prefix:'loss'},{decks:['a'],ranges:[[1,1]],dropped:[]}]};
+          console.log(JSON.stringify([m.droppedNotes(qi,decks), m.droppedNotes(qi), m.droppedNotes(null,decks), m.droppedNotes({groups:[{decks:['a'],ranges:[[1,2]]}]},decks),
+            m.unavailableText({available:true,decks},{decks:['a'],reason:'out_of_range',groups:[{decks:['a'],ranges:[],dropped:['p99']}],dropped:['p99']})]))""")
+        self.assertEqual(got[0], ["p99 is beyond this deck (37 pages)", "loss p40, loss p50 are beyond this deck (10 pages)"])
+        self.assertEqual(got[1][0], "p99 is beyond this deck")                       # deck inconnu : sans le nombre de pages
+        self.assertEqual((got[2], got[3]), ([], []))
+        self.assertEqual(got[4], "p99 is beyond this deck (37 pages).")
+
+    def test_the_window_tells_when_one_cited_range_is_outside_the_deck(self):
+        """« p5–7, p99 » : l'onglet p5–7 s'ouvre ; p99 (hors du deck de 37 pages) n'était mentionné nulle part."""
+        got = run_node(FAKE_DOM_JS + """
+          (async () => {
+            info = {available: true, decks: [{id: 'd', title: 'D', kind: 'slides', pages: 37, weeks: [1], page_offset: 0}],
+              questions: {A2: {decks: ['d'], ranges: [[5, 7]], dropped: ['p99'], groups: [{decks: ['d'], prefix: null, ranges: [[5, 7]], dropped: ['p99']}]},
+                          A3: {decks: ['d'], ranges: [[5, 7]], dropped: [], groups: [{decks: ['d'], prefix: null, ranges: [[5, 7]], dropped: []}]}}};
+            const out = [];
+            for (const id of ['A2', 'A3']) {
+              const modal = CQ.slides.open({ quiz: { id: 'z' }, question: { id, source_ref: { heading: 'x', pages: 'p5–7, p99' } }, explain: true });
+              await tick();
+              const note = ROOT.querySelector('.sl-note');
+              out.push([ROOT.querySelectorAll('.sl-tab').length, note ? note.text() : null]);
+              modal.close();
+            }
+            console.log(JSON.stringify(out));
+          })();""")
+        self.assertEqual(got, [[1, "p99 is beyond this deck (37 pages)."], [1, None]])
 
     def test_shorten_title(self):
         got = run_node("""const m=require('./assets/slides.js');
@@ -1708,7 +1888,7 @@ class TestSlidesJs(unittest.TestCase):
         self.assertEqual(got[0], ["/api/quizzes/z0/slides/d.pdf?v=abc#page=3", "/api/quizzes/z0/slides/d/pages/6.png?dpi=110&v=abc"])
         self.assertEqual(got[1][0], "/api/quizzes/z1/slides/d.pdf#page=3")
 
-    def test_chips_keep_the_whole_heading_and_each_one_is_judged_on_its_own_pages(self):
+    def test_chips_show_a_short_heading_and_each_one_is_judged_on_its_own_pages(self):
         got = run_node(FAKE_DOM_JS + """
           info = {available: true, decks: [{id: 'a', title: 'A', kind: 'slides', pages: 30, weeks: [1], page_offset: 0},
                                            {id: 'b', title: 'B', kind: 'slides', pages: 10, weeks: [1], page_offset: 0, page_prefix: 'loss'}],
@@ -1723,7 +1903,7 @@ class TestSlidesJs(unittest.TestCase):
               await tick();
               return holder;
             };
-            const view = (holder) => holder.kids.filter((k) => k.tag === 'button').map((b) => ({ off: b.cls.has('sl-off'),
+            const view = (holder) => holder.kids.filter((k) => k.tag === 'button').map((b) => ({ off: b.cls.has('sl-off'), title: b.title,
               head: (b.querySelector('.sl-t') || { text: () => null }).text(), pages: b.querySelector('.sl-p').text() }));
             const one = await decorate({ id: 'A1', source_ref: { heading: long, pages: 'p6–8; loss p40' } });
             const two = await decorate({ id: 'A2', source_ref: { heading: ['A', 'B'], pages: 'p6–8; loss p2–3' } });
@@ -1731,13 +1911,15 @@ class TestSlidesJs(unittest.TestCase):
             const bare = await decorate({ id: 'A2', source_ref: { pages: 'p6–8' } });                                  // pages sans titre
             console.log(JSON.stringify({ one: view(one), two: view(two), none: view(none), bare: view(bare), oneText: one.text(), bareText: bare.text() }));
           })();""")
-        self.assertEqual(got["one"], [{"off": False, "head": "Industry attractiveness › Profitability differs across industries", "pages": "p6–8"},
-                                      {"off": True, "head": None, "pages": "loss p40"}])           # le titre une fois, en entier ; loss p40 pointillée
+        full = "Industry attractiveness › Profitability differs across industries"
+        self.assertEqual([(c["off"], c["head"], c["pages"]) for c in got["one"]],
+                         [(False, "Profitability differs across…", "p6–8"), (True, None, "loss p40")])   # titre court, une fois ; loss p40 pointillée
+        self.assertTrue(all(full in c["title"] for c in got["one"]), got["one"])                         # le chemin complet, en infobulle
         self.assertEqual([(c["off"], c["pages"]) for c in got["two"]], [(False, "p6–8"), (False, "loss p2–3")])
         self.assertEqual(got["two"][0]["head"], "A; B")
         self.assertEqual([c["off"] for c in got["none"]], [True])
-        self.assertEqual(got["bare"], [{"off": False, "head": None, "pages": "p6–8"}])
-        self.assertTrue(got["oneText"].startswith("Reread: Industry attractiveness › Profitability differs across industries"))
+        self.assertEqual([(c["off"], c["head"], c["pages"]) for c in got["bare"]], [(False, None, "p6–8")])
+        self.assertTrue(got["oneText"].startswith("Reread: Profitability differs across…"))
 
     def test_tab_for_hint_follows_the_group_of_the_chip_not_only_the_page_numbers(self):
         """ML : la numérotation recommence à chaque deck. `loss p7–8` ne doit pas ouvrir l'onglet `p6–8` d'un autre deck."""
@@ -1803,6 +1985,72 @@ class TestSlidesJs(unittest.TestCase):
         self.assertEqual(got["out"], [False] * 7)
         self.assertEqual((got["before"], got["modals"], got["explain"]), (0, 1, True))        # seule la fenêtre `explain` s'est ouverte
         self.assertEqual(got["apiCalls"], 3)                                                  # un appel par quiz (z1, z2, z3)
+
+    def test_the_request_names_the_attempt_being_corrected(self):
+        """Le détail par question n'est donné que pour ?attempt=<id> d'une tentative du quiz : slides.js le passe (celui de
+        l'événement results:card, d'open(), ou à défaut de la page de correction) et ne mélange pas les caches."""
+        got = run_node("""
+          const urls=[]; const handlers={};
+          const node=()=>({replaceChildren(){}, classList:{add(){}}, querySelector(){return null}});
+          const CQ={on(ev,f){handlers[ev]=f;}, page:{name:'results', ctx:{attempt_id:'z@20261221-100000'}},
+                    h:{el:node, api:async(m,u)=>{urls.push(u); return {available:true,detail:true,decks:[],questions:{}};}},
+                    ui:{modal:()=>({dialog:node(), close(){}})}};
+          global.window={CQ}; global.document={};
+          require('./assets/slides.js');
+          (async()=>{
+            const q={id:'A1',source_ref:{heading:'x',pages:'p2'}};
+            const card={querySelector:()=>null};
+            handlers['results:card']({card, q, quiz:{id:'z'}, attempt:{attempt_id:'z@20261221-100000'}});   // événement de la page
+            await new Promise(r=>setTimeout(r,5));
+            await CQ.slides.load({id:'z'});                                       // sans attempt : celle de CQ.page → même cache
+            await CQ.slides.load({id:'z'}, 'z@20261221-110000');                  // une autre tentative : autre requête
+            await CQ.slides.load('z', {attempt_id:'other@20261221-100000'});     // tentative d'un AUTRE quiz : ignorée → celle de CQ.page
+            const canZ = CQ.slides.canOpen({id:'z'});
+            CQ.page={name:'take', ctx:{}};
+            await CQ.slides.load('y');                                            // pas de page de correction : aucun ?attempt
+            await CQ.slides.load('y', 'z@20261221-100000');                       // id d'un autre quiz : refusé aussi
+            console.log(JSON.stringify([urls, canZ, CQ.slides.canOpen('y')]));
+          })();""")
+        self.assertEqual(got[0], ["/api/quizzes/z/slides?attempt=z%4020261221-100000",
+                                  "/api/quizzes/z/slides?attempt=z%4020261221-110000",
+                                  "/api/quizzes/y/slides"])
+        self.assertEqual(got[1:], [True, True])
+
+    def test_chips_of_a_library_without_deck_for_this_lecture_are_shown_dotted(self):
+        """available:false / no_deck : la bibliothèque existe mais pas pour ces semaines : aucune pastille et « Reread » inerte ;
+        désormais des pastilles pointillées, dont le clic explique. Sans bibliothèque (no_manifest), erreur réseau ou réponse
+        sans détail (aucune tentative) : le texte d'origine reste tel quel."""
+        got = run_node(FAKE_DOM_JS + """
+          (async () => {
+            const q = { id: 'A1', source_ref: { heading: 'Five Forces › Buyers', pages: 'p10–13' } };
+            const run = async (reply, id) => {
+              info = reply;
+              const holder = new N('span');
+              handlers['results:card']({ card: { querySelector: () => holder }, q, quiz: { id } });
+              await tick();
+              return { buttons: holder.kids.filter((k) => k.tag === 'button').map((b) => [b.cls.has('sl-off'), b.title]), text: holder.text() };
+            };
+            const out = {};
+            out.no_deck = await run({ available: false, detail: true, reason: 'no_deck', message: 'No slides for week 2 of this quiz in the course library.', decks: [], questions: { A1: { decks: [], groups: [], reason: 'no_deck', weeks: [2] } } }, 'a');
+            out.invalid = await run({ available: false, detail: true, reason: 'invalid_manifest', message: 'manifest.json is not valid', decks: [], questions: {} }, 'b');
+            out.no_manifest = await run({ available: false, detail: true, reason: 'no_manifest', message: 'none', decks: [], questions: {} }, 'c');
+            out.error = await run({ available: false, reason: 'error', message: 'boom', decks: [], questions: {} }, 'd');
+            out.no_detail = await run({ available: true, detail: false, decks: [{ id: 'a', title: 'A', pages: 5, weeks: [2], page_offset: 0 }], questions: {} }, 'e');
+            // le clic sur une pastille pointillée ouvre la fenêtre qui dit pourquoi
+            info = { available: false, detail: true, reason: 'no_deck', message: 'No slides for week 2 of this quiz in the course library.', decks: [], questions: {} };
+            const modal = CQ.slides.open({ quiz: { id: 'a' }, question: q, explain: true });
+            await tick();
+            out.window = ROOT.text();
+            console.log(JSON.stringify(out));
+          })();""")
+        self.assertEqual([b[0] for b in got["no_deck"]["buttons"]], [True])                  # pastille pointillée
+        self.assertIn("slides not available", got["no_deck"]["buttons"][0][1])
+        self.assertEqual([b[0] for b in got["invalid"]["buttons"]], [True])
+        for name in ("no_manifest", "error", "no_detail"):
+            self.assertEqual(got[name]["buttons"], [], name)
+            self.assertEqual(got[name]["text"], "", name)                                      # texte « Reread » d'origine intact
+        self.assertIn("Slides are not available for this lecture.", got["window"])
+        self.assertIn("No slides for week 2", got["window"])
 
     def test_unavailable_text(self):
         got = run_node("""const m=require('./assets/slides.js');

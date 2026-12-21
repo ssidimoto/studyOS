@@ -35,7 +35,13 @@
 .qn [data-tone="zero"] { --tc: var(--bad); --tb: var(--bad); --tt: var(--on-ink); }
 .qn [data-tone="pending"] { --tc: var(--pending); --tb: var(--pending); --tt: var(--on-ink); }
 @supports (background: color-mix(in srgb, red, blue)) {
-  .qn [data-tone="partial"] { --tc: color-mix(in srgb, var(--mid) 90%, #000); --tb: color-mix(in srgb, var(--mid) 90%, #000); }   /* blanc lisible sur l'ambre clair */
+  /* thème clair : le blanc de la pastille ambre doit tenir 4,5:1 (WCAG AA) ; l'ambre brut en donne 3,6, à 90 % 4,4, à 80 % 5,3 */
+  .qn [data-tone="partial"] { --tc: color-mix(in srgb, var(--mid) 80%, #000); --tb: color-mix(in srgb, var(--mid) 80%, #000); }
+}
+@supports (background: color-mix(in srgb, red, blue)) {
+  @media (prefers-color-scheme: dark) {      /* thème sombre : texte sombre sur l'ambre clair, déjà 7,1:1 avec 90 % */
+    .qn [data-tone="partial"] { --tc: color-mix(in srgb, var(--mid) 90%, #000); --tb: color-mix(in srgb, var(--mid) 90%, #000); }
+  }
 }
 
 /* ---------------------------------------------------------------- pastilles : numéro en haut, glyphe en bas */

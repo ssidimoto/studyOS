@@ -764,7 +764,9 @@ class TestEndToEndSmoke(unittest.TestCase):
         self.assertEqual(next(q for c in http.get("/api/stats")[1]["semesters"][0]["courses"] for q in c["quizzes"] if q["id"] == Q1)["time_s"], 125)
 
         # 2. slides : résolution, une page PNG, le PDF en Range
-        st, info, _ = http.get(f"/api/quizzes/{Q1}/slides")
+        st, bare, _ = http.get(f"/api/quizzes/{Q1}/slides")                   # avant la correction : seulement les decks
+        self.assertEqual((st, bare["detail"], bare["questions"]), (200, False, {}))
+        st, info, _ = http.get(f"/api/quizzes/{Q1}/slides?attempt={aid}")      # la correction de la tentative : le détail par question
         self.assertEqual(st, 200)
         self.assertTrue(info["available"])
         self.assertEqual(info["questions"]["A2"]["ranges"], [[3, 4]])

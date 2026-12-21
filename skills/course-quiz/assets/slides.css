@@ -33,6 +33,7 @@
   border-radius: 7px; background: var(--card); color: var(--ink); }
 .sl-ctx { font-size: 12.5px; color: var(--mut); min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sl-pager { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--mut); }
+.sl-note { margin: 0; padding: 3px 0 3px 10px; border-left: 3px solid var(--mid); font-size: 13px; color: var(--ink); }   /* « p99 is beyond this deck (37 pages) » */
 .sl-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
 .sl-tab { border: 1px solid var(--line); background: transparent; color: var(--mut); border-radius: 8px; padding: 3px 11px;
   font: inherit; font-size: 13px; cursor: pointer; }
