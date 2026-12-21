@@ -5,6 +5,7 @@ Python standard uniquement.
 """
 import copy
 import difflib
+import functools
 import hashlib
 import json
 import math
@@ -973,20 +974,28 @@ EXPLANATION_MIN_WORDS = 12     # en dessous, une réponse modèle est trop court
 _FIG = r"(?:figure|(?:chart|graph|diagram|plot|picture|illustration|image)s?)"   # « figures » seul = des chiffres
 _SRC = r"(?:course|lecture|notes?)"                                               # pas « class » (class diagram UML)
 _FIG_FR = r"(?:figure|graphique|schéma|courbe|image|illustration)s?"
-# Règles toujours fautives : la question renvoie à un support que l'élève n'a pas.
+# « figure out », « chart out » sont des verbes (« use the data to figure out… »), pas le nom d'une figure : refusés après le nom,
+# et un « to » (ou un auxiliaire) dans la fenêtre « use the … figure » signale l'infinitif, jamais un groupe nominal
+_NOT_VERB = r"(?!(?:\s+(?:it|this|that|them))?\s+out\b(?!\s+of\b))"
+_NOUN_WINDOW = r"(?:(?!(?:to|then|can|could|will|would|should|must|may|might)\b)[\w-]+\s+){0,3}"
+# Règles toujours fautives : la question renvoie à un support que l'élève n'a pas. (Le mot « slide(s) » seul est traité à part
+# par _slide_spans : il faut distinguer le nom du verbe « to slide ».)
 LINT_SLIDE_RULES = (
-    ("slide", re.compile(r"\b(?:slides?|diapos?|diapositives?)\b(?!\s+(?:into|toward|towards|down|up|along|off|back|across"
-                         r"|past|over|out|apart|away|around|through|to)\b)", re.I)),          # le verbe « to slide » est exclu
     ("figure du cours", re.compile(rf"\b{_SRC}(?:['’]s?)?\s+{_FIG}\b", re.I)),                  # course chart, course's figure, notes' picture
     ("figure du cours", re.compile(rf"\b{_FIG}\s+(?:of|in|from|on)\s+(?:the|this|our)\s+(?:course|lecture|notes?)\b", re.I)),
     ("figure du cours", re.compile(r"\bas\s+(?:shown|seen|illustrated|depicted|drawn|plotted)\s+(?:on|in)\s+(?:the|this|our)\s+"
                                    r"(?:course|lecture)\b", re.I)),
     ("figure du cours", re.compile(r"\b(?:the|this)\s+(?:notes?|lecture|course)\s+(?:reproduces?|plots?|plotted|depicts?)\b"
                                    r"|\b(?:plotted|drawn|depicted|reproduced)\s+in\s+the\s+(?:notes?|lecture|course)\b", re.I)),
-    ("figure du cours", re.compile(rf"\b(?:la|le|les|cette|ce)\s+{_FIG_FR}\s+(?:du|de la|des)\s+(?:cours|polycopié|notes?|lecture|support"
-                                   r"|présentation)\b", re.I)),
+    # « cours » = aussi cours de bourse ou de change (« le graphique du cours de l'action », « du cours de change EUR/CHF ») :
+    # « cours de / du / des / d' … » n'est pas un renvoi (au prix de « la figure du cours de finance » non détectée)
+    ("figure du cours", re.compile(rf"\b(?:la|le|les|cette|ce)\s+{_FIG_FR}\s+(?:du|de la|des)\s+(?:cours(?!\s+(?:de|du|des|d['’])\b)"
+                                   r"|polycopié|notes?|lecture|support|présentation)\b", re.I)),
+    # figure ou page numérotée : « Figure 3 », « Fig. 2 », « p. 12 », « on page 12 » (Fig en majuscule : « fig » = fruit)
+    ("figure numérotée", re.compile(r"(?-i:\bFig(?:ure)?s?\b\.?)\s*\d|\bfig\.\s*\d", re.I)),
+    ("page du cours", re.compile(r"\bpp?\.\s*\d|\b(?:on|at|see|from|sur|voir|à)\s+pages?\s+\d", re.I)),
 )
-# Règles qui ne s'appliquent qu'en l'absence de données dans l'énoncé (tableau Markdown ou bloc ``` dans prompt/context) :
+# Règles qui ne s'appliquent qu'en l'absence de données dans l'énoncé (tableau Markdown ou ligne de relations dans prompt/context) :
 # « the chart below » est légitime si le tableau est là.
 LINT_FIGURE_RULES = (
     ("figure sans données", re.compile(r"\bon\s+the\s+(?:figure|chart|diagram)\b", re.I)),
@@ -996,11 +1005,40 @@ LINT_FIGURE_RULES = (
     ("figure sans données", re.compile(rf"\b(?:la|le|cette|ce)\s+{_FIG_FR}\s+ci-(?:dessus|dessous)\b", re.I)),
     ("figure sans données", re.compile(r"\b(?:in|on|from|of)\s+the\s+(?-i:(?:[A-Z][\w&'’-]*\s+){1,3})(?:figure|chart|diagram)\b", re.I)),
     ("figure sans données", re.compile(r"\b(?:using|use|apply|applying|reading|read|refer(?:ring)?\s+to|according\s+to|based\s+on|from)\s+"
-                                       r"(?:the|this)\s+(?:[\w-]+\s+){0,3}(?:figure|chart|diagram)\b", re.I)),
+                                       rf"(?:the|this)\s+{_NOUN_WINDOW}(?:figure|chart|diagram)\b{_NOT_VERB}", re.I)),
     ("figure sans données", re.compile(rf"\b(?:sur|dans)\s+(?:la|le|cette|ce)\s+{_FIG_FR}\b", re.I)),
+    # position sur la page : « the graph on the left », « le graphique de droite »
+    ("figure sans données", re.compile(r"\b(?:figure|chart|graph|diagram|plot|picture|image)s?\s+(?:on|at|to)\s+the\s+"
+                                       r"(?:left|right|top|bottom)\b"
+                                       r"|\b(?:figure|graphique|schéma|diagramme|courbe|image)s?\s+(?:de|à)\s+(?:gauche|droite)\b", re.I)),
 )
-# « données » d'un énoncé : ligne de tableau Markdown, ligne de relations (A → B, flèche Unicode ou ->) ou bloc de code
-_DATA = re.compile(r"^\s*\|.*\|.*$|^.*(?:→|⇒|↔|->).*$|```", re.MULTILINE)
+# « données » d'un énoncé : ligne de tableau Markdown ou ligne de relations (A → B, flèche Unicode ou ->). Un bloc de code
+# multiligne n'en est pas une (la page n'affiche pas les blocs de code, question-design.md § 9) : _FENCE les retire d'abord.
+_DATA = re.compile(r"^\s*\|.*\|.*$|^.*(?:→|⇒|↔|->).*$", re.MULTILINE)
+_FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
+# Le mot « slide(s) » : un nom (renvoi à un support), sauf le verbe « to slide » (« the curve slides to the left »), reconnu à
+# un mot de direction qui suit. « slides » au pluriel précédé d'un déterminant, d'une préposition ou d'un mot-source
+# (« the slides to answer », « lecture slides to the notes », « on the slides up to week 4 ») reste un nom, même suivi d'un mot de direction.
+_SLIDE_WORD = re.compile(r"\b(?:slides?|diapos?|diapositives?)\b", re.I)
+_SLIDE_MOTION = re.compile(r"\s+(?:into|toward|towards|down|up|along|off|back|across|past|over|out|apart|away|around|through|to)\b", re.I)
+_NOUN_CUE = re.compile(r"(?:\b(?:the|these|those|our|your|my|his|her|its|their|some|any|all|no|each|every|several|many|few|more|other"
+                       r"|both|lecture|course|class|week|see|on|in|from|of|per|via|using|use)|\d|['’]s?)\s*$", re.I)
+# Mentions qui ne sont PAS un renvoi au cours : le nom propre « Google Slides » et le scénario où quelqu'un prépare ou présente
+# des slides (« The consultant presents slides at the board meeting ») ; masqués avant l'analyse (mêmes positions)
+_NOT_COURSE = re.compile(r"\bGoogle\s+Slides?\b"
+                         r"|\b(?:present(?:s|ed|ing)?|prepar(?:e|es|ed|ing)|creat(?:e|es|ed|ing)|build(?:s|ing)?|built"
+                         r"|design(?:s|ed|ing)?|draft(?:s|ed|ing)?)\s+(?:(?:some|new|his|her|their|its|several|\d+)\s+)?slides\b",
+                         re.I)
+
+
+def _slide_spans(text):
+    """Positions des mots slide(s) / diapo(s) qui renvoient à un support (le nom), pas au verbe « to slide »."""
+    out = []
+    for m in _SLIDE_WORD.finditer(text):
+        if _SLIDE_MOTION.match(text, m.end()) and not (m.group().lower() == "slides" and _NOUN_CUE.search(text[:m.start()])):
+            continue
+        out.append(m.span())
+    return out
 
 
 def _question_texts(q):
@@ -1021,27 +1059,36 @@ def _excerpt(text, start, end, pad=28):
     return ("… " if a > 0 else "") + " ".join(text[a:b].split()) + (" …" if b < len(text) else "")
 
 
-def lint_slides(q):
-    """Renvois d'une question à une slide ou à une figure du cours, dans prompt / context / options :
-    [(champ, [extraits…])]. Voir LINT_SLIDE_RULES / LINT_FIGURE_RULES."""
-    if not isinstance(q, dict):
-        return []
-    texts = _question_texts(q)
-    has_data = any(_DATA.search(t) for name, t in texts if name in ("prompt", "context"))
+@functools.lru_cache(maxsize=8192)
+def _lint_texts(texts):
+    """Cœur de lint_slides, mémoïsé : `texts` = ((champ, texte), …) d'UNE question (tuple, donc hachable). Renvoie
+    ((champ, (extrait, …)), …). Le serveur recalcule validate() (donc le lint, dont il jette les avertissements) à chaque
+    index() : sans cache, les ~13 expressions rationnelles sur tous les textes doublaient le coût de index() ; avec lui,
+    seule une question modifiée est réanalysée."""
+    has_data = any(_DATA.search(_FENCE.sub("", t)) for name, t in texts if name in ("prompt", "context"))
     rules = LINT_SLIDE_RULES + (() if has_data else LINT_FIGURE_RULES)
     found = []
     for name, text in texts:
-        spans = sorted(m.span() for _label, rx in rules for m in rx.finditer(text))
+        masked = _NOT_COURSE.sub(lambda m: " " * len(m.group()), text)       # mêmes positions : les extraits restent ceux du texte
+        spans = sorted(_slide_spans(masked) + [m.span() for _label, rx in rules for m in rx.finditer(masked)])
         merged = []
         for a, b in spans:                                   # plusieurs règles sur le même passage : un seul extrait
             if merged and a < merged[-1][1]:
                 merged[-1][1] = max(merged[-1][1], b)
             else:
                 merged.append([a, b])
-        hits = list(dict.fromkeys(_excerpt(text, a, b) for a, b in merged))
+        hits = tuple(dict.fromkeys(_excerpt(text, a, b) for a, b in merged))
         if hits:
             found.append((name, hits))
-    return found
+    return tuple(found)
+
+
+def lint_slides(q):
+    """Renvois d'une question à une slide ou à une figure du cours, dans prompt / context / options :
+    [(champ, [extraits…])]. Voir LINT_SLIDE_RULES / LINT_FIGURE_RULES."""
+    if not isinstance(q, dict):
+        return []
+    return [(name, list(hits)) for name, hits in _lint_texts(tuple(_question_texts(q)))]
 
 
 def lint_explanation(q):

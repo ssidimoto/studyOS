@@ -200,7 +200,7 @@ L'étudiant ne voit ni les slides ni les figures de la note, et décrire une ima
 
 **Interdit** (`quiz.py validate` en détecte une partie, voir `schema.md` : les renvois à une slide ou à une figure sont des erreurs en `content_style` 2) :
 
-- renvoyer à un support que l'étudiant n'a pas : « the chart on the slide », « in the course figure », « as shown on the slides », « the course's graph », « la figure du cours », « the figure above » sans données ;
+- renvoyer à un support que l'étudiant n'a pas : « the chart on the slide », « in the course figure », « as shown on the slides », « the course's graph », « la figure du cours », « the figure above » sans données, une figure ou une page numérotée (« Figure 3 », « p. 12 ») ;
 - demander de décrire ou de reconnaître ce qu'une image montre : « which curve is shown on p. 12 ? », « what does the bar chart show ? » ;
 - demander de retrouver une valeur lue sur une figure, ou la forme, les axes, les couleurs, la légende d'un graphique ;
 - proposer des options qui n'ont de sens qu'avec l'image ;

@@ -205,6 +205,23 @@ class TestLintSlides(unittest.TestCase):
         "Dans les slides, quel exemple illustre la différenciation ?",
         "Quelle courbe est tracée dans le graphique du cours ?",
         "Que montre la figure ci-dessous ?",
+        # « slides » nom suivi d'un mot de direction : ce n'est pas le verbe « to slide »
+        "Use the slides to answer: which force is strongest?",
+        "Compare the lecture slides to the notes.",
+        "According to the slides up to week 4, which force is positive?",
+        "On the slides to the left, the leader has a lower cost.",
+        "See the slides over the break, then answer.",
+        # figures et pages numérotées, position sur la page
+        "Which curve is shown on p. 12 of the lecture?",
+        "As shown on page 12, the leader keeps a margin.",
+        "Look at Figure 3 in the notes and say which model fits better.",
+        "In Figure 2, which firm has the largest margin?",
+        "In Fig. 2, which firm leads?",
+        "Which of the following does the graph on the left show?",
+        "Dans le graphique de droite, quelle entreprise gagne ?",
+        "Use the following figure to find the leader.",
+        "Using the performance figure and the cost curve, decide.",
+        "Prepare the slides for the exam.",
     )
     NEGATIVES = (
         "The iterates slide into the saddle point, so only the second weight moves.",       # verbe « to slide » (ml B9)
@@ -228,6 +245,26 @@ class TestLintSlides(unittest.TestCase):
         "Lecture notes are not the exam.",
         "What conclusion does the note draw from it?",                                      # « draw a conclusion », pas un dessin
         "The notes describe three generic strategies.",
+        # le VERBE « to figure (out) », après « use the … » (faux positif de la règle « use the 0-3 mots figure »)
+        "Use the data given to figure out which firm has the highest margin.",
+        "Use the formula to figure out the break-even quantity when fixed costs are 100 and the margin is 4.",
+        "Use the margin and then figure out the price.",
+        "Using the table to figure whether the firm should enter, compute the margin.",
+        "Use the three numbers below to chart out a plan.",
+        "Based on the numbers, you can figure it out.",
+        # produit ou scénario, pas un renvoi au cours
+        "Google Slides lets a team co-edit decks; which collaboration risk does this illustrate?",
+        "The consultant presents slides at the board meeting. Which bias is at work?",
+        "The consultant presents slides to the board.",
+        "The consultant prepared new slides for the client; which bias is at work?",
+        # « cours » de bourse ou de change, pas le cours magistral
+        "Le graphique du cours de l'action Tesla montre une baisse de 20 %. Quelle est la conséquence pour le coût du capital ?",
+        "La courbe du cours de change EUR/CHF a baissé : que devient le prix des importations ?",
+        # « p. », « page », « Fig » qui n'ont rien d'une référence
+        "A landing page 3 clicks from the homepage converts less. Why?",
+        "Round the figure 3.5 to the nearest integer.",
+        "Which fig is ripe? The fig 3 is.",
+        "The probability is approx. 5 times larger. Stop. 5 minutes later it is smaller.",
     )
 
     @staticmethod
@@ -270,7 +307,10 @@ class TestLintSlides(unittest.TestCase):
         self.assertTrue(self.hits("Which firm leads on the chart below?"))
         self.assertEqual(self.hits("Which firm leads on the chart below?", context=table), [])
         self.assertEqual(self.hits("Which firm leads on the chart below?\n\n" + table), [])
-        self.assertEqual(self.hits("Which firm leads in the diagram below?", context="```\nA -> B\n```"), [])
+        # un bloc de code multiligne n'est PAS une donnée (§9 : la page ne l'affiche pas), même avec une flèche à l'intérieur
+        self.assertTrue(self.hits("Which firm leads in the diagram below?", context="```\nA -> B\n```"))
+        self.assertTrue(self.hits("Which firm leads in the diagram below?", context="```\nA B\n```"))
+        self.assertEqual(self.hits("Which firm leads in the diagram below?", context="```\nx\n```\n`A → B → C`"), [])
         # un renvoi à un support DU COURS reste une faute même avec des données : on ne pointe pas la figure d'origine
         self.assertTrue(self.hits("In the course chart (data below), which firm leads?", context=table))
         # le tableau doit être dans prompt ou context, pas dans une option
@@ -286,6 +326,46 @@ class TestLintSlides(unittest.TestCase):
         self.assertEqual(self.hits(prompt + "\nSupplier ⇒ Producer"), [])
         self.assertTrue(self.hits(prompt, context="Three firms sell the same product."))        # du texte seul ne suffit pas
         self.assertTrue(self.hits("In the course diagram, which node is the bottleneck?", context="A → B"))   # support du cours : toujours faute
+
+    def test_numbered_figures_and_pages_are_faults_even_with_data(self):
+        """« Figure 2 » et « p. 12 » nomment l'image d'origine, que l'énoncé doive se suffire ou non (§9 : « slide data »)."""
+        table = "| Firm | Unit cost |\n|---|---|\n| A | 4 |\n| B | 6 |"
+        for text in ("In Figure 2, which firm has the largest margin?", "Which curve is shown on p. 12 of the lecture?"):
+            self.assertTrue(self.hits(text), text)
+            self.assertTrue(self.hits(text, context=table), text)
+
+    def test_position_on_the_page_needs_data(self):
+        table = "| Firm | Unit cost |\n|---|---|\n| A | 4 |\n| B | 6 |"
+        self.assertTrue(self.hits("Which of the following does the graph on the left show?"))
+        self.assertEqual(self.hits("Which of the following does the graph on the left show?", context=table), [])
+
+    def test_plural_slides_noun_is_a_hit_but_the_verb_is_not(self):
+        """« slides » + to/up/over… : nom si un déterminant, une préposition ou un mot-source le précède, verbe sinon."""
+        self.assertTrue(self.hits("Use the slides to answer."))
+        self.assertTrue(self.hits("The firm's slides to the board are wrong."))
+        self.assertEqual(self.hits("The demand curve slides to the left."), [])
+        self.assertEqual(self.hits("Net income slides up to 4 % when costs rise."), [])
+        self.assertEqual(self.hits("Prices slide down to the floor price."), [])
+        self.assertTrue(self.hits("Slide 12 shows a cost curve."))                    # « Slide 12 » : nom, sans mot de direction
+
+    def test_not_course_mentions_are_masked_without_hiding_real_hits(self):
+        (field, excerpts), = self.hits("Google Slides is popular. As shown on the slides, the leader keeps a margin.")
+        self.assertEqual(field, "prompt")
+        self.assertEqual(len(excerpts), 1)
+        self.assertIn("on the slides", excerpts[0])
+        self.assertEqual(self.hits("Google Slides is popular, and the consultant presents slides at the board meeting."), [])
+        self.assertTrue(self.hits("The consultant presents the slides of the course."))      # « the slides » reste un renvoi
+
+    def test_lint_slides_is_memoised_and_returns_fresh_lists(self):
+        q = {"id": "A1", "prompt": "Memo test: as shown on the slides, which firm leads? (unique text 5c1f)"}
+        before = ql._lint_texts.cache_info()
+        first = ql.lint_slides(q)
+        first[0][1].append("mutated")                                    # le cache ne doit pas être modifiable par l'appelant
+        second = ql.lint_slides(dict(q))
+        self.assertEqual(len(second[0][1]), 1)
+        after = ql._lint_texts.cache_info()
+        self.assertEqual(after.misses - before.misses, 1)
+        self.assertGreaterEqual(after.hits - before.hits, 1)
 
     def test_messages_are_tagged_and_documented(self):
         quiz = style2_quiz()
@@ -597,6 +677,15 @@ class TestCliValidate(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout)
         self.assertIn("ERREUR: question A1 › prompt: lint slides", res.stdout)
         self.assertIn("1 erreur(s)", res.stdout)
+
+    def test_style2_verb_figure_out_is_not_a_slide_reference(self):
+        """Faux positif signalé en revue : « Use the formula to figure out… » donnait une erreur et exit 1 sans --no-lint."""
+        quiz = style2_quiz()
+        q_by_id(quiz, "B2")["prompt"] = ("Use the formula to figure out the break-even quantity when fixed costs are 100 "
+                                         "and the margin is 4.")
+        res = run_cli("validate", self.write(quiz), "--no-note")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertNotIn("lint slides", res.stdout)
 
     def test_style2_short_explanation_exit_1(self):
         quiz = base.fixture()
