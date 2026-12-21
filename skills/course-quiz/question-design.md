@@ -104,7 +104,7 @@ La partie se passe sans la partie Concept : une question ne renvoie jamais à «
 
 - **Critères.** De 2 à 5 critères **atomiques et observables** dans un texte, 1–2 pt chacun. Chaque critère porte sur une **idée** : « Identifies that high switching costs raise supplier power », pas « uses the word *switching* ».
 - **Pas de points négatifs.** Pour une erreur de fond typique, rédiger le critère positivement : « Does not confuse X with Y; states that… ».
-- **Réponse modèle.** `model_answer` coche **tous** les critères, respecte `max_words`, et reste rédigée comme une vraie bonne copie d'examen. Elle reste obligatoire dans le JSON : le correcteur IA et le test à l'aveugle (`grade`) s'en servent. En `content_style` 2, l'étudiant ne la voit plus : il lit l'`explanation`, qui reprend chacun de ses points (§10).
+- **Réponse modèle.** `model_answer` coche **tous** les critères, respecte `max_words`, et reste rédigée comme une vraie bonne copie d'examen. Elle reste obligatoire dans le JSON : le correcteur IA (`autograde.py`, comme la correction manuelle) la lit pour noter ; `quiz.py grade` ne s'en sert pas (il ne compare que la clé des questions automatiques). En `content_style` 2, l'étudiant ne la voit plus : il lit l'`explanation`, qui reprend chacun de ses points (§10).
 - **Limite de mots.** `max_words` réaliste : ~40–60 pour un `open` Concept, ~80–150 en Approfondir, ~40–60 pour une justification de `tf`.
 - **Somme.** Les points des critères valent exactement `points`, ou `points − verdict_points` pour un `tf`.
 
@@ -247,7 +247,7 @@ Tout nouveau quiz porte `"content_style": 2` (écrit par `skeleton`). La page de
 - se lit sans la `model_answer` ni le barème sous les yeux : elle ne renvoie ni à « r2 » ni à « the model answer » ;
 - n'est **pas plus courte** que la `model_answer` : elle peut ajouter l'erreur typique ou le lien avec le cours, jamais retrancher un point. Le lint refuse une explication de moins de 70 % des mots de la réponse modèle.
 
-`model_answer` reste **obligatoire** dans le JSON (correcteur IA, `grade`), mais n'est plus affichée.
+`model_answer` reste **obligatoire** dans le JSON (lue par le correcteur IA), mais n'est plus affichée. Si le correcteur IA ou le test à l'aveugle fait élargir un critère, la `model_answer` **et** l'`explanation` sont mises à jour avec lui : l'une comme l'autre doivent continuer à couvrir chaque critère.
 
 **Exemple** (la question du §9). `model_answer` :
 

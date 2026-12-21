@@ -69,7 +69,8 @@ class TestCheckLabel(unittest.TestCase):
     VALID = ("W01", "W01-W02", "W01-W07-terms", "W01-W11-weak", "W08-W11-terms", "W01-W03-W05", "W01-v2", "W02-v10",
              "mon-quiz", "Week 3 draft", "Révision", "slides2", "my-slides", "x" * ql.MAX_LABEL)
     INVALID = ("a/slides", "x/../y", "..", ".", "../../etc", "/abs", "slides/../W01", "a\\b", "a\x00b", "a\nb", "a\tb", "",
-               "   ", "W01 ", " W01", "W01.", "x" * (ql.MAX_LABEL + 1), "!!!", "…", None, 3, ["W01"], b"W01")
+               "   ", "W01 ", " W01", "W01.", "x" * (ql.MAX_LABEL + 1), "!!!", "…", None, 3, ["W01"], b"W01",
+               "slides\u200b", "W01\u200b", "\u202eW01", "W\u00a001", "W01\u2028", "W01\ufeff", "a\u200db")
     RESERVED = ("slides", "SLIDES", "Slides", ".trash", ".hidden", ".cheatsheet-history", "cheatsheet", "Cheatsheet-W01")
 
     def test_valid_labels_pass(self):
@@ -386,6 +387,21 @@ class TestLintSlides(unittest.TestCase):
         self.assertIsNone(ql.lint_explanation(None))
 
 
+class TestDocsMatchCode(unittest.TestCase):
+    def test_schema_documents_the_word_regex_of_the_explanation_lint(self):
+        """schema.md décrit les « mots » du lint d'explication avec la vraie expression (accents sans × ni ÷)."""
+        schema = (HERE.parent / "schema.md").read_text(encoding="utf-8")
+        self.assertIn(f"`{ql.WORD.pattern}`", schema)
+        self.assertNotIn("À-ÿ]+`", schema)
+
+    def test_docs_do_not_claim_quiz_grade_reads_the_model_answer(self):
+        """Seul le correcteur IA lit model_answer : `quiz.py grade` (cmd_grade) ne la lit jamais."""
+        self.assertNotIn("model_answer", re.search(r"def cmd_grade.*?\ndef ", QUIZ_PY.read_text(encoding="utf-8"), re.S).group())
+        for name in ("schema.md", "question-design.md"):
+            doc = (HERE.parent / name).read_text(encoding="utf-8")
+            self.assertNotRegex(doc, r"model_answer[^\n]{0,60}`(?:quiz\.py )?grade`|correcteur IA, `(?:quiz\.py )?grade`", name)
+
+
 class TestLintExplanation(unittest.TestCase):
     @staticmethod
     def open_q(n_model, n_expl, qtype="open"):
@@ -687,6 +703,24 @@ class TestCliValidate(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout)
         self.assertNotIn("lint slides", res.stdout)
 
+    def test_missing_content_style_is_announced(self):
+        """Un quiz qui a perdu content_style repasse en ancien format : la CLI le dit (exit 0, avertissements seulement)."""
+        quiz = style2_quiz()
+        q_by_id(quiz, "A1")["prompt"] = SLIDE_PROMPT
+        del quiz["content_style"]
+        res = run_cli("validate", self.write(quiz), "--no-note")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertIn("Format de contenu : content_style absent = ancien format", res.stdout)
+        self.assertIn('"content_style": 2', res.stdout)
+        self.assertNotIn("Lint content_style 2", res.stdout)
+        quiz["content_style"] = 1
+        self.assertIn("content_style 1 = ancien format", run_cli("validate", self.write(quiz), "--no-note").stdout)
+
+    def test_style2_quiz_never_prints_the_old_format_notice(self):
+        res = run_cli("validate", self.write(style2_quiz()), "--no-note")
+        self.assertNotIn("Format de contenu", res.stdout)
+        self.assertIn("règles « slides » et « explication » en erreurs", res.stdout)
+
     def test_style2_short_explanation_exit_1(self):
         quiz = base.fixture()
         quiz["content_style"] = 2
@@ -722,7 +756,9 @@ class TestCliValidate(unittest.TestCase):
 
 
 class TestRealQuizzes(unittest.TestCase):
-    """Non-régression sur les quiz réels (quiz.json seuls, COPIÉS dans une racine temporaire ; la source n'est jamais modifiée)."""
+    """Non-régression sur les quiz réels : les quiz.json de `ql.EPFL_ROOT` (QUIZ_ROOT, par défaut ~/Documents/EPFL) sont
+    LUS puis COPIÉS dans une racine temporaire ; la source n'est jamais modifiée. Seul test de ce fichier qui dépend des
+    données vivantes de l'utilisateur : ignoré s'il n'y en a aucune (les autres tests utilisent tests/fixture-quiz.json)."""
 
     @classmethod
     def setUpClass(cls):

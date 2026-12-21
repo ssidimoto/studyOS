@@ -108,7 +108,7 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 | Surface | `content_style: 2` | absent ou `1` |
 |---|---|---|
 | `explanation` d'un `open` / `tf` justifié | correction **autonome** : reprend, dans l'ordre du barème, chaque critère et chaque point de `model_answer`, sans répétition | explication distincte de la réponse modèle |
-| `answer.model_answer` | **obligatoire** (correcteur IA, `quiz.py grade`) mais **jamais affichée** à l'étudiant : ni dans `correction.md` (`render.py`, le barème reste), ni dans la page de correction | affichée (tiroir « Model answer », `correction.md`) |
+| `answer.model_answer` | **obligatoire** (lue par le correcteur IA, `autograde.py` et la correction manuelle ; `quiz.py grade` et le serveur ne la lisent pas pour noter) mais **jamais affichée** à l'étudiant : ni dans `correction.md` (`render.py`, le barème reste), ni dans la page de correction (contrat côté page : `resultCard` masque le tiroir « Model answer » quand `quiz.content_style === 2`, livré par la fonctionnalité result-card, à vérifier à l'intégration) | affichée (tiroir « Model answer », `correction.md`) |
 | `quiz.md`, `student_view` | inchangés (`student_view` transmet `content_style`) | — |
 | lint (ci-dessous) | **erreurs** avec `lint=True`, avertissements sinon | **avertissements** seulement |
 
@@ -118,7 +118,7 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 |---|---|---|
 | `lint slides` | `prompt`, `context`, textes des options (**jamais** `explanation`, `option_feedback`, `model_answer`, barème ni `coverage.skipped`, qui peuvent citer une slide) | renvoi à un support du cours (liste 1 ci-dessous) |
 | `lint slides` « sans données » | mêmes champs, **sauf** si `prompt` ou `context` contient des données : ligne de tableau Markdown ou ligne de relations (`A → B`, `->`, y compris en code inline). Un bloc de code multiligne (```` ``` ````) n'en est **pas** une : la page ne l'affiche pas (`question-design.md` §9) et il est ignoré avant ce test | figure ou graphique cité sans que rien ne le décrive (liste 2) |
-| `lint explication` | `open` et `tf` avec `justify` ; `content_style: 2` seulement ; `model_answer` d'au moins 12 mots | `explanation` de **moins de 70 %** des mots de `model_answer` (mots = `[0-9A-Za-zÀ-ÿ]+`) ; ratio de longueur uniquement, aucune recherche de termes clés ; aucune règle dans l'ancien format, où une explication courte est normale |
+| `lint explication` | `open` et `tf` avec `justify` ; `content_style: 2` seulement ; `model_answer` d'au moins 12 mots | `explanation` de **moins de 70 %** des mots de `model_answer` (mots = `[0-9A-Za-zÀ-ÖØ-öø-ÿ]+`, soit les lettres latines accentuées sans `×` ni `÷`, `quizlib.WORD`) ; ratio de longueur uniquement, aucune recherche de termes clés ; aucune règle dans l'ancien format, où une explication courte est normale |
 
 Motifs (insensibles à la casse ; fr et en) :
 

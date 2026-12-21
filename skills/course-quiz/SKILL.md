@@ -121,6 +121,8 @@ $Q validate "<dossier du quiz>/quiz.json"
 - la part de la partie Approfondir dans le total ;
 - la compatibilité avec les tentatives existantes.
 
+**Un quiz généré doit afficher la ligne `Lint content_style 2 : règles « slides » et « explication » en erreurs.`** Si la commande affiche à la place `Format de contenu : content_style absent…`, le champ a disparu à la réécriture du `quiz.json` : le rétablir (`"content_style": 2`, jamais retiré à la main) avant de continuer, sinon le quiz repasse en ancien format et plus aucune règle de contenu n'est une erreur.
+
 **Critère d'arrêt.** Corriger et relancer jusqu'à **0 erreur**. Chaque avertissement est soit corrigé, soit assumé explicitement dans le rapport (par ex. une section mince volontairement non couverte → `coverage.skipped`).
 
 ### 7. Rendu, puis test à l'aveugle
@@ -152,7 +154,7 @@ $Q grade "<dossier du quiz>/quiz.json" <scratchpad>/blind.json
 - **question triviale** → la durcir ou la supprimer ;
 - **renvoi à une slide ou à une figure absente** → écrire les données dans le `context` (tableau, valeurs, *Fictional case*) et reformuler en question d'interprétation (§9), ou supprimer.
 
-**Questions à barème.** Vérifier qu'une réponse juste mais formulée autrement (celle de l'agent) obtiendrait ses points. Sinon, élargir les critères.
+**Questions à barème.** Vérifier qu'une réponse juste mais formulée autrement (celle de l'agent) obtiendrait ses points. Sinon, élargir les critères, puis mettre à jour la `model_answer` **et** l'`explanation` : en `content_style` 2 l'explication est la correction lue seule, et elle doit continuer à couvrir chaque critère (barème, `model_answer` et explication restent alignés).
 
 Revalider, puis relancer `render`.
 
@@ -194,7 +196,7 @@ Dès qu'une tentative contenant des réponses rédigées est soumise (questions 
 - **Appel** : `claude -p` sans aucun outil (`--tools ""`, `--strict-mcp-config`, sans session gardée), dossier de travail neutre, prompt sur stdin construit par le serveur : énoncés, barèmes, réponses modèles, explications, réponses de **cette** tentative et section de la note (≤ 60 000 caractères). Pas de bilan.
 - **Règles** : celles de « 3. Noter » ci-dessous. Sortie lue au fil de l'eau : un bloc texte par question (`@@@ B2` / `CRITERES: r1, r3` / feedback / `@@@ FIN B2`, format dans `schema.md`).
 - **Écriture** : question par question, dès que son bloc est complet (couche `claude` de cette question, statut `reviewed`, pas de `claude_review`), sous le verrou du serveur, après relecture du fichier : une question déjà notée entre-temps n'est pas réécrite. Questions manquantes → un second appel pour celles-là seulement, puis échec (le reste reste noté).
-- **Page** : barre de progression « Claude is grading B3… 2 / 5 », chaque carte se remplit dès que sa note arrive (texte de Claude avec une barre violette ; barème ✓/✗, bonne réponse et réponse modèle repliée avec une barre sauge). Plus d'auto-correction au barème. En cas d'échec : « Retry » pour les questions restantes ; tentative ancienne ou serveur relancé : « Have Claude grade it » (`POST /api/attempts/<id>/review`).
+- **Page** : barre de progression « Claude is grading B3… 2 / 5 », chaque carte se remplit dès que sa note arrive (texte de Claude avec une barre violette ; barème ✓/✗, bonne réponse et, pour un quiz sans `content_style: 2`, réponse modèle repliée avec une barre sauge ; en `content_style` 2 l'explication complète tient lieu de réponse modèle). Plus d'auto-correction au barème. En cas d'échec : « Retry » pour les questions restantes ; tentative ancienne ou serveur relancé : « Have Claude grade it » (`POST /api/attempts/<id>/review`).
 - **Une relance ne renote jamais** une question déjà notée par Claude ; une review complète (`claude_review`) bloque toute relance (409) : elle effacerait les `override_auto` d'une correction manuelle.
 - **Variables** : `QUIZ_AUTOGRADE=0` (pas de correction à la soumission, le bouton reste), `QUIZ_GRADE_MODEL` (défaut `sonnet`), `QUIZ_GRADE_TIMEOUT` (défaut 300 s), `QUIZ_GRADE_MAX_PROCS` (corrections simultanées, défaut 2).
 
