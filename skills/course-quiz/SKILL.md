@@ -46,6 +46,16 @@ $Q locate corpstrat
 
 Affiche le dossier du cours, la MOC et les notes, avec leurs semaines détectées. S'il y a plusieurs cours ou plusieurs notes plausibles, ou aucun : **demander** à l'utilisateur.
 
+La ligne `slides :` donne l'état de la bibliothèque de slides du cours (`<cours>/quizzes/slides/`, copies uniformes des PDF + `manifest.json` ; voir `schema.md`, « Slides du cours ») : les decks par semaine, et les semaines de la note **sans slides**. Elle sert à la correction : chaque `source_ref` du quiz devient un lien qui ouvre les pages. Une semaine sans slides ne bloque rien (la ligne « Reread » reste du texte) ; pour l'ajouter :
+
+```bash
+$Q slides scan corpstrat                          # PDF du dossier du cours, semaine devinée, déjà dans la bibliothèque ?
+$Q slides add corpstrat <pdf> --week 2            # copie sous quizzes/slides/ + manifest.json (--offset, --prefix, --headings…)
+$Q slides list corpstrat
+```
+
+Ne choisir que les PDF de la semaine (la version annotée d'un deck seulement si l'utilisateur la veut). `--offset k` si les pages citées par la note ne sont pas les pages du PDF (page PDF = page citée + k) ; plusieurs PDF pour une semaine : `--headings` (titres de la note servis par chacun), et `--prefix` si la note préfixe ses pages (`loss p11–13`).
+
 ### 2. Extraire et lire la section
 
 ```bash
@@ -90,11 +100,11 @@ $Q skeleton "<dossier du cours>" "<note>" --week 2 --lang en \
 # note sans # Week : --lines 210-486 --as-week 2
 ```
 
-**Ce que produit la commande.** Elle choisit le dossier (`W02`, ou `W02-v2` si `W02` a déjà des tentatives) et écrit `quiz.json` avec les métadonnées, la source, le hash, des listes `keywords` et `themes` vides et les titres des deux parties (Concept, Approfondir). Elle refuse d'écraser un `quiz.json` existant. Dans ce cas, **demander** à l'utilisateur : remplacer (`--force`, seulement s'il n'y a aucune tentative) ou créer une nouvelle version (`--label W02-v2`).
+**Ce que produit la commande.** Elle choisit le dossier (`W02`, ou `W02-v2` si `W02` a déjà des tentatives) et écrit `quiz.json` avec les métadonnées, la source (dont `source.slides`, les decks de slides des semaines : les pages citées dans `source_ref.pages` sont des pages **de la note**, `page_offset` du manifest fait le reste), le hash, des listes `keywords` et `themes` vides et les titres des deux parties (Concept, Approfondir). Elle refuse d'écraser un `quiz.json` existant. Dans ce cas, **demander** à l'utilisateur : remplacer (`--force`, seulement s'il n'y a aucune tentative) ou créer une nouvelle version (`--label W02-v2`).
 
 **Remplir le squelette.** Lire le squelette, puis écrire le `quiz.json` complet avec Write, en suivant le plan de l'étape 4 :
 
-- ne pas toucher aux champs `id`, `course`, `scope` et `source` ;
+- ne pas toucher aux champs `id`, `course`, `scope` et `source` (`source.slides` : les decks de la bibliothèque de slides qui couvrent les semaines, écrit par `skeleton` ; vide si le cours n'en a pas) ;
 - remplir `keywords` et `themes` (chaque thème avec ses `concepts`) ;
 - ajouter `concepts`, `questions` (chacune avec son `theme`) et `coverage.skipped` ;
 - **doubler chaque backslash LaTeX** (`\\frac`, `\\nabla`, `\\theta`) et écrire les montants `\\$`.
