@@ -76,6 +76,11 @@ assert.strictEqual(md(E("div", { class: "opt-row opt-ok" }, E("div", { class: "o
   E("span", { class: "opt-side", "aria-hidden": "true" }, E("span", { class: "opt-truth f" }, "False")))), "**d)** Delta");
 assert.strictEqual(md(E("span", { class: "sr-only" }, "screen reader only"), "kept"), "kept");
 
+// ---- carte entière d'une question ouverte : le compteur de mots du champ de réponse (« 0 / 130 words ») est de l'interface, pas du contenu
+assert.strictEqual(md(E("section", { class: "qq type-open", id: "B1" }, E("div", { class: "md q" }, E("p", {}, "Explain overfitting.")),
+  E("textarea", {}), E("div", { class: "counter" }, "0 / 130 words"))), "Explain overfitting.");
+assert.strictEqual(md(E("div", { class: "counter" }, "12 / 130 words"), "kept"), "kept");
+
 // ---- en-tête de cours : replaceChildren(...liste) écrit « null » pour un null (bannière « archivé » facultative de courseHead)
 const A = E("a", {}, "Home"), H1 = E("h1", {}, "T");
 assert.deepStrictEqual(cs.compact([A, null, H1, false, undefined, ""]), [A, H1]);
@@ -421,7 +426,8 @@ process.stdout.write("ok");
         app = (ASSETS / "app.js").read_text(encoding="utf-8")
         self.assertIn("words, courseHead },", app)                              # CQ.h.courseHead : la vraie en-tête de cours (statistiques, archivage)
         self.assertIn('compact(CQ.h.courseHead(c, "cheatsheet"))', js)          # jamais de null dans replaceChildren
-        self.assertIn("root.replaceChildren(...compact(courseHeader(c)), ...compact(body))", js)
+        self.assertIn("root.replaceChildren(...headerNodes, ...compact(body))", js)               # l'en-tête est gardé pour être remplacé seul (nav:reload)
+        self.assertIn("headerNodes = compact(courseHeader(CQ.nav.findCourse(slug) || c));", js)
         self.assertIn("if (CQ.ui && CQ.ui.contextMenu) CQ.ui.contextMenu.register(provide);", js)    # ui.js absent : la page reste
         self.assertIn("if (stopVisibility) stopVisibility();", js)              # un seul écouteur visibilitychange à la fois
         self.assertIn("keptEdits.get(slug)", js)                                # le texte non enregistré survit à un redessin
@@ -431,10 +437,15 @@ process.stdout.write("ok");
         self.assertNotIn("onClick: () => addToSheet", js)                      # ui.js appelle onSelect, pas onClick
         self.assertNotIn("contextmenu", js.replace("contextMenu", ""))        # un seul écouteur contextmenu global (ui.js)
         self.assertNotIn("innerHTML", js)
+        self.assertNotIn("toast(job.note", js)                                  # repli Inbox : un seul message (la raison est l'infobulle de la notification)
+        self.assertIn('job.fallback && job.note ? job.note : ""', js)
         self.assertIn('apiUrl(slug, "/undo"), { revision: S.data.revision }', js)      # le bouton de la page envoie la révision affichée
         self.assertNotIn('"/undo"), {}', js)
         chat = (ASSETS / "chat.js").read_text(encoding="utf-8")
         self.assertIn("CQ.chat = { context:", chat)
+        # les pages de cours (« course », « themes », « cheatsheet », ctx.slug) donnent au chat son contexte de cours, pas « general »
+        self.assertIn('page.name === "course" || page.name === "themes" || page.name === "cheatsheet"', chat)
+        self.assertIn("ctx.course_slug || ctx.slug", chat)
         self.assertIn("/assets/cheatsheet.js", (ASSETS / "app.html").read_text(encoding="utf-8"))
 
 

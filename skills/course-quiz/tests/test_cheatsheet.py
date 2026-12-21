@@ -797,6 +797,26 @@ class TestPure(unittest.TestCase):
         self.assertEqual(m.inbox_append("## inbox\n- old\n", "1. a\n2. b", ""), "## inbox\n- old\n- a\n  - b\n")
         self.assertEqual(m.inbox_append("## A\n", "   \n", "t"), "## A\n")
 
+    def test_inbox_append_keeps_tables_code_and_display_math_as_blocks(self):
+        """Le repli Inbox ajoute l'extrait « tel quel » : un tableau, un bloc de code ou un $$ multiligne ne devient pas une pile
+        de sous-puces (« - | a | b | ») : il reste un bloc, ligne pour ligne, séparé par des lignes vides."""
+        m = self.m
+        table = "| Obs | X |\n|---|---|\n| 1 | 2 |"
+        self.assertEqual(m.inbox_append("## A\n- x\n", f"Consider the data.\nWhat is the mean?\n{table}\nAfter the table.", "*(t)*"),
+                         "## A\n- x\n\n## Inbox\n- Consider the data. *(t)*\n  - What is the mean?\n\n" + table + "\n\n- After the table.\n")
+        self.assertEqual(m.inbox_append("", table, "*(t)*"), "## Inbox\n- *(t)*\n\n" + table + "\n")        # que le bloc : la balise a sa puce
+        self.assertEqual(m.inbox_append("", table, ""), "## Inbox\n" + table + "\n")
+        self.assertEqual(m.inbox_append("", "Code:\n```py\nx = 1\n\ny = 2\n```\nDone", ""),
+                         "## Inbox\n- Code:\n\n```py\nx = 1\n\ny = 2\n```\n\n- Done\n")
+        self.assertEqual(m.inbox_append("", "$$\n\\mathbb{V}[X]\n= 1\n$$\nso", "*(t)*"),
+                         "## Inbox\n- *(t)*\n\n$$\n\\mathbb{V}[X]\n= 1\n$$\n\n- so\n")
+        self.assertEqual(m.inbox_append("", "a $$x = 1$$ b\n$$y$$", ""), "## Inbox\n- a $$x = 1$$ b\n  - $$y$$\n")     # une formule sur une ligne : prose
+        self.assertEqual(m.inbox_append("", "pipe | in prose\nnext", ""), "## Inbox\n- pipe | in prose\n  - next\n")      # pas de « |--- » : pas un tableau
+        self.assertEqual(m.inbox_append("", "```\nunterminated\nstill code", ""), "## Inbox\n```\nunterminated\nstill code\n")
+        # insertion avant la section suivante : une seule ligne vide entre le bloc et le titre
+        self.assertEqual(m.inbox_append("## Inbox\n- old\n\n## B\n- y\n", f"T\n{table}", ""),
+                         "## Inbox\n- old\n- T\n\n" + table + "\n\n## B\n- y\n")
+
     def test_parse_reply(self):
         m = self.m
         self.assertEqual(m.parse_reply("<<<CHEATSHEET\n## A\n- x\nCHEATSHEET>>>\nSECTION: A\n"), ("## A\n- x", "A"))

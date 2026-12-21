@@ -133,6 +133,8 @@ function element(n) {
   // Texte réservé aux lecteurs d'écran (« chosen, incorrect. » devant chaque option d'un QCM corrigé) et légende des pastilles
   // Vrai / Faux (aria-hidden, donc absentes de l'extrait : la légende n'expliquerait plus rien) : du bruit pour la feuille.
   if (cls.has("sr-only") || cls.has("opt-legend")) return "";
+  // Compteur de mots du champ de réponse d'une question ouverte (« 0 / 130 words ») : de l'interface, pas du contenu
+  if (cls.has("counter")) return "";
   // Ligne d'option d'un QCM corrigé : l'étiquette Vrai / Faux est une pastille aria-hidden (absente de l'extrait), donc ce qui dit
   // qu'une option est une bonne réponse serait perdu ; une option juste le dit en clair. Sélection partielle sans la pastille : rien.
   if (cls.has("opt-row")) {
@@ -432,11 +434,13 @@ function notify() {
   let timer = 0;
   const api = {
     close() { clearTimeout(timer); note.remove(); },
-    /** state : "busy" | "ok" | "err" ; actions : [{label, href?, onClick?}] ; ttl (ms) : fermeture automatique (0 = jamais). */
-    set(state, text, actions = [], ttl = 0) {
+    /** state : "busy" | "ok" | "err" ; actions : [{label, href?, onClick?}] ; ttl (ms) : fermeture automatique (0 = jamais) ;
+     *  detail : infobulle du message. */
+    set(state, text, actions = [], ttl = 0, detail = "") {
       clearTimeout(timer);
       note.className = `cs-note ${state}`;
       msg.textContent = text;
+      msg.title = detail;                                   // précision en infobulle (le texte dit déjà l'essentiel)
       acts.replaceChildren(...actions.map((a) => (a.href
         ? el("a", { class: "cs-act", href: a.href }, a.label)
         : el("button", { class: "cs-act", type: "button", onclick: a.onClick }, a.label))),
@@ -454,6 +458,7 @@ function notify() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let refreshPage = null;                                       // posé par la page de la feuille : recharge son contenu
+let refreshHeader = null;                                     // posé par la page de la feuille : remet son en-tête de cours à jour (sans toucher à l'éditeur)
 let stopVisibility = null;                                    // retire l'écouteur visibilitychange de la page de la feuille affichée
 const keptEdits = new Map();                                  // slug → {base, draft} : texte en cours d'édition, jamais enregistré
 
@@ -514,8 +519,9 @@ async function addToSheet({ slug, name, source }, text) {
         const done = doneMessage(job);
         const actions = [{ label: "View", href: CQ.nav.cheatsheetUrl(slug) }];
         if (done.canUndo) actions.push({ label: "Undo", onClick: () => undoAdd(note, slug, job) });
-        note.set("ok", `${done.text} · ${name}`, actions, 12000);
-        if (job.note && job.fallback) toast(job.note, false);
+        // repli Inbox : la notification dit déjà « Added to “Inbox” — … discarded » ; la raison précise (nombre de lignes…) est son
+        // infobulle. Un second message (toast central) répétait la même chose et cachait la barre de soumission.
+        note.set("ok", `${done.text} · ${name}`, actions, 12000, job.fallback && job.note ? job.note : "");
         changed(slug, job.revision);
         return;
       }
@@ -725,6 +731,19 @@ async function viewSheet(app, ctx) {
         el("ol", {}, toc.map((t) => el("li", {}, el("a", { href: `#${t.id}`, html: t.html }))))));
   }
 
+  let headerNodes = [];
+  // Le nombre de quiz, de parties et de thèmes de l'en-tête vient de CQ.nav : après une suppression de quiz (la page n'est volontairement
+  // pas redessinée, le texte en cours d'édition y reste) il n'était plus à jour. Seul l'en-tête est remplacé.
+  refreshHeader = () => {
+    const fresh = CQ.nav.findCourse(slug);
+    const first = headerNodes[0];
+    if (!fresh || !alive() || !first || first.parentNode !== root) return;
+    const nodes = compact(courseHeader(fresh));
+    first.before(...nodes);
+    headerNodes.forEach((n) => n.remove());
+    headerNodes = nodes;
+  };
+
   function draw() {
     const d = S.data;
     const body = [];
@@ -745,12 +764,15 @@ async function viewSheet(app, ctx) {
             : "Restores the version before the last addition or edit" })),
         viewer(d.markdown));
     }
-    root.replaceChildren(...compact(courseHeader(c)), ...compact(body));
+    headerNodes = compact(courseHeader(CQ.nav.findCourse(slug) || c));
+    root.replaceChildren(...headerNodes, ...compact(body));
   }
 
   draw();
   await load();
 }
+
+CQ.on("nav:reload", () => { if (refreshHeader) refreshHeader(); });
 
 CQ.register("cheatsheet",
   (parts) => (parts[0] === "c" && parts.length === 3 && parts[2] === "cheatsheet" && parts[1] ? { slug: parts[1], cur: { slug: parts[1] } } : null),

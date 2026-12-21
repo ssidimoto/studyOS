@@ -463,14 +463,74 @@ def pick_section(old, new, said):
     return guess_section(old, new) or said or None
 
 
+_LIST_MARK = re.compile(r"^\s*(?:[-*+•]\s+|\d+[.)]\s+)")
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+
+
+def excerpt_segments(excerpt):
+    """Extrait → [("text", [lignes]), ("block", [lignes])…] dans l'ordre. « text » : lignes de prose, sans puce ni numéro de liste
+    ni ligne vide. « block » : ce qui ne survit pas à une mise en puces et doit rester tel quel, lignes inchangées : tableau
+    Markdown (ligne d'en-tête + « |---| » + lignes), bloc de code clôturé (``` ou ~~~, jusqu'à la clôture ou la fin) et formule
+    `$$` sur plusieurs lignes (jusqu'à la ligne qui ferme)."""
+    raw = excerpt.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    segs = []
+
+    def add(kind, lines):
+        if segs and segs[-1][0] == kind == "text":
+            segs[-1][1].extend(lines)
+        else:
+            segs.append((kind, list(lines)))
+
+    i = 0
+    while i < len(raw):
+        line = raw[i]
+        stripped = line.strip()
+        if not stripped:
+            i += 1
+        elif stripped.startswith(("```", "~~~")):
+            j = i + 1
+            while j < len(raw) and not raw[j].strip().startswith(stripped[:3]):
+                j += 1
+            add("block", [l.rstrip() for l in raw[i:j + 1]])
+            i = j + 1
+        elif stripped.startswith("$$") and not (len(stripped) > 3 and stripped.endswith("$$")):
+            j = i + 1
+            while j < len(raw) and "$$" not in raw[j]:
+                j += 1
+            add("block", [l.rstrip() for l in raw[i:j + 1]])
+            i = j + 1
+        elif "|" in line and i + 1 < len(raw) and _TABLE_SEP.match(raw[i + 1]):
+            j = i + 2
+            while j < len(raw) and raw[j].strip() and "|" in raw[j]:
+                j += 1
+            add("block", [l.rstrip() for l in raw[i:j]])
+            i = j
+        else:
+            add("text", [_LIST_MARK.sub("", line).strip()])
+            i += 1
+    return [(kind, [l for l in lines if kind == "block" or l]) for kind, lines in segs if lines]
+
+
 def inbox_append(sheet, excerpt, tag):
     """Feuille avec l'extrait ajouté tel quel sous « ## Inbox » (section créée en fin de feuille au besoin) : une puce, les
-    lignes suivantes de l'extrait en sous-puces, la balise de provenance à la fin de la première."""
-    lines = [re.sub(r"^\s*(?:[-*+•]\s+|\d+[.)]\s+)", "", l).strip() for l in excerpt.splitlines()]
-    lines = [l for l in lines if l]
-    if not lines:
+    lignes suivantes de l'extrait en sous-puces, la balise de provenance à la fin de la première. Un tableau, un bloc de code
+    ou une formule `$$` multiligne (`excerpt_segments`) reste un bloc, ligne pour ligne, séparé par des lignes vides : mis en
+    sous-puces, il cesserait d'être un tableau (ou un bloc) sur la page."""
+    segs = excerpt_segments(excerpt)
+    if not segs:
         return sheet
-    item = [f"- {lines[0]}{f' {tag}' if tag else ''}"] + [f"  - {l}" for l in lines[1:]]
+    item, tagged = [], False
+    for kind, lines in segs:
+        if kind == "text":
+            item += [f"- {lines[0]}" + (f" {tag}" if tag and not tagged else "")] + [f"  - {l}" for l in lines[1:]]
+            tagged = True
+        else:
+            if tag and not tagged:
+                item.append(f"- {tag}")
+                tagged = True
+            item += ([""] if item and item[-1] != "" else []) + lines + [""]
+    while item and item[-1] == "":
+        item.pop()
     body = sheet.replace("\r\n", "\n").rstrip("\n").split("\n") if sheet.strip() else []
     start = next((i for i, l in enumerate(body)
                   if (m := HEADING.match(l)) and len(m.group(1)) == 2 and m.group(2).strip().casefold() == "inbox"), None)

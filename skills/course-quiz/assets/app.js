@@ -1714,7 +1714,7 @@ CQ.nav = {
   findCourse: (slug) => (NAV ? findCourse(slug) : null),
   courseOfQuiz: (quizId) => (NAV && NAV.byQuiz.get(quizId)) || null,   // [course, quiz] ou null
   setCur,                                                   // met un cours / quiz en avant : {slug, quiz_id}
-  async reload() { await loadNav(true); renderSide(CUR); return NAV; },
+  async reload() { await loadNav(true); renderSide(CUR); CQ.emit("nav:reload", NAV); return NAV; },   // « nav:reload » : une page qui garde son état (cheat sheet) remet son en-tête à jour
   reroute: () => route(),                                   // réaffiche la page courante
 };
 Object.assign(CQ.h, { partUrl, courseUrl, ptsLabel, shortTitle, rubricOf, isAnswered });
