@@ -456,7 +456,7 @@ class TestUnreadableJsonBodies(ServerCase):
         "deep array": b"[" * 100_000 + b"]" * 100_000,
         "deep object": b'{"a":' * 50_000 + b"1" + b"}" * 50_000,
         "huge integer": b'{"x":' + b"9" * 5000 + b"}",
-        "not utf-8": b'{"x":"\xff\xfe"}',
+        "not utf-8": b'{"x":"\xff\xfe"}',          # octets 0xFF 0xFE (pas une séquence d'échappement JSON) : UnicodeDecodeError
         "truncated": b'{"archived": [',
     }
 
