@@ -43,6 +43,7 @@ def tree_hash(root):
 
 
 def sandbox_dirs():
+    """Bacs à sable présents dans le dossier temporaire COURANT : celui du test (voir SeedCase.setUp), pas /tmp."""
     return {p.name for p in Path(tempfile.gettempdir()).glob(f"{sbx.PREFIX}*")}
 
 
@@ -74,7 +75,26 @@ class SeedCase(unittest.TestCase):
     """Racine source temporaire : un cours avec quiz, tentative, slides (un petit PDF, un gros), lien symbolique."""
 
     def setUp(self):
+        # Dossier temporaire PROPRE au test (TMPDIR, vu aussi par les sous-processus : --stop retrouve ses racines par pid) : les
+        # bacs à sable créés ici y vivent, ceux qu'un autre agent ou un autre lancement crée en parallèle dans /tmp ne sont jamais
+        # comptés. Avant, tearDown comparait /tmp/course-quiz-sandbox-* avant / après et échouait dès qu'un autre en créait un.
+        own = Path(tempfile.mkdtemp(prefix="cq-test-sandbox-")).resolve()
+        old_dir, old_env = tempfile.tempdir, os.environ.get("TMPDIR")
+        tempfile.tempdir = str(own)
+        os.environ["TMPDIR"] = str(own)
+
+        def restore():
+            tempfile.tempdir = old_dir
+            if old_env is None:
+                os.environ.pop("TMPDIR", None)
+            else:
+                os.environ["TMPDIR"] = old_env
+            shutil.rmtree(own, True)
+
+        self.addCleanup(restore)                       # enregistré en premier : exécuté en dernier, après tous les nettoyages du test
+        self.own_tmp = own
         self.before = sandbox_dirs()
+        self.assertEqual(self.before, set())
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.seed = self.tmp / "seed"
@@ -112,7 +132,7 @@ class TestSandboxApi(SeedCase):
         with sbx.Sandbox(seed=self.seed, port=0) as sb:
             pid, root = sb.pid, sb.root
             self.assertTrue(alive(pid))
-            self.assertEqual(root.parent, Path(tempfile.gettempdir()).resolve())
+            self.assertEqual(root.parent, self.own_tmp)                                       # le dossier temporaire du test
             self.assertTrue(root.name.startswith(sbx.PREFIX))
             self.assertEqual(sb.info(), {"url": sb.url, "root": str(root), "pid": pid, "port": sb.port})
             self.assertNotIn(sb.port, range(8765, 8775))
@@ -189,6 +209,20 @@ class TestSandboxApi(SeedCase):
                 time.sleep(0.2)
             self.assertEqual(job["state"], "done", job)
             self.assertTrue(job.get("cost_usd") is not None)
+
+
+class TestOwnTempDir(SeedCase):
+    def test_a_foreign_sandbox_directory_in_tmp_is_never_counted(self):
+        """Déterminisme : un autre lancement crée un course-quiz-sandbox-* dans le /tmp réel pendant le test, tearDown ne le voit pas."""
+        real_tmp = Path(self.own_tmp.parent)
+        self.assertNotEqual(real_tmp, self.own_tmp)
+        foreign = Path(tempfile.mkdtemp(prefix=sbx.PREFIX, dir=real_tmp))
+        self.addCleanup(shutil.rmtree, foreign, True)
+        self.assertNotIn(foreign.name, sandbox_dirs())
+        self.assertEqual(sandbox_dirs() - self.before, set())
+        with sbx.Sandbox(seed=self.seed, port=0) as sb:
+            self.assertEqual(sandbox_dirs(), {sb.root.name})
+            self.assertEqual(sb.root.parent, self.own_tmp)
 
 
 class TestSandboxRefusals(SeedCase):

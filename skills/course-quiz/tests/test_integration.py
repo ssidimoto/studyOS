@@ -118,7 +118,7 @@ def start_sandbox(case, env=None, seed=None):
     case.addClassCleanup(shutil.rmtree, tmp, True)
     sb = sbx.Sandbox(seed=seed or build_seed(tmp), port=0, env={"QUIZ_USER_NAME": "Tester", **(env or {})})
     sb.start()
-    case.addClassCleanup(sb.stop)          # même si un test échoue : un bac à sable oublié casse test_sandbox
+    case.addClassCleanup(sb.stop)          # même si un test échoue : un serveur oublié continuerait de tourner
     return sb
 
 
