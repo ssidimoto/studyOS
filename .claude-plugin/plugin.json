@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "studyOS",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Révision des cours EPFL : notes Obsidian à partir des PDF de cours, quiz de révision avec page web locale, lancement et arrêt du serveur de quiz.",
   "author": {
     "name": "ssidimoto"

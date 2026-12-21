@@ -292,7 +292,7 @@ def cmd_skeleton(args):
                               args.course_name, args.title, args.label, args.as_week, Path(args.root), Path(args.vault))
     except ValueError as exc:
         sys.exit(f"ERREUR: {exc}")
-    # ids des decks de slides des semaines du quiz ([] sans manifest) : lus par l'interface pour proposer les slides
+    # ids des decks de slides des semaines du quiz ([] sans manifest) : information seulement, le serveur relit le manifest
     quiz["source"]["slides"] = sl.deck_ids_for_weeks(args.course_dir, quiz["scope"]["weeks"] or quiz["source"]["selector"]["weeks"])
     out = Path(args.out) if args.out else Path(s["dir"]) / "quiz.json"
     if out.exists() and not args.force:

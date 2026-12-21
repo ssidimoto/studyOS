@@ -98,11 +98,14 @@ Le plugin travaille avec deux dossiers : le **dossier des cours** (PDF et quiz) 
 │   └── Micro/                         ← un dossier par cours
 │       ├── Micro_Ch1_Intro.pdf
 │       └── quizzes/                   ← créé par course-quiz
-│           └── W01/
-│               ├── quiz.json          ← source de vérité du quiz
-│               ├── quiz.md
-│               ├── correction.md
-│               └── attempts/*.json    ← tes tentatives
+│           ├── W01/
+│           │   ├── quiz.json          ← source de vérité du quiz
+│           │   ├── quiz.md
+│           │   ├── correction.md
+│           │   └── attempts/*.json    ← tes tentatives
+│           ├── slides/                ← copies des PDF de slides + manifest.json (pages cliquables dans la correction)
+│           ├── cheatsheet.md          ← l'antisèche du cours (historique dans .cheatsheet-history/)
+│           └── .trash/                ← quiz supprimés depuis la page (rien n'est effacé)
 └── .course-quiz/                      ← conversations du chat (créé automatiquement)
 
 ~/Documents/obsidian-repo/             ← vault Obsidian (QUIZ_VAULT)
@@ -137,6 +140,15 @@ Les chemins et réglages se changent avec des variables d'environnement :
 | `QUIZ_CHAT_MAX_TURNS` | `12` | `--max-turns` passé à Claude pour le chat |
 | `QUIZ_CHAT_CWD` | `<QUIZ_ROOT>/.course-quiz` | dossier de travail des conversations |
 | `QUIZ_CLAUDE_BIN` | *(recherche automatique)* | chemin de l'exécutable `claude` |
+| `QUIZ_USER_NAME` | *(1er mot du nom du compte)* | prénom affiché dans l'accueil de la page ; vide : aucun prénom |
+| `QUIZ_AUTOGRADE` | `1` | `0` : pas de correction automatique à la soumission (le bouton « Have Claude grade it » reste) |
+| `QUIZ_GRADE_MODEL` | `sonnet` | modèle de la correction automatique des réponses rédigées |
+| `QUIZ_GRADE_TIMEOUT` | `300` | durée maximale d'une correction, en secondes |
+| `QUIZ_GRADE_MAX_PROCS` | `2` | nombre de corrections en parallèle |
+| `QUIZ_CHEAT_MODEL` | `sonnet` | modèle qui range un extrait dans la cheat sheet |
+| `QUIZ_CHEAT_TIMEOUT` | `180` | durée maximale d'un ajout à la cheat sheet, en secondes |
+| `QUIZ_CHEAT_MAX_PROCS` | `2` | nombre d'ajouts simultanés, tous cours confondus |
+| `QUIZ_SLIDES_CACHE_MB` | `1000` | taille maximale du cache des pages de slides (`<QUIZ_ROOT>/.course-quiz/`) |
 
 Mets-les dans le bloc `env` de `~/.claude/settings.json`, pour Claude Code et les hooks :
 
@@ -195,7 +207,10 @@ Le serveur démarre et ton navigateur s'ouvre sur http://127.0.0.1:8765 :
 - **Accueil** : tes quiz en cours, pas encore commencés et complétés, tous cours confondus.
 - **Parties** : chaque quiz a deux parties, Concept et Approfondir (« Deep dive » sur la page, qui est en anglais). Ton brouillon est sauvegardé dans le navigateur.
 - **💡 Hint** : sur chaque question. Claude n'a pas accès à la correction dans ce mode, et les indices demandés sont comptés dans la tentative.
+- **Navigateur de questions** : une colonne de pastilles numérotées à droite, pendant le quiz (répondue ou non) comme dans la correction (juste, partiel, faux, en attente) ; un clic défile jusqu'à la question.
+- **Temps** : le chrono ne compte que le temps où la page du quiz est ouverte ; chaque quiz affiche « ⏱ … total ».
 - **Fin d'une partie** : tu vois la correction sous chaque question. Claude note tes réponses rédigées une par une, avec une barre de progression, et chaque correction s'affiche dès qu'elle est prête. La tentative est enregistrée dans `attempts/`.
+- **Demi-points** : un critère à moitié rempli vaut la moitié de ses points (✓ plein, ½ moitié, ✗ rien), et une idée implicite dans ton raisonnement compte. Pour un QCM, toutes les options sont affichées avec leur étiquette Vrai/Faux. Pour les nouveaux quiz, l'explication est la correction complète, sans « réponse modèle » à part.
 
 Le serveur n'écoute que sur ta machine (`127.0.0.1`). Un seul serveur sert tous les quiz, et les nouveaux quiz apparaissent sans le redémarrer.
 
@@ -214,6 +229,9 @@ La page corrige déjà tes réponses rédigées toute seule. Demande-le à Claud
 
 - **Accueil (`/`)** : quiz en cours, pas encore commencés et complétés. La barre latérale liste tes cours par semestre avec leurs quiz ; un cours terminé s'archive (⤓) et se restaure depuis « Archived ».
 - **Page du cours (`/c/<cours>`)** : ses quiz, et l'onglet **Thématiques** avec la maîtrise par thématique ; un clic sur une thématique liste ses questions, avec un lien vers chacune.
+- **Slides** : dans la correction, la ligne « Reread » d'une question ouvre, devant le quiz, les pages de slides citées (et « To review » fait de même pour les questions à revoir). Il faut une bibliothèque `quizzes/slides/` : `quiz.py slides add <cours> <pdf> --week N` copie un PDF et écrit son manifest (Claude le propose en générant un quiz).
+- **Cheat sheet** : sélectionne du texte (dans un quiz, une correction ou le chat), clic droit, **Add to cheat sheet** : une IA le range par thème dans `quizzes/cheatsheet.md`, avec un lien pour annuler. La feuille se lit, s'édite et s'imprime sur `/c/<cours>/cheatsheet` (pilule « Cheat sheet » de la page du cours). Elle utilise ta CLI `claude`, comme le chat.
+- **Supprimer un quiz** : clic droit sur son billet ou dans la barre latérale, **Delete quiz…** : le dossier est déplacé dans `quizzes/.trash/` (jamais effacé). Pour le récupérer : `python3 skills/course-quiz/scripts/quiz.py trash-ls`, puis `trash-restore <nom>`.
 - **💡 / 💬** : sur chaque question, ouvrent un chat avec ton Claude Code local, en lecture seule, qui connaît tes quiz, tes tentatives et tes notes : un indice pendant le quiz (sans la réponse), une discussion après la correction. Les conversations se reprennent avec `claude --resume` depuis `<QUIZ_ROOT>/.course-quiz/`.
 
 Le chat utilise ta CLI `claude` : il consomme ton quota Claude Code.
@@ -273,10 +291,12 @@ studyOS/
 python3 -m unittest discover skills/course-quiz/tests
 ```
 
-Les tests écrivent uniquement dans des dossiers temporaires et utilisent une fausse CLI `claude` : ils ne modifient ni tes cours ni ton historique Claude Code.
+Les tests écrivent uniquement dans des dossiers temporaires et utilisent une fausse CLI `claude` : ils ne modifient ni tes cours ni ton historique Claude Code. `tests/test_integration.py` vérifie les liens entre les fonctions (version d'API et fonctions annoncées, demi-points, `content_style`, parcours complet sur un serveur de test) et relit une **copie** de tes vrais quiz, s'ils existent, pour s'assurer qu'aucune tentative ne change de score ; `node` est facultatif (les vérifications JavaScript sont sautées sans lui, tout comme celles de `pdftoppm`).
+
+Pour essayer l'interface sans toucher à tes cours : `python3 skills/course-quiz/tests/sandbox.py --port 0 --with-slides` copie tes quiz dans un dossier temporaire, y lance un serveur avec une fausse CLI `claude` et affiche son adresse ; `--stop <pid>` l'arrête et efface la copie.
 
 ## Limites
 
-- Les skills et la page web sont en français.
+- Les skills et les fichiers générés (quiz, notes) sont en français ; la page web est en anglais.
 - Les conventions (semestres `Ba`/`Ma`, MOC `02NN`, sections `# Week N`) viennent d'un vault précis : adapte l'organisation de tes dossiers ou les chemins décrits plus haut.
 - `bin/launch-quizz` et `bin/stop-quizz` utilisent `setsid` et `pgrep` : ils sont prévus pour Linux.
