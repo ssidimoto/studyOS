@@ -1316,15 +1316,72 @@ def auto_grade(q, a):
     return None
 
 
-def rubric_score(q, criteria):
+def partial_credits(q, criteria, partial, strict=True, qid=None):
+    """Crédits partiels d'une question : {id: crédit} dans l'ordre du barème, crédit dans ]0,1[.
+
+    `partial` est la table `claude.partial` / `review.questions.<qid>.partial` ({id du barème: crédit}) ; `criteria`
+    liste les critères pleinement remplis. strict=True (écriture : `apply_*`, `rubric_score`) : ValueError si ce n'est
+    pas un objet, si un id n'est pas au barème, si un crédit n'est pas un nombre de ]0,1[ ou si un id figure aussi
+    dans `criteria`. strict=False (lecture d'une tentative déjà sur le disque : `compute`, stats) : les entrées
+    invalides sont ignorées, `criteria` l'emporte sur `partial`, jamais d'exception."""
+    if partial is None:
+        return {}
+    where = qid or q.get("id") or "?"
+    if not isinstance(partial, dict):
+        if strict:
+            raise ValueError(f"{where}: partial doit être un objet {{critère: crédit}}")
+        return {}
+    valid = [r["id"] for r in rubric_of(q)]
+    full = set(criteria) if isinstance(criteria, list) else set()
+    out = {}
+    for rid, credit in partial.items():
+        problem = None
+        if rid not in valid:
+            problem = f"critère {rid!r} inconnu dans partial (valides : {sorted(valid)})"
+        elif not (_num(credit) and 0 < credit < 1):
+            problem = f"crédit partiel invalide {credit!r} pour {rid} (un nombre strictement entre 0 et 1)"
+        elif rid in full:
+            problem = f"{rid} est à la fois dans criteria et dans partial"
+        if problem:
+            if strict:
+                raise ValueError(f"{where}: {problem}")
+            continue
+        out[rid] = float(credit)
+    return {rid: out[rid] for rid in valid if rid in out}
+
+
+def rubric_score(q, criteria, partial=None):
+    """Points du barème : Σ points × crédit (1 pour `criteria`, le crédit pour `partial`), arrondi à 0,01.
+
+    Sans `partial`, strictement le calcul d'avant (ids inconnus de `criteria` ignorés). Avec `partial` :
+    ValueError s'il est invalide (voir `partial_credits`)."""
     pts = {r["id"]: float(r["points"]) for r in rubric_of(q)}
-    return round(sum(pts[c] for c in set(criteria or []) if c in pts), 2)
+    total = sum(pts[c] for c in set(criteria or []) if c in pts)
+    if partial:
+        total += sum(pts[rid] * credit for rid, credit in partial_credits(q, criteria, partial).items())
+    return round(total, 2)
+
+
+def layer_score(q, layer):
+    """Points du barème d'une couche (`claude` ou `self`) lue sur le disque : jamais d'exception, un `partial`
+    illisible est ignoré (une tentative éditée à la main ne doit pas faire tomber `compute`, l'index ni les stats)."""
+    criteria = layer.get("criteria")
+    return rubric_score(q, criteria, partial_credits(q, criteria, layer.get("partial"), strict=False))
+
+
+def rubric_credits(q, layer):
+    """{id du barème: crédit} d'une couche : 1 (critère plein), crédit partiel (0,5…) ou 0, pour chaque critère."""
+    criteria = layer.get("criteria") if isinstance(layer.get("criteria"), list) else []
+    partial = partial_credits(q, criteria, layer.get("partial"), strict=False)
+    return {r["id"]: (1 if r["id"] in criteria else partial.get(r["id"], 0)) for r in rubric_of(q)}
 
 
 def question_result(q, answer, layers):
     """Score effectif d'une question à partir des couches auto / self / claude.
 
-    Priorité pour la portion barème : claude (critères) > self (critères, anciennes tentatives)."""
+    Priorité pour la portion barème : claude (critères pleins + crédits partiels `partial`) > self (critères
+    binaires, anciennes tentatives). Pour une question à barème, `rubric_credit` donne {critère: 1 | crédit | 0}
+    (tout à 0 si plafonnée ou vide), ou None tant que la portion est en attente."""
     layers = layers or {}
     claude, self_ = layers.get("claude") or {}, layers.get("self") or {}
     amax, rmax = auto_max(q), rubric_max(q)
@@ -1342,16 +1399,21 @@ def question_result(q, answer, layers):
     rub = None
     if rmax > 0:
         text = (answer or {}).get("text", "")
+        credit = {r["id"]: 0 for r in rubric_of(q)}
         if q.get("type") == "tf" and auto_score <= 0:
             rub, res["rubric_by"] = 0.0, "cap"
         elif isinstance(claude.get("criteria"), list):
-            rub, res["rubric_by"] = rubric_score(q, claude["criteria"]), "claude"
+            rub, res["rubric_by"] = layer_score(q, claude), "claude"
+            credit = rubric_credits(q, claude)
         elif isinstance(self_.get("criteria"), list):
-            rub, res["rubric_by"] = rubric_score(q, self_["criteria"]), "self"
+            rub, res["rubric_by"] = rubric_score(q, self_["criteria"]), "self"   # la couche self reste binaire
+            credit = rubric_credits(q, {"criteria": self_["criteria"]})
         elif not (isinstance(text, str) and text.strip()):
             rub, res["rubric_by"] = 0.0, "empty"
         else:
             res["pending"] = rmax
+            credit = None
+        res["rubric_credit"] = credit
     res["rubric_score"] = rub
     res["score"] = round(auto_score + (rub or 0.0), 2)
     return res
@@ -1378,7 +1440,7 @@ def compute(quiz, attempt):
         else:
             layers.pop("auto", None)
         r = question_result(q, a, layers)
-        layers["result"] = {k: r[k] for k in ("score", "max", "pending", "rubric_by")}
+        layers["result"] = {k: r[k] for k in ("score", "max", "pending", "rubric_by", "rubric_credit") if k in r}
         totals["score"] += r["score"]
         totals["max"] += r["max"]
         totals["pending_points"] += r["pending"]
@@ -1401,7 +1463,7 @@ def compute(quiz, attempt):
             cal = totals["calibration"]
             cal["questions"] += 1
             cal["self"] += rubric_score(q, layers["self"]["criteria"])
-            cal["claude"] += rubric_score(q, layers["claude"]["criteria"])
+            cal["claude"] += layer_score(q, layers["claude"])
             cal["max"] += r["rubric_max"]
     qids = {q["id"] for q in scope}
     for qid in list(grading):
@@ -1497,9 +1559,13 @@ def _rubric_question(quiz, attempt, qid):
     return q
 
 
-def apply_claude_question(quiz, attempt, qid, criteria, feedback):
+def apply_claude_question(quiz, attempt, qid, criteria, feedback, partial=None):
     """Note d'UNE question par Claude (correction automatique progressive) : couche claude de qid seulement,
-    sans claude_review. Remplace une couche claude existante de cette question."""
+    sans claude_review. Remplace une couche claude existante de cette question.
+
+    `criteria` = critères pleinement remplis ; `partial` = {critère: crédit dans ]0,1[} pour les critères remplis à
+    moitié (jamais un id déjà dans `criteria`). Le score vaut Σ points × crédit. `partial` n'est écrit que s'il est
+    non vide : sans lui, la couche garde exactement l'ancienne forme."""
     q = _rubric_question(quiz, attempt, qid)
     valid = {r["id"] for r in rubric_of(q)}
     if not isinstance(criteria, list) or any(c not in valid for c in criteria):
@@ -1507,8 +1573,12 @@ def apply_claude_question(quiz, attempt, qid, criteria, feedback):
     if not isinstance(feedback, str) or not feedback.strip():
         raise ValueError(f"{qid}: feedback vide")
     crit = [r["id"] for r in rubric_of(q) if r["id"] in criteria]
-    attempt.setdefault("grading", {}).setdefault(qid, {})["claude"] = {
-        "criteria": crit, "score": rubric_score(q, crit), "feedback": feedback.strip(), "at": now_iso()}
+    part = partial_credits(q, crit, partial, qid=qid)
+    layer = {"criteria": crit}
+    if part:
+        layer["partial"] = part
+    layer.update(score=rubric_score(q, crit, part), feedback=feedback.strip(), at=now_iso())
+    attempt.setdefault("grading", {}).setdefault(qid, {})["claude"] = layer
     return compute(quiz, attempt)
 
 
@@ -1546,6 +1616,21 @@ def apply_review(quiz, attempt, review):
             else:
                 layer["criteria"] = [x["id"] for x in rubric_of(q) if x["id"] in r["criteria"]]
                 layer["score"] = rubric_score(q, layer["criteria"])
+        if r.get("partial") is not None and r["partial"] != {}:
+            if rubric_max(q) <= 0:
+                errors.append(f"{qid}: partial sur une question sans barème")
+            elif "criteria" not in r:
+                errors.append(f"{qid}: partial sans criteria (donner aussi criteria, éventuellement vide)")
+            elif isinstance(layer.get("criteria"), list):
+                try:
+                    part = partial_credits(q, layer["criteria"], r["partial"], qid=qid)
+                    layer["partial"] = part
+                    layer["score"] = rubric_score(q, layer["criteria"], part)
+                    if layer["score"] > rubric_max(q) + 1e-9:
+                        raise ValueError(f"{qid}: le barème dépasse {rubric_max(q):g} pt")
+                except ValueError as exc:
+                    layer.pop("partial", None)
+                    errors.append(str(exc))
         if "override_auto" in r:
             ov = r["override_auto"]
             if auto_max(q) <= 0 or not isinstance(ov, dict) or not _num(ov.get("score")) \

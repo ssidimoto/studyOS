@@ -25,6 +25,7 @@ $FAKE_CLAUDE_GRADE :
   partial      dernier bloc omis au premier appel ; tous quand le prompt contient « Essai précédent incomplet »
   partial_always  dernier bloc toujours omis (→ échec, les autres restent notés)
   bad_crit     critère inconnu « zz » pour la première question au premier appel
+  half         demi-points : le premier critère de chaque question à moitié (« r1=0.5 »), le deuxième plein
   garbage      du texte sans aucun bloc
   nodelta      aucun delta : tout le texte seulement dans `result`
   slow         premier bloc, touche $FAKE_CLAUDE_MARK, attend $FAKE_CLAUDE_SLEEP s (30), puis la suite
@@ -151,8 +152,14 @@ def grade(prompt):
         qs = qs[::-1]
     if mode == "partial_always" or (mode == "partial" and not retry):
         qs = qs[:-1]
-    blocks = [block(qid, rids, ["zz"] if (mode == "bad_crit" and not retry and i == 0) else None)
-              for i, (qid, rids) in enumerate(qs)]
+    def crit_of(i, rids):
+        if mode == "bad_crit" and not retry and i == 0:
+            return ["zz"]
+        if mode == "half":
+            return [f"{rids[0]}=0.5"] + rids[1:2] if rids else []
+        return None
+
+    blocks = [block(qid, rids, crit_of(i, rids)) for i, (qid, rids) in enumerate(qs)]
     text = "Désolé, je ne vois rien à corriger." if mode == "garbage" else "".join(blocks)
     emit({"type": "system", "subtype": "init", "session_id": "", "model": "sonnet", "tools": []})
     emit(delta("", {"type": "thinking_delta", "thinking": "je lis…"}))
