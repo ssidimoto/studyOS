@@ -50,6 +50,13 @@ assert.strictEqual(md(E("code", {}, "a`b")), "`` a`b ``");
 assert.strictEqual(md(E("h3", {}, "Heading")), "**Heading**");
 assert.strictEqual(md(E("pre", {}, E("code", {}, "x = 1\n  y = 2\n"))), "```\nx = 1\n  y = 2\n```");
 
+// ---- carte de question : l'en-tête (id, type, points, note) n'est pas du contenu et ne se colle pas à l'énoncé
+const head = E("div", { class: "q-head" }, E("b", { class: "qid" }, "A2"), E("small", { class: "qtype" }, "single choice · 1 pt"),
+  E("span", { class: "q-side" }, E("span", { class: "hint-count", hidden: "" }, ""), E("span", { class: "mark ok" }, "1 / 1")));
+assert.strictEqual(md(E("section", { class: "qq type-single", id: "A2" }, head, E("div", { class: "md q" }, E("p", {}, "Tech question about momentum.")))),
+  "Tech question about momentum.");
+assert.strictEqual(md(E("div", { class: "q-head" }, E("b", {}, "B3"), E("small", {}, "open · 2 pts")), "kept"), "kept");   // sélection partielle : en-tête coupé
+
 // ---- listes
 assert.strictEqual(md(E("ul", {}, E("li", {}, "one"), E("li", {}, "two"))), "- one\n- two");
 assert.strictEqual(md(E("ol", {}, E("li", {}, "a"), E("li", {}, "b"))), "1. a\n2. b");

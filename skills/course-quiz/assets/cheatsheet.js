@@ -117,6 +117,7 @@ function element(n) {
   }
   if (cls.has("katex-mathml")) return "";                    // MathML caché d'une formule coupée : la partie HTML suffit
   if (tag === "CODE" && cls.has("tex")) return textOf(n);   // repli sans KaTeX : le texte contient déjà ses $…$
+  if (cls.has("q-head")) return "";                          // en-tête de carte (id, type, points, note) : du repérage, pas du contenu
   if (SKIP.has(tag) || attrOf(n, "hidden") !== null || attrOf(n, "aria-hidden") === "true") return "";
   if (/display\s*:\s*none/i.test(String(attrOf(n, "style") || ""))) return "";
   const inner = () => kidsOf(n).map(walk).join("");
@@ -156,7 +157,7 @@ function walk(n) {
 
 /** Markdown d'une sélection (fragment issu de range.cloneContents(), ou n'importe quel nœud) : paragraphes → lignes,
  *  listes → puces, gras / italique / code conservés, formules KaTeX → `$…$` (`$$…$$` hors texte) lues dans l'annotation TeX
- *  ou data-tex, boutons et icônes ignorés. Texte tronqué aux espaces ; "" si rien d'utile. Ne limite PAS la longueur. */
+ *  ou data-tex, boutons, icônes et en-têtes de carte (.q-head) ignorés. Texte tronqué aux espaces ; "" si rien d'utile. Ne limite PAS la longueur. */
 function selectionToMarkdown(fragment) {
   return walk(fragment)
     .replace(/\u00a0/g, " ")
