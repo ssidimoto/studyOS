@@ -54,8 +54,9 @@ function texSource(n) {
   return null;
 }
 
-/** Texte visible d'une formule dont on n'a pas la source (partie HTML de KaTeX, sans le MathML caché). */
-const katexText = (n) => kidsOf(n).filter((k) => !classesOf(k).has("katex-mathml")).map(textOf).join("");
+/** Texte visible d'une formule dont on n'a pas la source (partie HTML de KaTeX, sans le MathML caché). Ce n'est pas du TeX : un
+ *  `$` visible (celui d'un `\$`) reste littéral, donc échappé. */
+const katexText = (n) => kidsOf(n).filter((k) => !classesOf(k).has("katex-mathml")).map(textOf).join("").replace(/\$/g, () => "\\$");
 
 function wrapMark(marker, inner) {
   const core = inner.trim();
@@ -75,13 +76,14 @@ function listMarkdown(n, depth) {
       if (t) lines.push(`${pad}- ${t}`);
       continue;
     }
-    let head = "";
+    const own = [];
     const nested = [];
     for (const c of kidsOf(li)) {
       const tag = nameOf(c);
       if (tag === "UL" || tag === "OL") nested.push(listMarkdown(c, depth + 1));
-      else head += walk(c);
+      else own.push(c);
     }
+    const head = joinKids(own);
     lines.push(`${pad}${ordered ? `${number++}. ` : "- "}${head.replace(/\s*\n+\s*/g, " ").trim()}`, ...nested.filter(Boolean));
   }
   return lines.join("\n");
@@ -120,7 +122,7 @@ function element(n) {
   if (cls.has("q-head")) return "";                          // en-tête de carte (id, type, points, note) : du repérage, pas du contenu
   if (SKIP.has(tag) || attrOf(n, "hidden") !== null || attrOf(n, "aria-hidden") === "true") return "";
   if (/display\s*:\s*none/i.test(String(attrOf(n, "style") || ""))) return "";
-  const inner = () => kidsOf(n).map(walk).join("");
+  const inner = () => joinKids(kidsOf(n));
   if (cls.has("math-display")) return `\n\n${inner().trim()}\n\n`;
   switch (tag) {
     case "BR": return "\n";
@@ -145,12 +147,35 @@ function element(n) {
   }
 }
 
+/** Texte d'un nœud texte : espaces normalisés, et `$` → `\$`. Dans le DOM de l'application un `$` nu est toujours un signe
+ *  dollar littéral (md() transforme les formules en <span class="katex"> / <code class="tex"> et `\$` en `$`) ; recopié tel quel
+ *  dans la feuille, il ouvrirait une formule (« ($30 bn) … $33 bn » deviendrait du TeX). Les formules ont leur propre chemin
+ *  (annotation, data-tex, code.tex : texSource / textOf), qui ne passe pas ici. */
+const plainText = (n) => String(n.nodeValue ?? n.data ?? "").replace(/\u00a0/g, " ").replace(/[\t\n\r\f ]+/g, " ").replace(/\$/g, () => "\\$");
+
+/** Markdown des nœuds frères mis bout à bout. Deux ÉLÉMENTS voisins sans rien entre eux (« Theme: … » puis « Reread: … », « ✓ »
+ *  puis « c) », un score après son critère) sont des boîtes distinctes à l'écran (flex, marges) mais se colleraient dans le texte :
+ *  on glisse une espace entre eux. Un nœud texte entre deux éléments (espace comprise) ne change rien. */
+function joinKids(nodes) {
+  let out = "";
+  let prevElement = false;
+  for (const k of nodes) {
+    const piece = walk(k);
+    if (!piece) continue;
+    const isElement = !!k && k.nodeType === 1;
+    if (prevElement && isElement && /\S$/.test(out) && /^\S/.test(piece)) out += " ";
+    out += piece;
+    prevElement = isElement;
+  }
+  return out;
+}
+
 function walk(n) {
   if (!n) return "";
   switch (n.nodeType) {
-    case 3: return String(n.nodeValue ?? n.data ?? "").replace(/\u00a0/g, " ").replace(/[\t\n\r\f ]+/g, " ");
+    case 3: return plainText(n);
     case 1: return element(n);
-    case 9: case 11: return kidsOf(n).map(walk).join("");
+    case 9: case 11: return joinKids(kidsOf(n));
     default: return "";
   }
 }
@@ -196,6 +221,16 @@ function listHtml(items, mdInline) {
   }
   while (stack.length) html += `</li></${stack.pop().tag}>`;
   return html;
+}
+
+/** Indice de la ligne qui referme le `$$` ouvert à la ligne `from` (la première suivante qui contient `$$`), ou -1. La recherche
+ *  s'arrête à un titre ou à une clôture de code : un `$$` jamais refermé ne doit pas avaler le reste de la feuille. */
+function closingDisplay(lines, from) {
+  for (let j = from + 1; j < lines.length; j++) {
+    if (lines[j].includes("$$")) return j;
+    if (/^#{1,6}\s/.test(lines[j]) || lines[j].trim().startsWith("```")) return -1;
+  }
+  return -1;
 }
 
 /** Feuille Markdown → {html, toc}. app.js md() ne connaît pas les titres : on les traite ici (`#`, `##` → <h2>, `###` → <h3>…,
@@ -253,13 +288,12 @@ function sheetToHtml(markdown, h) {
       continue;
     }
     if (t.startsWith("$$") && t.indexOf("$$", 2) < 0) {       // formule hors texte sur plusieurs lignes : un seul bloc pour md()
-      const block = [line];
-      for (i++; i < lines.length; i++) {
-        block.push(lines[i]);
-        if (lines[i].includes("$$")) break;
-      }
-      para.push(block.join("\n"));
-      continue;
+      const end = closingDisplay(lines, i);
+      if (end > i) {
+        para.push(lines.slice(i, end + 1).join("\n"));
+        i = end;
+        continue;
+      }                                                       // jamais refermé : une ligne ordinaire, la suite se lit normalement
     }
     para.push(line);
   }

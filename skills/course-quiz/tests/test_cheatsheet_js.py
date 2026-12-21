@@ -92,9 +92,34 @@ assert.strictEqual(md(E("span", { class: "katex-mathml" }, "orphan mathml")), ""
 assert.strictEqual(md(E("ul", {}, E("li", {}, "Rule ", E("span", { class: "katex", "data-tex": "p \\leq 1" }, html)))), "- Rule $p \\leq 1$");
 
 // ---- une feuille de quiz réaliste : énoncé + options
-assert.strictEqual(md(E("div", { class: "prompt" }, E("p", {}, "Which is the ", E("em", {}, "update"), " with step $\\gamma$?")),
+assert.strictEqual(md(E("div", { class: "prompt" }, E("p", {}, "Which is the ", E("em", {}, "update"), " with step ", E("span", { class: "katex", "data-tex": "\\gamma" }, html), "?")),
   E("div", { class: "opts" }, E("label", {}, E("input", {}), E("b", {}, "a) "), "plus"), E("label", {}, E("input", {}), E("b", {}, "b) "), "minus"))),
   "Which is the *update* with step $\\gamma$?\n\n**a)** plus\n\n**b)** minus");
+
+// ---- `$` littéral : un `$` nu du DOM est un signe dollar, jamais du TeX. Recopié tel quel il ouvrirait une formule
+// (« ($30 bn) … $33 bn » devenait du TeX dans la feuille) : il reste échappé `\$`, comme dans quiz.json.
+assert.strictEqual(md("cost ($30 bn) vs $33 bn"), "cost (\\$30 bn) vs \\$33 bn");
+assert.strictEqual(cs.selectionToMarkdown(T("$5")), "\\$5");
+assert.strictEqual(md(E("p", {}, "Pay ", E("strong", {}, "$30"), " now, ", E("em", {}, "$1,5 m"), ".")), "Pay **\\$30** now, *\\$1,5 m*.");
+assert.strictEqual(md(E("ul", {}, E("li", {}, "fee $2"), E("li", {}, "cap $9"))), "- fee \\$2\n- cap \\$9");
+assert.strictEqual(md(E("table", {}, E("tr", {}, E("th", {}, "Item"), E("th", {}, "Cost")), E("tr", {}, E("td", {}, "A"), E("td", {}, "$30 bn")))),
+  "| Item | Cost |\n| --- | --- |\n| A | \\$30 bn |");
+assert.strictEqual(md("a ", E("span", { class: "katex", "data-tex": "x" }, html), " costs $3"), "a $x$ costs \\$3");     // formule : TeX brut ; texte autour : échappé
+assert.strictEqual(md(E("code", {}, "echo $HOME"), " and ", E("pre", {}, E("code", {}, "x=$1"))), "`echo $HOME` and\n\n```\nx=$1\n```");   // code : tel quel
+assert.strictEqual(md(E("span", { class: "katex" }, E("span", { class: "katex-html" }, "$5"))), "\\$5");             // formule sans source : texte visible, `$` échappé
+assert.strictEqual(md(E("p", {}, "Is ", E("code", { class: "tex" }, "$\\beta$"), " worth $4?")), "Is $\\beta$ worth \\$4?");
+
+// ---- éléments voisins sans rien entre eux : boîtes distinctes à l'écran, séparées par une espace dans le Markdown
+assert.strictEqual(md(E("p", { class: "src" }, E("span", {}, "Theme: ", E("a", {}, "Introduction to machine learning")), E("span", {}, "Reread: What machine learning is (p12)"))),
+  "Theme: Introduction to machine learning Reread: What machine learning is (p12)");
+assert.strictEqual(md(E("div", { class: "k" }, E("span", { class: "tick ok" }, "✓"), E("span", {}, E("b", {}, "c) "), E("span", { class: "md" }, "Training: audio")),
+  E("span", { class: "cp" }, "0 / 1 pt"))), "✓ **c)** Training: audio 0 / 1 pt");
+assert.strictEqual(md(E("li", {}, E("span", {}, "one"), E("span", {}, "two"))), "- one two");
+assert.strictEqual(md(E("b", {}, "a"), E("i", {}, "b")), "**a** *b*");
+assert.strictEqual(md("a", E("b", {}, "b"), "c"), "a**b**c");                       // un nœud texte contre l'élément : rien n'est ajouté
+assert.strictEqual(md(E("b", {}, "a"), " ", E("i", {}, "b")), "**a** *b*");
+assert.strictEqual(md(E("span", {}, "x"), E("button", {}, "Hint"), E("span", {}, "y")), "x y");   // un élément ignoré entre deux : une seule espace
+assert.strictEqual(md(E("p", {}, "p"), E("p", {}, "q")), "p\n\nq");                          // blocs : séparés par une ligne vide, pas d'espace en plus
 process.stdout.write("ok");
 """
 
@@ -116,6 +141,24 @@ assert.ok(!r.html.includes("## "));
 r = sheet("- a\n  - a1\n  - a2\n- b\n\n- c\n1. one\n2) two\n- long item\n   continued");
 assert.strictEqual(r.html, "<ul><li>a<ul><li>a1</li><li>a2</li></ul></li><li>b</li><li>c</li></ul><ol><li>one</li><li>two</li></ol><ul><li>long item continued</li></ul>");
 assert.strictEqual(sheet("  - indented first\n- back").html, "<ul><li>indented first</li></ul><ul><li>back</li></ul>");
+
+// `$$` jamais refermé : une ligne ordinaire, la suite (titres, puces) se lit normalement et reste dans le sommaire
+r = sheet("## A\n$$\nx\n## B\n- b");
+assert.deepStrictEqual(r.toc.map((t) => t.text), ["A", "B"]);
+assert.ok(r.html.includes('<h2 id="cs-b" class="cs-h">B</h2>') && r.html.includes("<ul><li>b</li></ul>"), r.html);
+r = sheet("## A\n$$ unfinished\n\n## B\ntext\n## C\n$$y$$");
+assert.deepStrictEqual(r.toc.map((t) => t.text), ["A", "B", "C"]);
+r = sheet("$$\nx\n```\ncode\n```\n## B");                                          // clôture de code avant la fermeture : pas un bloc de formule
+assert.deepStrictEqual(r.toc.map((t) => t.text), ["B"]);
+assert.ok(r.html.includes('<pre class="cs-code"><code>code</code></pre>'), r.html);
+// un bloc refermé reste un seul bloc, même avec une ligne vide dedans ; un `$$` fermé plus loin ne compte qu'une fois
+r = sheet("## A\n$$\na\n\nb\n$$\n## B");
+assert.deepStrictEqual(r.toc.map((t) => t.text), ["A", "B"]);
+assert.strictEqual((r.html.match(/math-display/g) || []).length, 1, r.html);
+// `\$` : signe dollar littéral, ni formule ni caractère parasite
+r = sheet("## Cost\n- legal cost (\\$30 bn) vs \\$33 bn, and $x^2$");
+assert.ok(r.html.includes("(<span") === false && r.html.includes("legal cost ($30 bn) vs $33 bn"), r.html);
+assert.strictEqual((r.html.match(/class="tex"|class="katex"/g) || []).length, 1, r.html);
 
 // tableau, formule hors texte sur plusieurs lignes, code
 r = sheet("| a | b |\n| --- | --- |\n| 1 | 2 |\n\n$$\nx = 1\n$$\n\n```\n<b>raw</b>\n```");
@@ -221,6 +264,11 @@ for (const tex of ["\\frac{a}{b} + \\sqrt{x}", "w_{t+1} = w_t - \\gamma \\nabla 
   assert.strictEqual(md(parse(`Let ${patched(tex, false)} be`)), `Let $${tex}$ be`, tex);
   assert.strictEqual(md(parse(patched(tex, true))), `$$${tex}$$`, tex);
 }
+// aller-retour avec le rendu de md() (repli code.tex, sans KaTeX) : un signe dollar littéral revient échappé, une formule revient en TeX
+const app = require(process.argv[3]);
+for (const src of ["cost (\\$30 bn) vs \\$33 bn", "paid \\$5 and $x^2$ later", "- fee \\$2 per $n$ items"]) {
+  assert.strictEqual(md(parse(app.md(src))).replace(/^- /, ""), src.replace(/^- /, ""), src);
+}
 // et avec le rendu complet de KaTeX (htmlAndMathml) : l'annotation suffit, aucun texte doublé
 const full = katex.renderToString("x^2 + y", { displayMode: false });
 assert.ok(full.includes('encoding="application/x-tex"'));
@@ -254,7 +302,7 @@ class TestCheatsheetJs(unittest.TestCase):
         katex = ASSETS / "vendor" / "katex" / "katex.min.js"
         if not katex.exists():
             self.skipTest("KaTeX absent")
-        self.run_node(KATEX, str(katex))
+        self.run_node(KATEX, str(katex), str(ASSETS / "app.js"))
 
     def test_wiring_in_the_sources(self):
         """Contrôles de texte : ce qui ne se voit que dans le navigateur (menu, route, chat)."""
