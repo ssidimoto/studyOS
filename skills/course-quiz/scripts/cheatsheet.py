@@ -340,9 +340,20 @@ def public_state(course, state) -> dict:
     return {**state, "undo_available": has_snapshots and not outside, "external_edit": outside, "pending": JOBS.active(course)}
 
 
+BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")      # LRE RLE PDF LRO RLO · LRI RLI FSI PDI
+
+
+def strip_unsafe(text) -> str:
+    """`text` sans caractère de contrôle (sauf \\n et \\t : NUL, ESC, BEL…), sans surrogate isolée (qui ne s'encode pas en UTF-8)
+    et sans contrôle bidirectionnel explicite (U+202A–202E, U+2066–2069 : ils retourneraient l'affichage de la suite). Les autres
+    caractères de format restent (espace de largeur nulle, marques LRM / RLM : légitimes en texte bidirectionnel)."""
+    return "".join(c for c in str(text) if c in "\n\t" or (unicodedata.category(c) not in ("Cc", "Cs") and c not in BIDI_CONTROLS))
+
+
 def clean_sheet(markdown) -> str:
-    """Feuille normalisée : fins de ligne \\n, espaces de fin de ligne retirés, un seul \\n final (vide si rien)."""
-    lines = [l.rstrip() for l in str(markdown).replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "").split("\n")]
+    """Feuille normalisée : fins de ligne \\n, caractères de contrôle et surrogates retirés (strip_unsafe), espaces de fin de
+    ligne retirés, un seul \\n final (vide si rien)."""
+    lines = [l.rstrip() for l in strip_unsafe(str(markdown).replace("\r\n", "\n").replace("\r", "\n")).split("\n")]
     text = "\n".join(lines).strip("\n")
     return text + "\n" if text.strip() else ""
 
@@ -877,11 +888,10 @@ def parse_source(raw):
 
 
 def clean_excerpt(text):
-    """Extrait nettoyé (fins de ligne \\n, caractères de contrôle retirés) ; None s'il n'est pas du texte."""
+    """Extrait nettoyé (fins de ligne \\n, strip_unsafe) ; None s'il n'est pas du texte."""
     if not isinstance(text, str):
         return None
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc").strip()
+    return strip_unsafe(text.replace("\r\n", "\n").replace("\r", "\n")).strip()
 
 
 def optional_body(h):

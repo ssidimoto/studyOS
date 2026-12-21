@@ -264,6 +264,22 @@ class TestAddJob(CheatCase):
         self.add_wait("another note")
         self.assertIn("--model=sonnet", self.calls()[-1]["argv"])                                # défaut
 
+    def test_surrogates_and_controls_never_reach_the_sheet(self):
+        json_headers = {"Content-Type": "application/json"}
+        st, data, _ = self.req("PUT", BASE, raw=b'{"markdown": "\\ud800 x\\u001b[0m y\\u202e", "revision": 0}', headers=json_headers)
+        self.assertEqual((st, data["markdown"]), (200, " x[0m y\n"))                                    # avant : 500 UnicodeEncodeError
+        self.assertEqual((self.quizzes / "cheatsheet.md").read_bytes(), " x[0m y\n".encode("utf-8"))
+        st, data, _ = self.req("POST", f"{BASE}/add", raw=b'{"text": "idea \\ud800 \\u202e more"}', headers=json_headers)
+        self.assertEqual(st, 202, data)
+        job = self.wait(data["job"]["id"])
+        self.assertEqual(job["state"], "done", job)
+        job = self.add_wait("another idea", FAKE_CLAUDE_CHEAT="ctrl")                                    # sortie de Claude avec \ud800, ESC, BEL, RLO
+        self.assertEqual(job["state"], "done", job)
+        md = (self.quizzes / "cheatsheet.md").read_text(encoding="utf-8")
+        self.assertIn("- ctrl  [31m  end", md)
+        for bad in ("\ud800", "\x1b", "\x07", "\u202e"):
+            self.assertNotIn(bad, md)
+
     def test_second_add_merges_into_the_same_section_and_dedups(self):
         src = {"where": "quiz", "quiz_id": "ma1-test-w01", "question_id": "A1"}
         self.add_wait("first idea", src)
@@ -696,6 +712,15 @@ class TestPure(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.parse_source({"quiz_id": 5})
         self.assertEqual(m.parse_source({"quiz_id": "", "question_id": None}), {})
+
+    def test_clean_sheet_strips_controls_surrogates_and_bidi_overrides(self):
+        m = self.m
+        self.assertEqual(m.clean_sheet("a\x1b[31mred\x07 \u202etxt\u2066\x00\x7f\n\tkept\ttab\n"), "a[31mred txt\n\tkept\ttab\n")
+        self.assertEqual(m.clean_sheet("\ud800 x \udfff"), " x\n")
+        self.assertEqual(m.clean_sheet("e\u0301 \u200b \u200e ok \U0001f600 \u05d0"), "e\u0301 \u200b \u200e ok \U0001f600 \u05d0\n")   # accents, ZWSP, LRM, emoji, hébreu
+        self.assertEqual(m.clean_excerpt("a\ud800b\u202ec\x1bd\u200be"), "abcd\u200be")
+        for text in (m.clean_sheet("\ud800"), m.clean_excerpt("\udfff")):
+            text.encode("utf-8")                                                                        # ne lève plus UnicodeEncodeError
 
     def test_matches_and_body_required(self):
         m = self.m

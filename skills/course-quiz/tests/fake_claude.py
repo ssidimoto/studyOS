@@ -47,7 +47,12 @@ COST, DURATION, TURNS = 0.0123, 1234, 3
 
 
 def emit(obj):
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    line = json.dumps(obj, ensure_ascii=False)
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:                 # surrogate isolée (mode « ctrl ») : échappée \udXXX, comme le fait JSON.stringify
+        line = json.dumps(obj)
+    sys.stdout.write(line + "\n")
     sys.stdout.flush()
 
 
@@ -192,6 +197,8 @@ def grade(prompt):
 #   lossy        feuille réduite à la seule nouvelle puce (perd tout l'existant : garde-fou → « ## Inbox »)
 #   noheadings   feuille mise à jour comme « ok » mais sans aucun titre (lignes `#`) : les puces restent, la structure
 #                disparaît (garde-fou des titres → « ## Inbox »)
+#   ctrl         feuille mise à jour comme « ok » + une puce qui contient une surrogate isolée, ESC, BEL et U+202E
+#                (nettoyés à l'écriture : rien de tout cela ne doit arriver dans cheatsheet.md)
 #   nomarkers    texte libre sans marqueurs
 #   empty        marqueurs avec une feuille vide
 #   big          feuille de plus de 200 ko
@@ -246,6 +253,8 @@ def cheat(prompt):
         section = "Notes"
     elif mode == "noheadings":
         new = "".join(f"{l}\n" for l in new.splitlines() if not l.lstrip().startswith("#"))
+    elif mode == "ctrl":
+        new = new + "- ctrl \ud800 \x1b[31m\x07 \u202e end\n"
     elif mode == "empty":
         new = ""
     elif mode == "big":
