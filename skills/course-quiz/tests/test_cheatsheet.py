@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -537,6 +538,28 @@ class TestEditAndUndo(CheatCase):
         self.assertEqual(listed[-1].read_text(encoding="utf-8"), "version 34\n")                          # l'état d'avant le 35e PUT
         self.assertEqual(listed[0].read_text(encoding="utf-8"), "version 5\n")                           # les 4 plus anciens sont partis
         self.assertEqual(self.req("POST", f"{BASE}/undo", {})[1]["markdown"], "version 34\n")
+
+    def test_snapshot_order_follows_the_writes_not_the_wall_clock(self):
+        """Heure d'été → hiver, changement de fuseau, recul NTP : l'ordre des instantanés ne dépend pas de l'horloge."""
+        steps = iter(range(1, 100))
+
+        class BackwardsClock(datetime):
+            @classmethod
+            def now(cls, tz=None):                             # une minute plus tôt à chaque appel
+                moment = cls(2026, 10, 25, 12, 0, 0) - (cls(2026, 10, 25, 0, 1, 0) - cls(2026, 10, 25, 0, 0, 0)) * next(steps)
+                return moment if tz is None else moment.replace(tzinfo=tz)
+
+        with mock.patch.object(self.mod, "datetime", BackwardsClock):
+            for i in range(1, 34):                             # 33 écritures : les 3 plus anciens instantanés partent
+                self.assertEqual(self.put(f"version {i}\n")[0], 200)
+        course = ql.find_course(self.root, SLUG)
+        listed = self.mod.snapshots(course)
+        self.assertEqual(len(listed), 30)
+        self.assertEqual(listed[0].read_text(encoding="utf-8"), "version 3\n")                        # le plus ancien gardé
+        self.assertEqual(listed[-1].read_text(encoding="utf-8"), "version 32\n")                      # l'état d'avant la dernière écriture
+        st, data, _ = self.req("POST", f"{BASE}/undo", {})
+        self.assertEqual((st, data["markdown"]), (200, "version 32\n"))
+        self.assertEqual(self.req("POST", f"{BASE}/undo", {})[1]["markdown"], "version 31\n")
 
     def test_symlink_out_of_the_course_is_refused(self):
         outside = self.tmp / "outside.md"

@@ -10,7 +10,9 @@ Stockage, dans <cours>/quizzes/ (noms réservés : jamais un quiz, cf. quizlib.i
                                    cheatsheet.md ne correspond plus au sha256 (modifié à la main, dans Obsidian…), la révision est
                                    augmentée à la prochaine lecture (un éditeur resté sur l'ancienne version reçoit alors 409) et
                                    `external: true` est posé jusqu'à la prochaine écriture du serveur, qui photographie ce texte
-  .cheatsheet-history/<ts>.md      instantané de la feuille AVANT chaque écriture (<AAAAmmjj-HHMMSS>[-n].md) ; les 30 derniers
+  .cheatsheet-history/<n>-<ts>.md  instantané de la feuille AVANT chaque écriture ; les 30 derniers. <n> = numéro d'ordre
+                                   (6 chiffres, 1 + le plus grand présent) : l'ordre ne dépend jamais de l'horloge ; <ts> =
+                                   AAAAmmjj-HHMMSS en UTC, à titre indicatif
 
 Routes (le cours vient du slug de l'URL, via quizlib.find_course : aucun chemin n'est construit depuis la requête) :
   GET  /api/courses/<slug>/cheatsheet              → {markdown, revision, updated_at, undo_available, pending}
@@ -45,7 +47,7 @@ import sys
 import tempfile
 import threading
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -68,7 +70,7 @@ WHERE = ("quiz", "correction", "chat")
 ACTIVE = ("queued", "running")
 JOB_ID = re.compile(r"[0-9a-f]{16}")
 ID_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}")
-SNAPSHOT_NAME = re.compile(r"^(\d{8}-\d{6})(?:-(\d+))?\.md$")
+SNAPSHOT_NAME = re.compile(r"^(\d{6,})-(\d{8}-\d{6})\.md$")
 UNAVAILABLE = ("the claude CLI isn't installed on this machine: install Claude Code (or point $QUIZ_CLAUDE_BIN to the "
                "binary) to let Claude file items on the cheat sheet")
 LANG_NAME = {"en": "anglais", "fr": "français"}
@@ -223,34 +225,31 @@ def load(course) -> dict:
 
 
 def snapshots(course) -> list:
-    """Instantanés existants, du plus ancien au plus récent (l'ordre n'est pas lexical : « …-2.md » suit « ….md »)."""
+    """Instantanés existants, du plus ancien au plus récent : par numéro d'ordre (le premier nombre du nom), jamais par
+    l'horodatage, qui dépend de l'horloge murale (heure d'été, fuseau, recul NTP)."""
     folder = history_dir(course)
     try:
         names = [p for p in folder.iterdir() if SNAPSHOT_NAME.match(p.name) and p.is_file()]
     except FileNotFoundError:
         return []
-    def key(p):
-        m = SNAPSHOT_NAME.match(p.name)
-        return m.group(1), int(m.group(2) or 1)
-    return sorted(names, key=key)
+    return sorted(names, key=lambda p: int(SNAPSHOT_NAME.match(p.name).group(1)))
 
 
 def _snapshot(course, text):
-    """Écrit `text` dans un nouvel instantané (jamais d'écrasement : suffixe -2, -3… dans la même seconde) puis garde les
-    KEEP_SNAPSHOTS derniers. Une feuille absente est photographiée vide : annuler le premier ajout ramène à une feuille vide."""
+    """Écrit `text` dans un nouvel instantané `<n>-<ts>.md` (jamais d'écrasement) puis garde les KEEP_SNAPSHOTS derniers.
+    Une feuille absente est photographiée vide : annuler le premier ajout ramène à une feuille vide."""
     folder = history_dir(course)
     folder.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    # suffixe = 1 + le plus grand de la même seconde (et non le premier libre : un instantané effacé par la rotation
-    # libérerait un petit numéro, la nouvelle copie passerait pour la plus ancienne et serait aussitôt supprimée)
-    taken = [int(m.group(2) or 1) for p in snapshots(course) if (m := SNAPSHOT_NAME.match(p.name)) and m.group(1) == stamp]
-    n = max(taken, default=0) + 1
+    stamp = datetime.now().astimezone(timezone.utc).strftime("%Y%m%d-%H%M%S")      # indicatif : l'ordre vient de n
+    # n = 1 + le plus grand présent : la rotation retire les plus petits, donc le plus grand est toujours le plus récent
+    # (et annuler le dernier libère son numéro pour le suivant)
+    n = max((int(SNAPSHOT_NAME.match(p.name).group(1)) for p in snapshots(course)), default=0) + 1
     while True:
-        path = folder / (f"{stamp}.md" if n == 1 else f"{stamp}-{n}.md")
+        path = folder / f"{n:06d}-{stamp}.md"
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
             break
-        except FileExistsError:
+        except FileExistsError:                       # un autre processus a pris ce numéro entre-temps
             n += 1
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)

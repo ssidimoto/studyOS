@@ -427,7 +427,7 @@ Sélectionner du texte n'importe où dans un quiz, une correction ou le chat, cl
 |---|---|
 | `cheatsheet.md` | la feuille, en Markdown (écriture atomique : temporaire + `os.replace`) |
 | `cheatsheet.meta.json` | `{revision, updated_at, sha256, external?}` : compteur de révisions. Si le contenu de `cheatsheet.md` ne correspond plus au `sha256` (modifié à la main, dans Obsidian…), la révision est augmentée à la lecture suivante : un éditeur resté sur l'ancienne version reçoit 409. La même lecture pose `external: true` (aussi quand la méta manque alors que la feuille existe) : ce texte n'a aucun instantané ; le drapeau tombe à la prochaine écriture du serveur (PUT, ajout), qui photographie d'abord ce texte |
-| `.cheatsheet-history/<AAAAmmjj-HHMMSS>[-n].md` | instantané de la feuille **avant** chaque écriture (ajout, PUT) ; les 30 derniers. Une feuille absente est photographiée vide (annuler le premier ajout ramène à une feuille vide) |
+| `.cheatsheet-history/<n>-<AAAAmmjj-HHMMSS>.md` | instantané de la feuille **avant** chaque écriture (ajout, PUT) ; les 30 derniers. `<n>` = numéro d'ordre sur 6 chiffres (1 + le plus grand présent) : l'ordre des instantanés, donc l'annulation et la rotation, ne dépend jamais de l'horloge (heure d'été, fuseau, recul NTP) ; l'horodatage (UTC) n'est qu'indicatif. Une feuille absente est photographiée vide (annuler le premier ajout ramène à une feuille vide) |
 
 Une seule règle de verrou : un verrou **par cours** (dans le module, jamais `serve.WRITE_LOCK`), tenu seulement autour de « lire → comparer la révision → instantané → écrire », **jamais** pendant l'appel de Claude. Les fichiers doivent rester sous `quizzes/` une fois les liens symboliques suivis (sinon 500).
 
