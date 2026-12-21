@@ -133,10 +133,10 @@ def check_deck(raw):
         return None, ["deck : objet attendu"]
     did = raw.get("id")
     label = did if isinstance(did, str) else "?"
-    if not isinstance(did, str) or not DECK_ID.match(did):
+    if not isinstance(did, str) or not DECK_ID.fullmatch(did):
         return None, [f"deck {label!r} : id invalide (attendu {DECK_ID.pattern})"]
     fname = raw.get("file")
-    if not isinstance(fname, str) or not DECK_FILE.match(fname) or fname.startswith("."):
+    if not isinstance(fname, str) or not DECK_FILE.fullmatch(fname) or fname.startswith("."):
         return None, [f"deck {did} : file invalide (attendu {DECK_FILE.pattern}, sans « / » ni « . » initial)"]
     weeks = raw.get("weeks")
     if (not isinstance(weeks, list) or not weeks or any(not _int(w) or w < 1 or w > 99 for w in weeks)):
@@ -168,13 +168,13 @@ def check_deck(raw):
     prefix = raw.get("page_prefix")
     if prefix is None:
         deck["page_prefix"] = None
-    elif isinstance(prefix, str) and PREFIX_RE.match(prefix):
+    elif isinstance(prefix, str) and PREFIX_RE.fullmatch(prefix):
         deck["page_prefix"] = prefix
     else:
         deck["page_prefix"] = None
         problems.append(f"deck {did} : page_prefix ignoré (attendu {PREFIX_RE.pattern})")
     sha = raw.get("sha256")
-    deck["sha256"] = sha if isinstance(sha, str) and SHA_RE.match(sha) else None
+    deck["sha256"] = sha if isinstance(sha, str) and SHA_RE.fullmatch(sha) else None
     if sha is not None and deck["sha256"] is None:
         problems.append(f"deck {did} : sha256 ignoré (64 caractères hexadécimaux en minuscules attendus)")
     return deck, problems
@@ -220,18 +220,24 @@ def load_manifest(slides_dir):
         return {"ok": False, "manifest": None, "problems": [], "code": "no_manifest",
                 "message": "No slides library for this course yet."}
     key = str(path)
+    try:                                              # comme les PDF (deck_file) : un lien symbolique sortant n'est pas lu
+        inside = path.resolve().parent == Path(slides_dir).resolve()
+    except (OSError, RuntimeError):
+        inside = False
     with _CACHE_GUARD:
         hit = _MANIFESTS.get(key)
-        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        if inside and hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
             return hit[2]
-    if not path.is_file() or st.st_size > MAX_MANIFEST_BYTES:
-        result = {"ok": False, "manifest": None, "problems": ["manifest illisible ou trop gros"],
-                  "code": "invalid_manifest", "message": "The slides manifest is unreadable."}
+    if not inside or not path.is_file() or st.st_size > MAX_MANIFEST_BYTES:
+        result = {"ok": False, "manifest": None, "code": "invalid_manifest", "message": "The slides manifest is unreadable.",
+                  "problems": ["manifest illisible, trop gros, ou lien symbolique qui sort du dossier slides (refusé)"]}
     else:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             manifest, problems = validate_manifest(data)
-        except (OSError, ValueError) as exc:          # JSONDecodeError, UnicodeDecodeError sont des ValueError
+        except OSError:                               # son message contient le chemin absolu : il part dans `problems`
+            manifest, problems = None, ["manifest illisible (lecture impossible)"]
+        except ValueError as exc:                     # JSONDecodeError, UnicodeDecodeError : message sans chemin
             manifest, problems = None, [f"manifest illisible : {exc}"]
         if manifest is None:
             result = {"ok": False, "manifest": None, "problems": problems, "code": "invalid_manifest",
@@ -594,11 +600,17 @@ def course_slides(root, entry):
 
 
 def quiz_slides(root, entry):
-    loaded, decks, _ = course_slides(root, entry)
+    loaded, decks, sdir = course_slides(root, entry)
     if not loaded["ok"]:
         return {"available": False, "reason": loaded["code"], "message": loaded["message"], "decks": [], "questions": {}}
     quiz = entry["quiz"]
-    return build_quiz_slides(quiz, decks, read_note_lines(quiz), loaded["problems"])
+    out = build_quiz_slides(quiz, decks, read_note_lines(quiz), loaded["problems"])
+    files = {d["id"]: deck_file(sdir, d) for d in decks}
+    for view in out["decks"]:                         # `rev` : clé d'URL des pages en PNG (cache navigateur d'une heure)
+        rev = deck_rev(files[view["id"]]) if files.get(view["id"]) else None
+        if rev:
+            view["rev"] = rev
+    return out
 
 
 # --------------------------------------------------------------------------- rendu PNG (pdftoppm) et cache
@@ -762,7 +774,7 @@ def handle(h, method, parts):
 def _find_deck(h, entry, deck_id):
     """(deck, chemin du PDF) du manifest du cours, ou (None, None) après avoir répondu 404."""
     loaded, decks, sdir = course_slides(h.root, entry)
-    deck = next((d for d in decks if d["id"] == deck_id), None) if loaded["ok"] and DECK_ID.match(deck_id) else None
+    deck = next((d for d in decks if d["id"] == deck_id), None) if loaded["ok"] and DECK_ID.fullmatch(deck_id) else None
     path = deck_file(sdir, deck) if deck else None
     if path is None:
         h.error(HTTPStatus.NOT_FOUND, "deck not found")
@@ -770,18 +782,56 @@ def _find_deck(h, entry, deck_id):
     return deck, path
 
 
+class _FileBody:
+    """Corps « paresseux » pour h.send_ranged (qui n'utilise que len(), le découpage et bytes()) : une requête Range ne lit
+    que sa plage au lieu de tout le PDF (36 Mo pour une ML : le navigateur en fait une par morceau). Les erreurs de lecture
+    deviennent une OSError SANS chemin : le message part au client."""
+
+    def __init__(self, path, size):
+        self.path, self.size = path, size
+
+    def __len__(self):
+        return self.size
+
+    def __getitem__(self, key):
+        if not isinstance(key, slice) or key.step not in (None, 1):
+            raise TypeError("only contiguous slices are supported")
+        start, stop, _ = key.indices(self.size)
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(start)
+                return f.read(max(0, stop - start))
+        except OSError:
+            raise OSError("could not read the PDF") from None
+
+    def __bytes__(self):
+        return self[:]
+
+
+def deck_rev(path):
+    """Révision d'un PDF (12 hexa de (mtime, taille)) : clé d'URL des pages en PNG, pour qu'un deck remplacé (`slides add
+    --force`) ne serve pas les pages que le navigateur garde pendant une heure. Sans disque : None."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return hashlib.sha256(f"{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()[:12]
+
+
 def serve_pdf(h, entry, deck_id):
     deck, path = _find_deck(h, entry, deck_id)
     if deck is None:
         return None
     try:
-        if path.stat().st_size > MAX_PDF_BYTES:
+        size = path.stat().st_size
+        if size > MAX_PDF_BYTES:
             return h.error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "PDF too large to serve")
-        body = path.read_bytes()
-    except OSError as exc:
-        return h.error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
-    return h.send_ranged(body, "application/pdf", {"Cache-Control": "private, max-age=300",
-                                                   "Content-Disposition": f'inline; filename="{deck["file"]}"'})
+        with open(path, "rb"):                        # illisible (droits, fichier parti) : 500 ici, pas au milieu de la réponse
+            pass
+    except OSError:                                   # le message d'une OSError contient le chemin absolu : jamais renvoyé
+        return h.error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not read the PDF")
+    return h.send_ranged(_FileBody(path, size), "application/pdf", {"Cache-Control": "private, max-age=300",
+                                                                     "Content-Disposition": f'inline; filename="{deck["file"]}"'})
 
 
 def serve_page(h, entry, deck_id, page):
@@ -799,8 +849,8 @@ def serve_page(h, entry, deck_id, page):
         body = png.read_bytes()
     except RenderError as exc:
         return h.error(exc.status, exc.message)
-    except OSError as exc:
-        return h.error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
+    except OSError:                                   # idem : pas de chemin dans la réponse
+        return h.error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not read the slide page")
     return h.send_bytes(HTTPStatus.OK, body, "image/png", {"Cache-Control": "private, max-age=3600"})
 
 
@@ -935,7 +985,7 @@ def add_deck(course_dir, pdf, weeks, kind="slides", title=None, headings=None, o
         raise ValueError("au moins une semaine (--week N) est obligatoire")
     if kind not in KINDS:
         raise ValueError(f"--kind doit valoir {', '.join(KINDS)}")
-    if prefix is not None and not PREFIX_RE.match(prefix):
+    if prefix is not None and not PREFIX_RE.fullmatch(prefix):
         raise ValueError(f"--prefix invalide (attendu {PREFIX_RE.pattern})")
     if not _int(offset) or abs(offset) > MAX_OFFSET:
         raise ValueError("--offset doit être un entier")
@@ -964,7 +1014,7 @@ def add_deck(course_dir, pdf, weeks, kind="slides", title=None, headings=None, o
         deck_id = file[:-4].lower()
     else:
         file, deck_id = deck_name(weeks, _slug(title or pdf.stem), existing_decks)
-    if not DECK_FILE.match(file) or file.startswith(".") or not DECK_ID.match(deck_id):
+    if not DECK_FILE.fullmatch(file) or file.startswith(".") or not DECK_ID.fullmatch(deck_id):
         raise ValueError(f"nom de fichier ou id invalide : {file} / {deck_id}")
     if not force and (any(d.get("id") == deck_id for d in data["decks"] if isinstance(d, dict)) or (sdir / file).exists()):
         raise ValueError(f"{file} ou le deck {deck_id} existe déjà (--force pour remplacer, ou --name autre-nom)")

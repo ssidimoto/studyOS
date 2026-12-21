@@ -229,6 +229,52 @@ class TestManifest(unittest.TestCase):
         manifest, problems = sl.validate_manifest({"version": 1, "decks": [{**DECKS_RAW[0], "page_offset": True}]})
         self.assertEqual(manifest["decks"][0]["page_offset"], 0)
 
+    def test_a_trailing_newline_never_passes_validation(self):
+        """`$` accepte « \\n » final : un id « x\\n » finirait dans les URL et Content-Disposition (fullmatch partout)."""
+        good = DECKS_RAW[0]
+        for bad in ({**good, "id": "newline\n"}, {**good, "id": "ok1", "file": "x.pdf\n"}):
+            manifest, problems = sl.validate_manifest({"version": 1, "decks": [bad, good]})
+            self.assertEqual([d["id"] for d in manifest["decks"]], ["w01-intro"], bad)
+            self.assertTrue(problems)
+        raw = {**good, "page_prefix": "loss\n", "sha256": "a" * 64 + "\n"}
+        manifest, problems = sl.validate_manifest({"version": 1, "decks": [raw]})
+        self.assertEqual((manifest["decks"][0]["page_prefix"], manifest["decks"][0]["sha256"]), (None, None))
+        self.assertEqual(len(problems), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                sl.add_deck(tmp, Path(tmp) / "none.pdf", [1], prefix="loss\n")
+
+    def test_manifest_symlinked_outside_the_slides_folder_is_not_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            d = tmp / "slides"
+            d.mkdir()
+            (tmp / "outside.json").write_text(json.dumps({"version": 1, "decks": DECKS_RAW}), encoding="utf-8")
+            (d / "manifest.json").symlink_to(tmp / "outside.json")
+            r = sl.load_manifest(d)
+            self.assertEqual((r["ok"], r["code"], r["manifest"]), (False, "invalid_manifest", None))
+            self.assertTrue(r["problems"])
+            self.assertNotIn(str(tmp), json.dumps(r))
+            # un lien vers un autre fichier du MÊME dossier reste permis (comme pour les PDF)
+            (d / "manifest.json").unlink()
+            (d / "real.json").write_text(json.dumps({"version": 1, "decks": DECKS_RAW[:1]}), encoding="utf-8")
+            (d / "manifest.json").symlink_to(d / "real.json")
+            self.assertTrue(sl.load_manifest(d)["ok"])
+            # le résultat gardé en cache ne survit pas à un lien redirigé vers l'extérieur (même mtime et taille impossibles ici)
+            (d / "manifest.json").unlink()
+            (d / "manifest.json").symlink_to(tmp / "outside.json")
+            self.assertFalse(sl.load_manifest(d)["ok"])
+
+    def test_unreadable_manifest_message_has_no_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "slides"
+            d.mkdir()
+            (d / "manifest.json").write_text(json.dumps({"version": 1, "decks": DECKS_RAW}), encoding="utf-8")
+            with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied", str(d / "manifest.json"))):
+                r = sl.load_manifest(d)
+            self.assertEqual((r["ok"], r["code"]), (False, "invalid_manifest"))
+            self.assertNotIn(tmp, json.dumps(r))
+
     def test_duplicate_ids_keep_the_first(self):
         manifest, problems = sl.validate_manifest({"version": 1, "decks": [DECKS_RAW[0], {**DECKS_RAW[1], "id": "w01-intro"}]})
         self.assertEqual([d["file"] for d in manifest["decks"]], ["W01-intro.pdf"])
@@ -749,6 +795,31 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
         self.assertEqual(body["questions"]["A3"]["decks"], ["w02-industry"])
         self.assertEqual(body["questions"]["A1"]["decks"], ["w01-intro"])
 
+    def test_decks_carry_a_rev_that_changes_when_the_file_is_replaced(self):
+        st, body, _ = self.get(f"/api/quizzes/{QUIZ_ID}/slides")
+        revs = {d["id"]: d.get("rev") for d in body["decks"]}
+        self.assertTrue(all(isinstance(r, str) and len(r) == 12 for r in revs.values()), revs)
+        self.assertNotEqual(revs["w01-intro"], revs["w02-industry"])
+        pdf = self.slides / "W01-intro.pdf"
+        self.addCleanup(pdf.write_bytes, self.pdf1)
+        pdf.write_bytes(make_pdf(13))                                                        # deck remplacé (slides add --force)
+        _, body2, _ = self.get(f"/api/quizzes/{QUIZ_ID}/slides")
+        self.assertNotEqual({d["id"]: d["rev"] for d in body2["decks"]}["w01-intro"], revs["w01-intro"])
+        self.assertEqual({d["id"]: d["rev"] for d in body2["decks"]}["w02-industry"], revs["w02-industry"])
+
+    def test_manifest_symlinked_outside_the_root_is_refused(self):
+        outside = self.tmp / "outside-manifest.json"
+        outside.write_text(json.dumps({"version": 1, "decks": [
+            {"id": "w01-evil", "file": "W01-intro.pdf", "title": "EVIL", "weeks": [1], "pages": 3}]}), encoding="utf-8")
+        good = (self.slides / "manifest.json").read_text(encoding="utf-8")
+        (self.slides / "manifest.json").unlink()
+        (self.slides / "manifest.json").symlink_to(outside)
+        self.addCleanup(lambda: ((self.slides / "manifest.json").unlink(), (self.slides / "manifest.json").write_text(good, "utf-8")))
+        st, body, _ = self.get(f"/api/quizzes/{QUIZ_ID}/slides")
+        self.assertEqual((st, body["available"], body["reason"], body["decks"]), (200, False, "invalid_manifest", []))
+        self.assertNotIn("EVIL", json.dumps(body))
+        self.assertEqual(self.get(f"/api/quizzes/{QUIZ_ID}/slides/w01-evil.pdf")[0], 404)
+
     def test_slides_folder_symlinked_outside_the_root_is_ignored(self):
         outside = self.tmp / "outside"
         outside.mkdir()
@@ -791,6 +862,38 @@ class TestSlidesPdfEndpoint(SlidesServerCase):
         self.assertEqual((st, r.getheader("Content-Range")), (416, f"bytes */{n}"))
         st, body, r = self.get(self.URL, headers={"Range": "bytes=abc"}, parse=False)
         self.assertEqual((st, body), (200, self.pdf1))                                        # Range illisible : tout le fichier
+
+    def test_a_range_request_reads_only_its_range(self):
+        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("tout le PDF lu")):
+            st, body, r = self.get(self.URL, headers={"Range": "bytes=100-199"}, parse=False)
+        self.assertEqual((st, body), (206, self.pdf1[100:200]))
+
+    def test_file_body_is_a_lazy_sequence_without_path_in_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "a.pdf"
+            f.write_bytes(b"0123456789")
+            body = sl._FileBody(f, 10)
+            self.assertEqual((len(body), body[2:5], body[:], bytes(body), body[8:99], body[5:2]), (10, b"234", b"0123456789",
+                                                                                                    b"0123456789", b"89", b""))
+            with self.assertRaises(TypeError):
+                body[::2]
+            f.unlink()
+            with self.assertRaises(OSError) as ctx:
+                body[:]
+            self.assertNotIn(tmp, str(ctx.exception))
+
+    def test_unreadable_pdf_gives_a_500_without_the_system_path(self):
+        if os.geteuid() == 0:
+            self.skipTest("root lit tout : chmod 000 sans effet")
+        pdf = self.slides / "W01-intro.pdf"
+        self.addCleanup(pdf.chmod, 0o644)
+        pdf.chmod(0)
+        for path in (self.URL, f"/api/quizzes/{QUIZ_ID}/slides/w01-intro/pages/1.png"):
+            st, body, _ = self.get(path)
+            self.assertEqual(st, 500, path)
+            self.assertRegex(body["error"], "could not (read|render)")
+            self.assertNotIn(str(self.tmp), json.dumps(body))
+            self.assertNotIn("Errno", json.dumps(body))
 
     def test_head(self):
         st, body, r = self.req("HEAD", self.URL, parse=False)
