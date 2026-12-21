@@ -270,7 +270,7 @@ Relancer la commande est sans danger.
 ## Serveur
 
 ```bash
-curl -s http://127.0.0.1:8765/api/ping          # déjà lancé ? (api: 3 = version avec barre latérale et pages de cours)
+curl -s http://127.0.0.1:8765/api/ping          # déjà lancé ? (api: 4 = version avec modules slides / cheat sheet et points d'accroche)
 python3 $SKILL/scripts/serve.py                  # Bash avec run_in_background
 ```
 
@@ -286,7 +286,7 @@ python3 $SKILL/scripts/serve.py                  # Bash avec run_in_background
   - `/dashboard…` : ancien tableau de bord, redirigé vers `/` ou `/c/<cours>`.
 - **API et contrat** : voir `schema.md`.
 - **Lancement par l'utilisateur** : il peut le démarrer lui-même avec `/launch-quizz` (arrêt : `/stop-quizz`).
-- **Après une mise à jour du skill** : un serveur déjà lancé garde l'ancien code. L'arrêter (`pkill -f course-quiz/scripts/serve.py`) puis le relancer ; `/api/ping` doit répondre `api: 3` (avec `"autograde"` dans `features` pour la correction automatique et `"prefs"` pour l'archivage des cours).
+- **Après une mise à jour du skill** : un serveur déjà lancé garde l'ancien code. L'arrêter (`pkill -f course-quiz/scripts/serve.py`) puis le relancer ; `/api/ping` doit répondre `api: 4` (avec `"autograde"` dans `features` pour la correction automatique, `"prefs"` pour l'archivage des cours, `"slides"`, `"cheatsheet"` et `"trash"` pour les nouvelles fonctions).
 
 ## Chat avec Claude depuis la page
 

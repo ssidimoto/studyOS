@@ -15,11 +15,12 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 ```
 
 - **Découverte des quiz** : `~/Documents/EPFL/*/quizzes/*/quiz.json` et `~/Documents/EPFL/*/*/quizzes/*/quiz.json`, à profondeur fixe. Il n'y a pas de registre central.
+- **Noms réservés sous `quizzes/`** : `slides` (copie uniforme des slides du cours), `.trash` (quiz supprimés), `cheatsheet*` et `.cheatsheet-history` (cheat sheet du cours) ne sont jamais des quiz : `scan`, l'index, les statistiques et la CLI les ignorent (comparaison insensible à la casse ; tout nom commençant par `.` l'est aussi), et un label de quiz ne peut pas les prendre (`ql.check_label`, `ql.is_reserved_label`).
 - **Fichiers autonomes** : chaque fichier porte ses identifiants. Une vue d'ensemble (statistiques, maîtrise) peut tout reconstruire par un scan, ou importer le scan dans SQLite si le volume l'exige.
 - **Clés globales** :
   - quiz : `quiz.id` ;
   - tentative : `attempt_id` = `<quiz.id>@<horodatage>` ;
-  - cours : `key` de `/api/index` (= `course.dir`, ex. `Ma1/CorpStrat`) ; slug d'URL de la page du cours (`/c/<slug>`) : `<semester>-<course.id>` en minuscules (`ma1-corpstrat`) ;
+  - cours : `key` de `/api/index` (= `course.dir`, ex. `Ma1/CorpStrat`) ; slug d'URL de la page du cours (`/c/<slug>`) : `<semester>-<course.id>` en minuscules (`ma1-corpstrat`) ; `ql.course_slug` en est la seule définition (`stats` la réutilise), `ql.find_course(root, slug)` renvoie `{key, id, name, semester, dir, quizzes_dir}` en vérifiant que les chemins restent sous la racine ;
   - thématique : `<course.id>:<theme.id>` ;
   - concept (sous-thématique) : `<course.id>:<concept.id>` ;
   - partie : `core` / `deep`, clés indépendantes de la langue.
@@ -211,10 +212,10 @@ Dans la formule `multi` : C = options correctes, W = options fausses, TP = corre
 |---|---|
 | `/`, `/q/<id>`, `/a/<attempt_id>` | coquille `app.html` |
 | `/q/<id>/<partie>` | coquille ; `<partie>` ∈ `concept`, `deep`, `deep-dive`, `approfondir`, `core`, `complet`, `tout`, `all` (sinon 404) |
-| `/c/<slug>`, `/c/<slug>/themes`, `/c/<slug>/themes/<theme_id>` (ancien `thematiques` accepté) | coquille (page de cours : quiz, thématiques, panneau d'une thématique) ; chaque segment `^[A-Za-z0-9_.:-]{1,120}$`, sinon 404 |
+| `/c/<slug>`, `/c/<slug>/themes`, `/c/<slug>/themes/<theme_id>` (ancien `thematiques` accepté), `/c/<slug>/cheatsheet` | coquille (page de cours : quiz, thématiques, panneau d'une thématique, cheat sheet) ; chaque segment `^[A-Za-z0-9_.:-]{1,120}$`, sinon 404 |
 | `/dashboard`, `/dashboard/<cours>[/<s2>[/<s3>]]` | ancien tableau de bord, retiré : `302 Location: /` (sans segment) ou `/c/<cours>` ; segments invalides ou plus de 3 → 404 |
-| `/assets/app.js`, `chat.js` | `text/javascript` ; 404 si le fichier n'existe pas (`dashboard.js` n'est plus servi) |
-| `/assets/style.css`, `chat.css` | `text/css` ; 404 si le fichier n'existe pas (`dashboard.css` n'est plus servi) |
+| `/assets/<nom>.js` | `text/javascript` : tout fichier de `assets/` dont le nom suit `^[a-z0-9_-]+\.(js\|css)$` (`app`, `chat`, `ui`, `navigator`, `slides`, `cheatsheet`) ; 404 si absent ou hors du dossier |
+| `/assets/<nom>.css` | `text/css` ; mêmes règles |
 | `/vendor/katex/…` | KaTeX local, sinon redirection vers le CDN |
 
 La query string ne compte pas pour le routage de la coquille : `/q/<id>/concept?retake`, `/q/<id>/deep?from=/c/<slug>/themes/<theme_id>` servent `app.html`.
@@ -223,7 +224,7 @@ La query string ne compte pas pour le routage de la coquille : `/q/<id>/concept?
 
 | Route | Réponse |
 |---|---|
-| `GET /api/ping` | `{app: "course-quiz", schema, root, api: 3, features: ["parts", "themes", "stats", "chat", "autograde", "prefs"], user}` ; `user` = prénom d'affichage local : `$QUIZ_USER_NAME`, sinon 1er mot du champ GECOS, sinon login avec majuscule initiale ; `null` si rien |
+| `GET /api/ping` | `{app: "course-quiz", schema, root, api: 4, features: ["parts", "themes", "stats", "chat", "autograde", "prefs", "slides", "cheatsheet", "trash"], user}` ; `user` = prénom d'affichage local : `$QUIZ_USER_NAME`, sinon 1er mot du champ GECOS, sinon login avec majuscule initiale ; `null` si rien |
 | `GET /api/prefs` | `{archived: [slug, …]}` : préférences de l'interface, lues dans `<root>/.course-quiz/prefs.json` (`scripts/prefs.py`) ; fichier absent ou illisible → `{archived: []}` ; entrées invalides ignorées |
 | `PUT /api/prefs` | corps `{archived: [slug, …]}` → `200 {archived}` (liste dédoublonnée dans l'ordre) ; chaque slug `^[A-Za-z0-9_.:-]{1,120}$`, au plus 500, sinon 400 ; écriture atomique sous verrou, champs inconnus du fichier conservés ; mêmes garanties que les autres écritures (Host, Origin, 415, 413) |
 | `GET /api/index` | `{schema_version, root, generated_at, courses: [{key, id, name, semester, quizzes: [Q]}]}` |
@@ -344,6 +345,39 @@ Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (
 - ids résolus via le scan : aucun chemin n'est construit depuis la requête ;
 - exception non gérée dans `stats`, `chat_store` ou `claude_local` → `500 {error}` si les en-têtes ne sont pas encore partis.
 
+### Modules d'API (`API_MODULES`) et primitives du serveur
+
+Les fonctionnalités `slides` et `cheatsheet` vivent dans `scripts/<nom>.py` (`API_MODULES = ("slides", "cheatsheet")`), importés à la demande : un module absent n'existe pas (`404`), un module cassé répond `500 {error}` sans empêcher les autres. Aucun cache négatif : ajouter le fichier suffit, sans redémarrer.
+
+| Élément | Contrat |
+|---|---|
+| `matches(method, parts)` | `True` si le module traite la requête ; `parts` = segments du chemin **après** `api` (`/api/slides/ma1-x/deck.pdf` → `["slides", "ma1-x", "deck.pdf"]`) |
+| `handle(h, method, parts)` | répond par `h.send(status, obj)`, `h.send_bytes(status, body, ctype, headers=None)` ou `h.send_ranged(body, ctype, headers=None)` (200, 206 `Content-Range`, 416 ; `Accept-Ranges: bytes`) ; `h.read_json()` lit le corps (objet JSON, ou `None` après avoir répondu l'erreur 400 / 413 / 415) |
+| `BODY_REQUIRED` (facultatif) | booléen ou `callable(method, parts)` ; défaut : vrai pour POST / PUT / PATCH, faux pour DELETE. Un corps requis ou non vide qui n'est pas `application/json` → 415 ; `Content-Length` > 1 Mo ou invalide → 413 ; un POST sans corps (ex. `/stop` du chat) doit donc envoyer `{}` |
+| Garde-fous communs | `Host` (403), `Origin` pour POST / PUT / PATCH / DELETE (403), segment suspect (non imprimable, `/`, `\`, `.`, `..`) → 404, `matches` ou import qui lève → 500 |
+| `send(…, headers)` | les en-têtes passés remplacent `Cache-Control` et `X-Content-Type-Options` par défaut |
+| `parse_range(header, size)` | `(début, fin)` inclusifs, `None` (pas de plage) ou `"unsatisfiable"` |
+| `DELETE` | `/api/prefs`, `ping`, `index`, `stats` → 405 ; hors modules, tout autre `/api/…` → 404 ; hors `/api/` → 405 |
+
+## Points d'accroche de l'interface (fondation)
+
+Posés par `app.js` et `ui.js` sans fonctionnalité visible ; les modules `navigator.js`, `slides.js`, `cheatsheet.js` (scripts après `app.js` et `chat.js`) s'y branchent. Ordre des CSS : katex, style, chat, ui, navigator, slides, cheatsheet (les derniers l'emportent à spécificité égale).
+
+**Événements** (`CQ.on` / `CQ.emit`) :
+
+| Événement | Payload | Émis |
+|---|---|---|
+| `take:update` | `{quiz, part, questions, answered: Set<qid>, draft}` | à l'affichage du formulaire, puis à chaque réponse enregistrée (donc à chaque frappe) ; `questions` = celles de la partie ; `draft` = réponses en cours |
+| `results:update` | `{attempt, quiz, questions, job}` | après l'affichage de la correction, après chaque carte rafraîchie, à chaque relevé de la correction par Claude (`job` = état `autograde`, `null` si aucun) et au lancement d'une correction |
+
+**Gabarit des pages quiz et correction** : `.page.take.has-qnav` ou `.page.attempt.has-qnav` > `div.qlayout` > `div.qmain` (le contenu habituel) + `aside#qnav.qnav[aria-label="Quiz navigation"]` (vide). Colonne vide : aucune différence visuelle. `.qlayout:has(> .qnav:not(:empty))` passe en grille (`1fr` + 232 px, page de 1260 px max) ; sous 1100 px et tiroir de chat ouvert, la colonne revient à une seule colonne et `.qnav` est masquée (`navigator.css` peut le surcharger). Les billets `.tk` (page du cours) et les `.qitem` (barre latérale) portent `data-quiz-id`.
+
+**`CQ.nav`** : `get()` (index chargé ou `null`), `courseUrl(slug)`, `themesUrl(slug, themeId?)`, `quizUrl(id)`, `partUrl(id, part, {retake})`, `cheatsheetUrl(slug)`, `findCourse(slug)`, `courseOfQuiz(quizId)` (`[cours, quiz]` ou `null`), `setCur({slug, quiz_id})` (cours et quiz actifs de la barre latérale), `reload()` (recharge l'index), `reroute()` (relance le routeur). Une route `CQ.register` peut renvoyer `cur` dans son `ctx` : le routeur appelle `setCur(ctx.cur)`. **`CQ.h`** gagne `partUrl, courseUrl, ptsLabel, shortTitle, rubricOf, isAnswered`. Sans module `cheatsheet.js`, `/c/<slug>/cheatsheet` affiche un message à la place de « Page not found ».
+
+**`CQ.ui`** (`ui.js`, IIFE : aucun nom global en plus de `CQ.ui`) : `menu(x, y, items, {label, onClose})` (items `{label, hint?, danger?, disabled?, separator?, onSelect}` ; ↓ ↑ Début Fin Entrée Espace Échap, clic extérieur, défilement et redimensionnement ferment ; aucun item actif à l'ouverture), `closeMenu()`, `modal({title, body, actions, wide, onClose})` → `{el, dialog, close(), setBody()}` (actions `{label, primary?, danger?, autofocus?, disabled?, keepOpen?, onClick(modal)}`, `onClick` peut être asynchrone et rejeter ; `onClose(raison)` avec `"escape"`, `"overlay"`, `"action"` ou `"api"` ; piège à focus, focus rendu à l'élément précédent ; au-dessus du tiroir de chat), `confirm({title, body, confirmLabel, cancelLabel, danger})` → `Promise<boolean>`, `copy(text)`, `contextMenu.register(fn)` → fonction de retrait. Règle du clic droit (un seul écouteur `contextmenu` global) : menu natif dans `input`, `textarea`, `select` et `contenteditable` ; sinon `fn({event, target, selection, selectionRange})` de chaque fournisseur renvoie des items (ou `null`) ; le menu s'ouvre si des items existent et (sélection non vide ou un item `force: true`) ; « Copy » est ajouté quand il y a une sélection. Z-index : menu 70, fond de modale 60, `.toast` 80. `ui.css` fournit `.btn.danger`.
+
+**Bac à sable** : `python3 tests/sandbox.py` copie les dossiers `quizzes/` d'une source (`--seed`, défaut `~/Documents/EPFL`, jamais modifiée ; fichiers > 5 Mo exclus sauf `--with-slides`), lance `serve.py` sur le port 8790 (`--port N | auto | 0`) avec `tests/fake_claude.py` à la place de `claude` (`--env FAKE_CLAUDE_GRADE=…` pour le scénario), vérifie `/api/ping` (version et racine) et imprime `{"url", "root", "pid", "port"}` ; `--stop <pid|racine>` arrête et supprime. Refuse les ports 8765–8774 (serveur réel).
+
 ## Extension de la page (`window.CQ`)
 
 `app.js` expose `window.CQ` avant le routage ; `chat.js` (script `defer`, après `app.js`) s'y branche.
@@ -354,7 +388,8 @@ Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (
 | `on(evt, fn)`, `emit(evt, payload)` | hooks synchrones ; un handler en erreur est journalisé sans bloquer les autres |
 | `PART_LABEL`, `PART_SLUG`, `partKey(s)` | libellés, slugs d'URL ; `partKey` → `"core"`, `"deep"`, `"all"` ou `null` |
 | `page` | dernière page rendue `{name, ctx}` |
-| `h` | utilitaires : `el, api, md, mdEl, mdInline, esc, toast, store, fmt, dateFr, duration, aid, words` |
+| `h` | utilitaires : `el, api, md, mdEl, mdInline, esc, toast, store, fmt, dateFr, duration, aid, words, partUrl, courseUrl, ptsLabel, shortTitle, rubricOf, isAnswered` |
+| `nav`, `ui` | navigation (cours, quiz, URLs) et composants (menu, modale, clic droit) : voir « Points d'accroche de l'interface » |
 
 **Routes intégrées** (une page complète par URL, `CQ.page.name` entre parenthèses) :
 
@@ -374,6 +409,7 @@ Toute l'interface est en anglais (libellés, nombres `66.7%`, dates `en-GB`) ; l
 | `take:card` | `{card, q, quiz, part}` | passage, pour chaque question |
 | `results:summary` | `{container, attempt, quiz}` | résultats ; `container` vide sous la bannière |
 | `results:card` | `{card, q, attempt, quiz}` | résultats, pour chaque correction |
+| `take:update`, `results:update` | voir « Points d'accroche de l'interface » | passage, résultats |
 | `hint:used` | `{quiz_id, part, qid}` | `chat.js` |
 | `chat:open` | `{context, prompt?}` | n'importe quelle extension (aucun émetteur intégré) ; écouté par `chat.js`. Sur la page de résultats, le bouton 💬 Discuss de chaque carte est posé directement par `chat.js` via le hook `results:card` |
 
