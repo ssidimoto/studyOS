@@ -540,7 +540,7 @@ function viewCheatsheetFallback(app, slug) {
   const c = findCourse(slug);
   if (!c) return courseMissing(app, slug);
   document.title = `Cheat sheet — ${c.name}`;
-  app.replaceChildren(pageEl(...courseHead(c, "cheatsheet"), el("div", { class: "empty" }, "The cheat sheet isn't available: its module did not load.")));
+  app.replaceChildren(pageEl(...courseHead(c, "cheatsheet"), el("div", { class: "empty" }, "The cheat sheet is not available yet.")));
 }
 
 function courseMissing(app, slug) {

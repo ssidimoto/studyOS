@@ -340,7 +340,7 @@ Les erreurs détectées avant le flux sont des réponses JSON classiques : 400 (
 ### Garanties
 
 - `Host` obligatoirement `127.0.0.1:<port>` ou `localhost:<port>` (sinon 403) ;
-- `POST` et `PATCH` : en-tête `Origin` absent, ou exactement `http://127.0.0.1:<port>` / `http://localhost:<port>` (sinon `403 {"error": "Origin non autorisée"}`) ;
+- `POST`, `PUT`, `PATCH` et `DELETE` : en-tête `Origin` absent, ou exactement `http://127.0.0.1:<port>` / `http://localhost:<port>` (sinon `403 {"error": "Origin non autorisée"}`) ;
 - écritures en `application/json` seulement (sinon 415), corps ≤ 1 Mo ;
 - ids résolus via le scan : aucun chemin n'est construit depuis la requête ;
 - exception non gérée dans `stats`, `chat_store` ou `claude_local` → `500 {error}` si les en-têtes ne sont pas encore partis.
