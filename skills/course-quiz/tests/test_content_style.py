@@ -206,6 +206,8 @@ class TestLintSlides(unittest.TestCase):
         "Dans les slides, quel exemple illustre la différenciation ?",
         "Quelle courbe est tracée dans le graphique du cours ?",
         "Que montre la figure ci-dessous ?",
+        "La figure du cours de la semaine 3 montre la chaîne de valeur : quelle activité est de soutien ?",
+        "Le schéma du cours de stratégie représente cinq forces : laquelle est ajoutée par Internet ?",
         # « slides » nom suivi d'un mot de direction : ce n'est pas le verbe « to slide »
         "Use the slides to answer: which force is strongest?",
         "Compare the lecture slides to the notes.",
@@ -261,6 +263,8 @@ class TestLintSlides(unittest.TestCase):
         # « cours » de bourse ou de change, pas le cours magistral
         "Le graphique du cours de l'action Tesla montre une baisse de 20 %. Quelle est la conséquence pour le coût du capital ?",
         "La courbe du cours de change EUR/CHF a baissé : que devient le prix des importations ?",
+        "Le graphique du cours de bourse d'Apple, le graphique du cours des actions et la courbe du cours de l'or sont-ils liés ?",
+        "Le graphique du cours du dollar montre une hausse : quel effet sur les exportateurs ?",
         # « p. », « page », « Fig » qui n'ont rien d'une référence
         "A landing page 3 clicks from the homepage converts less. Why?",
         "Round the figure 3.5 to the nearest integer.",

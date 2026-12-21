@@ -991,8 +991,11 @@ LINT_SLIDE_RULES = (
     ("figure du cours", re.compile(r"\b(?:the|this)\s+(?:notes?|lecture|course)\s+(?:reproduces?|plots?|plotted|depicts?)\b"
                                    r"|\b(?:plotted|drawn|depicted|reproduced)\s+in\s+the\s+(?:notes?|lecture|course)\b", re.I)),
     # « cours » = aussi cours de bourse ou de change (« le graphique du cours de l'action », « du cours de change EUR/CHF ») :
-    # « cours de / du / des / d' … » n'est pas un renvoi (au prix de « la figure du cours de finance » non détectée)
-    ("figure du cours", re.compile(rf"\b(?:la|le|les|cette|ce)\s+{_FIG_FR}\s+(?:du|de la|des)\s+(?:cours(?!\s+(?:de|du|des|d['’])\b)"
+    # « cours de / du / des / d' » suivi d'un terme financier n'est pas un renvoi ; « la figure du cours de la semaine 3 »
+    # ou « du cours de stratégie » en reste un
+    ("figure du cours", re.compile(rf"\b(?:la|le|les|cette|ce)\s+{_FIG_FR}\s+(?:du|de la|des)\s+(?:cours(?!\s+(?:de|du|des|d['’])\s*"
+                                   r"(?:l['’]|la\s+|le\s+|les\s+)?(?:actions?|bourse|change|cl[ôo]ture|ouverture|euro|dollar|franc|or|p[ée]trole"
+                                   r"|titres?|baril|devises?|monnaie|bitcoin|crypto\w*)\b)"
                                    r"|polycopié|notes?|lecture|support|présentation)\b", re.I)),
     # figure ou page numérotée : « Figure 3 », « Fig. 2 », « p. 12 », « on page 12 » (Fig en majuscule : « fig » = fruit)
     ("figure numérotée", re.compile(r"(?-i:\bFig(?:ure)?s?\b\.?)\s*\d|\bfig\.\s*\d", re.I)),
