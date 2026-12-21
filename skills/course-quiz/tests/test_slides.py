@@ -1385,6 +1385,71 @@ class TestSlidesJs(unittest.TestCase):
             m.tabForHint(tabs,[99,99]), m.tabForHint(tabs,[7,7],1), m.tabsFor(null), m.tabsFor({groups:[{ranges:[[3,3]]}]}).map(t=>t.label)]))""")
         self.assertEqual(got, [["p6–8", "p38–39", "loss p11–13"], 1, 2, 0, 0, 0, [], ["p3"]])
 
+    def test_tab_for_hint_follows_the_group_of_the_chip_not_only_the_page_numbers(self):
+        """ML : la numérotation recommence à chaque deck. `loss p7–8` ne doit pas ouvrir l'onglet `p6–8` d'un autre deck."""
+        got = run_node("""const m=require('./assets/slides.js');
+          const info={groups:[{decks:['w02-optimization'],ranges:[[6,8],[38,39]],prefix:null},{decks:['w01c-loss-functions'],ranges:[[7,8]],prefix:'loss'}]};
+          const chips=m.chipsFor({source_ref:{heading:['A','B'],pages:'p6–8, p38–39; loss p7–8'}});
+          const tabs=m.tabsFor(info);
+          console.log(JSON.stringify([tabs.map(t=>t.label), chips.map(c=>c.prefix),
+            m.tabForHint(tabs, chips[1].ranges[0], 0, chips[1].prefix), m.tabForHint(tabs, chips[0].ranges[0], 0, chips[0].prefix),
+            m.tabForHint(tabs, [38,38], 0, null), m.tabForHint(tabs, chips[1]), m.tabForHint(tabs, chips[0]),
+            m.tabForHint(tabs, [7,8]), m.tabForHint(tabs, [7,8], 0, 'LOSS'),
+            m.tabForHint(tabs, [50,50], 0, 'loss'), m.tabForHint(tabs, [50,50], 0, null), m.tabForHint(tabs, [7,8], 0, 'reg'),
+            m.tabForHint([], [1,1], 0, 'loss')]))""")
+        labels, prefixes, *picks = got
+        self.assertEqual(labels, ["p6–8", "p38–39", "loss p7–8"])
+        self.assertEqual(prefixes, [None, "loss"])
+        # loss p7–8 → 2 ; p6–8 → 0 ; p38 → 1 ; pastille entière idem ; sans préfixe fourni : 1ᵉʳ onglet qui recoupe (compat) ;
+        # 'LOSS' (casse) → 2 ; préfixe sans page commune : 1ᵉʳ onglet du groupe ; préfixe inconnu : recoupement seul
+        self.assertEqual(picks, [2, 0, 1, 2, 0, 0, 2, 2, 0, 0, 0])
+
+    def test_tabs_carry_the_page_offset_of_their_deck_and_use_it_for_the_hint(self):
+        got = run_node("""const m=require('./assets/slides.js');
+          const decks=[{id:'a',page_offset:0},{id:'b',page_offset:2}];
+          const info={groups:[{decks:['a'],ranges:[[6,8]],prefix:null},{decks:['b'],ranges:[[9,10]],prefix:'loss'}]};
+          const tabs=m.tabsFor(info, decks);
+          console.log(JSON.stringify([tabs.map(t=>t.offset), m.tabForHint(tabs,[7,8],0,'loss'), m.tabForHint(tabs,[7,8]), m.tabForHint(tabs,[7,8],0,null),
+            m.tabsFor(info).map(t=>t.offset)]))""")
+        self.assertEqual(got, [[0, 2], 1, 0, 0, [None, None]])        # page citée 7–8 + décalage 2 du deck b = pages PDF 9–10
+
+    def test_viewable(self):
+        got = run_node("""const m=require('./assets/slides.js');
+          const ok={available:true,questions:{A1:{decks:['a'],groups:[{decks:['a'],ranges:[[3,4]]}]},A2:{decks:[],groups:[]},
+            A3:{decks:['a'],groups:[{decks:['a'],ranges:[]}],reason:'out_of_range'}}};
+          console.log(JSON.stringify([m.viewable(ok,{id:'A1'}), m.viewable(ok,{id:'A2'}), m.viewable(ok,{id:'A3'}), m.viewable(ok,{id:'Z'}),
+            m.viewable({available:false,questions:ok.questions},{id:'A1'}), m.viewable(null,{id:'A1'}), m.viewable(ok,null)]))""")
+        self.assertEqual(got, [True, False, False, False, False, False, False])
+
+    def test_open_gives_false_when_there_is_nothing_to_show_so_navigator_can_scroll(self):
+        """navigator.js (« To review ») défile jusqu'à la carte quand open() rend false ou une Promise de false."""
+        got = run_node("""
+          const calls=[]; let reply;
+          const node=()=>({replaceChildren(){}, classList:{add(){}}, querySelector(){return null}});
+          const CQ={on(){}, h:{el:node, api:async(m,u)=>{calls.push(u); return reply;}},
+                    ui:{modal:(o)=>{calls.push('modal:'+o.title); return {dialog:node(), close(){}};}}};
+          global.window={CQ}; global.document={};
+          require('./assets/slides.js');
+          (async()=>{
+            const out=[]; const q={id:'A1',source_ref:{heading:'x',pages:'p2'}};
+            reply={available:false,reason:'no_manifest',message:'none',decks:[],questions:{}};
+            out.push(await CQ.slides.open({quiz:{id:'z1'},question:q}));                                   // pas de bibliothèque
+            reply={available:true,decks:[{id:'a'}],questions:{A1:{decks:[],groups:[],weeks:[5],reason:'no_deck'}}};
+            out.push(await CQ.slides.open({quiz:{id:'z2'},question:q}));                                   // aucun deck pour cette question
+            out.push(await CQ.slides.open({quiz:{id:'z2'},question:{id:'Q9'}}));                           // question inconnue (réponse déjà en cache)
+            out.push(CQ.slides.open({quiz:{id:'z2'},question:q}));                                          // en cache : false tout de suite
+            out.push(CQ.slides.open({}), CQ.slides.open({quiz:{id:'z2'}}));                                 // arguments invalides
+            const before=calls.filter(c=>String(c).startsWith('modal')).length;
+            const m=CQ.slides.open({quiz:{id:'z2'},question:q,explain:true});                              // clic sur une pastille : explique
+            await new Promise(r=>setTimeout(r,5));
+            reply={available:false,reason:'error',message:'boom',decks:[],questions:{}};
+            out.push(await CQ.slides.open({quiz:{id:'z3'},question:q}));                                   // erreur réseau de load()
+            console.log(JSON.stringify({out, modals:calls.filter(c=>String(c).startsWith('modal')).length, before, explain: !!m && m!==false, apiCalls:calls.filter(c=>String(c).includes('/slides')).length}));
+          })();""")
+        self.assertEqual(got["out"], [False] * 7)
+        self.assertEqual((got["before"], got["modals"], got["explain"]), (0, 1, True))        # seule la fenêtre `explain` s'est ouverte
+        self.assertEqual(got["apiCalls"], 3)                                                  # un appel par quiz (z1, z2, z3)
+
     def test_unavailable_text(self):
         got = run_node("""const m=require('./assets/slides.js');
           console.log(JSON.stringify([m.unavailableText(null,null), m.unavailableText({available:false,message:'No slides'},null),

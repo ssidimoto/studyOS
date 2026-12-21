@@ -51,7 +51,9 @@
   border: 1px dashed var(--line); border-radius: 4px; }
 .sl-page.done .sl-ph, .sl-page.err .sl-ph { display: none; }
 .sl-page:not(.done) img { position: absolute; inset: 0; opacity: 0; height: 100%; pointer-events: none; }
-.sl-page.ext img { opacity: .78; }
+/* pages hors de la plage citée : estompées seulement une fois chargées (sinon `.sl-page.ext img`, de même spécificité que la
+   règle du dessus et placée après, montrait le texte alternatif d'une image pas encore chargée ou en échec à 78 %) */
+.sl-page.ext.done img { opacity: .78; }
 .sl-cap { margin-top: 4px; font-size: 12px; color: var(--mut); }
 .sl-page.ext .sl-cap { font-style: italic; }
 .sl-spin { width: 20px; height: 20px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;

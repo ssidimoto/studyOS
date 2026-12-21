@@ -5,9 +5,12 @@
      GET /api/quizzes/<id>/slides                        → decks et plages résolus de chaque question (UNE fois, en cache)
      GET /api/quizzes/<id>/slides/<deck>/pages/<n>.png   → une page en image (?dpi=110|150|200)
      GET /api/quizzes/<id>/slides/<deck>.pdf             → le PDF (lien « Open PDF at page N »)
-   Expose CQ.slides = {open({quiz, question, range?}), canOpen(quiz), load(quiz), chipsFor}. Sans manifest, le texte
-   « Reread: … » d'origine reste tel quel. Fonctions pures exportées (module.exports) et testées sous node ; la
-   résolution titre → deck → pages se fait côté serveur (slides.py : parse_pages y est le jumeau de parsePages). */
+   Expose CQ.slides = {open({quiz, question, range?, prefix?, explain?}), canOpen(quiz), load(quiz), chipsFor}. open()
+   rend la fenêtre (CQ.ui.modal), ou `false` — directement ou par une Promise — quand il n'y a rien à montrer pour cette
+   question (pas de bibliothèque, pas de deck, pages hors du deck) : l'appelant (navigator.js, « To review ») défile alors
+   jusqu'à la carte ; `explain: true` (clic sur une pastille) ouvre au contraire une fenêtre qui dit pourquoi. Sans
+   manifest, le texte « Reread: … » d'origine reste tel quel. Fonctions pures exportées (module.exports) et testées sous
+   node ; la résolution titre → deck → pages se fait côté serveur (slides.py : parse_pages y est le jumeau de parsePages). */
 
 (() => {                                       // une seule portée : les scripts classiques partagent leurs `const` de tête
 
@@ -126,26 +129,49 @@ function stepZoom(zoom, dir) {
   return ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, at + dir))];
 }
 
-/** Onglets de plages d'une question d'après la réponse du serveur : [{group, range, label}] (plages du PDF). */
-function tabsFor(info) {
+/** Onglets de plages d'une question d'après la réponse du serveur : [{group, range, label, offset}] (plages du PDF).
+ *  `decks` (facultatif) = les decks de la réponse de /slides : `offset` = page_offset du deck de tête du groupe. */
+function tabsFor(info, decks = []) {
   const tabs = [];
   const groups = (info && info.groups) || [];
+  const byId = new Map((decks || []).map((d) => [d.id, d]));
   for (const g of groups) {
+    const lead = byId.get((g.decks || [])[0]);
     for (const range of g.ranges || []) {
       const [a, b] = range;
-      tabs.push({ group: g, range, label: `${groups.length > 1 && g.prefix ? `${g.prefix} ` : ""}${a === b ? `p${a}` : `p${a}–${b}`}` });
+      tabs.push({ group: g, range, offset: lead ? lead.page_offset || 0 : undefined,
+        label: `${groups.length > 1 && g.prefix ? `${g.prefix} ` : ""}${a === b ? `p${a}` : `p${a}–${b}`}` });
     }
   }
   return tabs;
 }
 
-/** Index de l'onglet à ouvrir : celui dont la plage (en pages du PDF, `offset` = page_offset du deck) recoupe `hint`
- *  = [a, b] cités dans la note ; 0 sinon. */
-function tabForHint(tabs, hint, offset = 0) {
-  if (!hint) return 0;
-  const lo = hint[0] + offset, hi = (hint[1] ?? hint[0]) + offset;
-  const i = tabs.findIndex((t) => t.range[0] <= hi && t.range[1] >= lo);
-  return i < 0 ? 0 : i;
+const samePrefix = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
+
+/** Index de l'onglet à ouvrir pour la pastille cliquée : `hint` = [a, b] cités dans la note (ou une pastille de chipsFor,
+ *  {ranges, prefix}), `prefix` = son préfixe de deck (null = sans préfixe ; undefined = ne pas en tenir compte).
+ *  Dans l'ordre : l'onglet du groupe de ce préfixe dont la plage (en pages du PDF : `tab.offset`, à défaut `offset`)
+ *  recoupe `hint` ; le premier onglet de ce groupe ; l'onglet qui recoupe `hint` quel que soit le groupe ; 0. Les numéros
+ *  de page recommencent à chaque deck (ML) : sans le préfixe, `loss p7–8` ouvrirait l'onglet `p6–8` d'un autre deck. */
+function tabForHint(tabs, hint, offset = 0, prefix) {
+  if (hint && !Array.isArray(hint)) {                         // une pastille de chipsFor
+    if (prefix === undefined) prefix = hint.prefix;
+    hint = (hint.ranges || [])[0];
+  }
+  if (!hint || !tabs.length) return 0;
+  const overlaps = (t) => {
+    const off = typeof t.offset === "number" ? t.offset : offset;
+    return t.range[0] <= (hint[1] ?? hint[0]) + off && t.range[1] >= hint[0] + off;
+  };
+  const group = prefix === undefined ? [] : tabs.filter((t) => samePrefix(t.group && t.group.prefix, prefix));
+  const pick = group.find(overlaps) || group[0] || tabs.find(overlaps);
+  return pick ? tabs.indexOf(pick) : 0;
+}
+
+/** Y a-t-il quelque chose à montrer pour cette question ? (info = réponse de /slides, question = objet du quiz) */
+function viewable(info, question) {
+  const qi = info && info.available && info.questions && question ? info.questions[question.id] : null;
+  return !!(qi && qi.decks && qi.decks.length && tabsFor(qi).length);
 }
 
 /** Phrase expliquant pourquoi aucune slide n'est montrée (info = réponse complète, qi = entrée de la question ou null). */
@@ -161,7 +187,7 @@ function unavailableText(info, qi) {
 
 if (typeof module !== "undefined") {
   module.exports = { parsePages, fmtPages, mergeRanges, pdfPage, clipRange, shortenTitle, chipsFor, dpiFor, stepZoom,
-    tabsFor, tabForHint, unavailableText, ZOOMS };
+    tabsFor, tabForHint, viewable, unavailableText, ZOOMS };
 }
 
 // ------------------------------------------------------------------ navigateur
@@ -216,7 +242,8 @@ function decorate(card, q, quiz, info) {
   const chips = chipsFor(q);
   if (!chips.length) return;
   const qi = info.questions && info.questions[q.id];
-  holder.replaceChildren("Reread: ", ...chips.flatMap((c, i) => [i ? " " : "", chipNode(c, qi, (chip) => open({ quiz, question: q, range: chip.ranges[0] }))]));
+  holder.replaceChildren("Reread: ", ...chips.flatMap((c, i) => [i ? " " : "", chipNode(c, qi, (chip) =>
+    open({ quiz, question: q, range: chip.ranges[0], prefix: chip.prefix || null, explain: true }))]));
   holder.dataset.slides = "1";
 }
 
@@ -227,10 +254,21 @@ CQ.on("results:card", ({ card, q, quiz }) => {
 
 // ---------------------------------------------------------------- fenêtre
 
-/** Ouvre la fenêtre des slides d'une question : open({quiz, question, range?}) → modale (CQ.ui.modal) ou null.
- *  `range` = [a, b] tel que cité dans la note ; l'onglet qui le contient s'ouvre en premier. */
-function open({ quiz, question, range = null } = {}) {
-  if (!quizId(quiz) || !question || !CQ.ui) return null;
+/** Ouvre la fenêtre des slides d'une question : open({quiz, question, range?, prefix?, explain?}).
+ *  `range` = [a, b] tel que cité dans la note et `prefix` = son préfixe de deck (null = aucun) : l'onglet qui les contient
+ *  s'ouvre en premier. Retourne la modale (CQ.ui.modal) ; `false` quand il n'y a rien à montrer (jamais de fenêtre vide) ;
+ *  une Promise de l'un des deux si la réponse de /slides n'est pas encore là. `explain: true` (clic sur une pastille) :
+ *  ouvre toujours une fenêtre, qui dit pourquoi les slides manquent. */
+function open(opts = {}) {
+  const { quiz, question, explain = false } = opts;
+  if (!quizId(quiz) || !question || !CQ.ui) return false;
+  if (explain) return openWindow(opts, null);
+  const hit = cache.get(quizId(quiz));
+  const ready = (info) => (viewable(info, question) ? openWindow(opts, info) : false);
+  return hit && hit.value ? ready(hit.value) : load(quiz).then(ready);
+}
+
+function openWindow({ quiz, question, range = null, prefix }, loaded) {
   const fill = (...nodes) => body.replaceChildren(...nodes);
   const body = el("div", { class: "sl-body" }, el("p", { class: "sl-msg muted", role: "status" }, "Loading slides…"));
   let closed = false;
@@ -238,29 +276,29 @@ function open({ quiz, question, range = null } = {}) {
   const modal = CQ.ui.modal({ title: "Slides", body, wide: true, actions: [{ label: "Close" }],
     onClose: () => { closed = true; if (viewer) viewer.dispose(); } });
   modal.dialog.classList.add("slides-modal");
-  load(quiz).then((info) => {
+  const show = (info) => {
     if (closed) return;
     const qi = info.questions && info.questions[question.id];
-    const tabs = tabsFor(qi);
-    if (!info.available || !qi || !qi.decks || !qi.decks.length || !tabs.length) {
+    const tabs = tabsFor(qi, info.decks);
+    if (!viewable(info, question)) {
       modal.dialog.classList.add("compact");
       fill(el("div", { class: "sl-msg" }, el("p", { class: "sl-big" }, "Slides are not available for this lecture."),
         el("p", { class: "muted" }, unavailableText(info, qi))));
       return;
     }
-    viewer = buildViewer({ quiz: quizId(quiz), info, question, tabs, hint: range, modal });
+    viewer = buildViewer({ quiz: quizId(quiz), info, question, tabs, hint: range, prefix, modal });
     fill(viewer.el);
     viewer.start();
-  });
+  };
+  if (loaded) show(loaded); else load(quiz).then(show);
   return modal;
 }
 
-function buildViewer({ quiz, info, question, tabs, hint, modal }) {
+function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   const decks = new Map(info.decks.map((d) => [d.id, d]));
   const st = { tab: 0, deck: null, lo: 1, hi: 1, cited: [1, 1], zoom: 1, page: 1 };
   const titleEl = modal.dialog.querySelector(".cq-modal-h");
-  const first = decks.get(tabs[0].group.decks[0]) || {};
-  st.tab = tabForHint(tabs, hint, first.page_offset || 0);
+  st.tab = tabForHint(tabs, hint, 0, prefix);
 
   const deckSel = el("select", { class: "sl-deck", "aria-label": "Slide deck", onchange: () => { st.deck = decks.get(deckSel.value); rebuild(); } });
   const heads = [].concat((question.source_ref && question.source_ref.heading) || []).filter((x) => typeof x === "string");
@@ -292,10 +330,11 @@ function buildViewer({ quiz, info, question, tabs, hint, modal }) {
     return clipRange([tab.range[0] - off, tab.range[1] - off], deck.page_offset || 0, deck.pages) || [1, 1];
   }
 
-  const pageUrl = (n) => `${base(quiz)}/${encodeURIComponent(st.deck.id)}/pages/${n}.png?dpi=${dpiFor(st.zoom)}`;
+  const pageUrl = (n) => `${base(quiz)}/${encodeURIComponent(st.deck.id)}/pages/${n}.png?dpi=${dpiFor(st.zoom)}${st.deck.rev ? `&v=${encodeURIComponent(st.deck.rev)}` : ""}`;
   const io = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
     for (const e of entries) if (e.isIntersecting) { io.unobserve(e.target); loadFigure(e.target); }
   }, { root: scroller, rootMargin: "700px 0px" }) : null;
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
 
   function figure(n) {
     const inside = n >= st.cited[0] && n <= st.cited[1];
@@ -306,30 +345,54 @@ function buildViewer({ quiz, info, question, tabs, hint, modal }) {
     return fig;
   }
 
+  /** Charge (ou recharge, après un zoom) l'image d'une page : UNE requête fetch, dont la réponse sert à la fois l'image
+   *  (blob) et le message d'erreur — une <img> ne donne pas la raison d'un échec, la redemander coûterait un second rendu. */
   function loadFigure(fig) {
     const n = Number(fig.dataset.page);
+    const token = fig.dataset.tok = String(Number(fig.dataset.tok || 0) + 1);
+    fig.dataset.req = "1";
+    fig.classList.remove("err");
+    fig.querySelector(".sl-err")?.remove();
+    fetch(pageUrl(n), { signal: ctl ? ctl.signal : undefined }).then(async (r) => {
+      if (!r.ok) {
+        let why = `HTTP ${r.status}`;
+        try { why = (await r.json()).error || why; } catch (_) { /* corps non JSON */ }
+        throw new Error(why);
+      }
+      return r.blob();
+    }).then((blob) => {
+      if (fig.dataset.tok !== token) return;                  // une requête plus récente (zoom) a pris le relais
+      showImage(fig, n, URL.createObjectURL(blob));
+    }, (err) => {
+      if (fig.dataset.tok !== token || (err && err.name === "AbortError")) return;
+      showError(fig, n, err instanceof TypeError ? "network error" : err.message);
+    });
+  }
+
+  function showImage(fig, n, url) {
     let img = fig.querySelector("img");
     if (!img) {
       img = el("img", { alt: `Slide ${n}`, decoding: "async" });
       img.addEventListener("load", () => { fig.classList.remove("err"); fig.classList.add("done"); });
-      img.addEventListener("error", () => showError(fig, n, img));
+      img.addEventListener("error", () => showError(fig, n, "the image could not be decoded"));
       fig.prepend(img);
     }
-    fig.classList.remove("err");
-    img.src = pageUrl(n);
+    const old = img.dataset.blob;
+    img.dataset.blob = url;
+    img.src = url;
+    if (old) URL.revokeObjectURL(old);
   }
 
-  async function showError(fig, n, img) {
+  function showError(fig, n, why) {
     fig.classList.add("err");
     fig.classList.remove("done");
-    let why = "";
-    try {                                          // une <img> ne donne pas la raison : la redemander en fetch
-      const r = await fetch(img.src);
-      if (!r.ok) why = (await r.json()).error || `HTTP ${r.status}`;
-    } catch (_) { why = "network error"; }
     fig.querySelector(".sl-err")?.remove();
     fig.append(el("div", { class: "sl-err", role: "alert" }, el("span", {}, `Couldn't render page ${n}${why ? ` (${why})` : ""}.`),
       el("button", { type: "button", class: "btn small", onclick: () => loadFigure(fig) }, "Retry")));
+  }
+
+  function releaseImages() {                                  // les blobs d'une page qui disparaît ne servent plus
+    for (const img of pagesEl.querySelectorAll("img[data-blob]")) URL.revokeObjectURL(img.dataset.blob);
   }
 
   function renderTabs() {
@@ -352,6 +415,7 @@ function buildViewer({ quiz, info, question, tabs, hint, modal }) {
     [st.lo, st.hi] = st.cited = rangeFor(tabInfo(), st.deck);
     st.page = st.lo;
     io?.disconnect();
+    releaseImages();
     pagesEl.replaceChildren(...Array.from({ length: st.hi - st.lo + 1 }, (_, i) => figure(st.lo + i)));
     applyZoom();
     scroller.scrollTop = 0;
@@ -401,7 +465,7 @@ function buildViewer({ quiz, info, question, tabs, hint, modal }) {
     const dpi = dpiFor(st.zoom);
     st.zoom = z;
     applyZoom();
-    if (dpiFor(z) !== dpi) for (const fig of pagesEl.querySelectorAll("figure.sl-page img")) fig.src = pageUrl(Number(fig.parentNode.dataset.page));
+    if (dpiFor(z) !== dpi) for (const fig of pagesEl.querySelectorAll("figure.sl-page[data-req]")) loadFigure(fig);
   }
 
   function onKey(e) {
@@ -416,7 +480,7 @@ function buildViewer({ quiz, info, question, tabs, hint, modal }) {
   return {
     el: root,
     start() { rebuild(); scroller.focus({ preventScroll: true }); },
-    dispose() { io?.disconnect(); clearTimeout(onScroll.t); },
+    dispose() { io?.disconnect(); clearTimeout(onScroll.t); if (ctl) ctl.abort(); releaseImages(); },
   };
 }
 
