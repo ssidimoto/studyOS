@@ -746,7 +746,7 @@ if (mode === "take") {
   // To review : les questions ouvertes corrigées non pleines (B1 partiel, B9 sans réponse) ; ni B2 / B5 (non ouvertes), ni B10 (en attente)
   const review = aside.querySelector(".qn-review");
   assert.strictEqual(review.hidden, false);
-  assert.strictEqual(review.querySelector(".qn-h3").textContent, "To review2 questions");
+  assert.strictEqual(review.querySelector(".qn-h3").textContent, "To review 2 questions");
   assert.strictEqual(review.querySelector(".qn-cnt").kids[0].text, "2");
   const rows = () => review.querySelectorAll("button.qn-rv");
   assert.deepStrictEqual(rows().map((b) => b.getAttribute("data-qid")), ["B1", "B9"]);

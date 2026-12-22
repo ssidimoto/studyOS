@@ -445,7 +445,7 @@ function paintReview(rs, pills) {
   const nodes = [];
   if (rs.state !== "hidden") {
     // titre + petit compteur (le nombre de questions à relire), lu « To review 6 questions » par les lecteurs d'écran
-    nodes.push(el("h3", { class: "qn-h3" }, "To review", items.length
+    nodes.push(el("h3", { class: "qn-h3" }, "To review", items.length ? " " : null, items.length
       ? el("span", { class: "qn-cnt" }, String(items.length), el("span", { class: "qn-sr" }, items.length === 1 ? " question" : " questions")) : null));
     if (!items.length) nodes.push(el("p", { class: "qn-ok" }, "Nothing to review: full marks."));
     else {
