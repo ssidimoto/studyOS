@@ -9,6 +9,7 @@ import http.client
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -816,6 +817,39 @@ class TestPure(unittest.TestCase):
         # insertion avant la section suivante : une seule ligne vide entre le bloc et le titre
         self.assertEqual(m.inbox_append("## Inbox\n- old\n\n## B\n- y\n", f"T\n{table}", ""),
                          "## Inbox\n- old\n- T\n\n" + table + "\n\n## B\n- y\n")
+
+    def test_heading_and_table_helpers_keep_the_old_semantics(self):
+        """parse_heading / is_table_sep remplacent deux regex cubiques : même résultat sur les cas courants et limites."""
+        m = self.m
+        for line, want in [("# a", (1, "a")), ("## Notes ##", (2, "Notes")), ("### C#", (3, "C")), ("#  spaced  ", (1, "spaced")),
+                           ("\t## tab", (None)), ("###### six", (6, "six")), ("####### seven", None), ("#nospace", None),
+                           ("#", None), ("# ", (1, "")), ("# ###", (1, "")), ("## a # #", (2, "a #")), ("plain", None)]:
+            self.assertEqual(m.parse_heading(line), want, line)
+        for line, want in [("|---|---|", True), ("---|---", True), ("| --- | :---: | ---: |", True), ("  |  ---  |  ", True), ("---", True),
+                           ("--", False), ("|", False), ("", False), ("|---||", False), ("a|---", False), ("---x", False), ("|---|x", False)]:
+            self.assertEqual(m.is_table_sep(line), want, line)
+
+    def test_long_whitespace_lines_stay_linear(self):
+        """Une ligne de 8 000 espaces (la taille maximale d'un extrait) ne fige pas le serveur : le regex de titre
+        `^(#{1,6})\\s+(.*?)\\s*#*\\s*$` était cubique (≈ 5 s à 1 600 espaces, des heures à 8 000, le GIL tenu : toutes les routes
+        s'arrêtaient) et celui de la ligne `|---|` aussi. Exécuté dans un sous-processus à échéance : l'ancien code dépasse l'échéance."""
+        code = (
+            "import sys, time\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import cheatsheet as m\n"
+            "sp = ' ' * 8000\n"
+            "old = '## Notes\\n- ok\\n'\n"
+            "texts = ['# a' + sp + 'b', '## Notes' + sp + '#' + sp + 'x', '### ' + sp + '#' * 40 + sp + 'z',\n"
+            "         'a | b\\n' + sp + '---' + sp + '|' + sp + 'x', 'a | b\\n---' + sp + 'x']\n"
+            "t0 = time.time()\n"
+            "for t in texts:\n"
+            "    new = old + t + '\\n'\n"
+            "    m.headings_of(new); m.split_sections(new); m.inbox_append(old, t, '*(t)*'); m.inbox_append(new, t, '')\n"
+            "    m.loses_too_much(new, old); m.guess_section(old, new); m.pick_section(old, new, t)\n"
+            "print(round(time.time() - t0, 3))\n")
+        res = subprocess.run([sys.executable, "-c", code, str(HERE.parent / "scripts")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertLess(float(res.stdout), 2.0)
 
     def test_parse_reply(self):
         m = self.m

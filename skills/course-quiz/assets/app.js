@@ -143,7 +143,13 @@ function md(src) {
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*\w])\*(?!\s)(.+?)(?<!\s)\*(?!\*)/g, "$1<em>$2</em>")
     .replace(/==(.+?)==/g, "<mark>$1</mark>");
-  const isTableSep = (l) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(l);
+  // ligne `|---|:---:|` : découpée à la main, pas par une regex à `\s*` adjacents (cubique sur une longue ligne d'espaces)
+  const isTableSep = (l) => {
+    let t = l.trim();
+    if (t.startsWith("|")) t = t.slice(1);
+    if (t.endsWith("|")) t = t.slice(0, -1);
+    return t.split("|").every((c) => /^\s*:?-{3,}:?\s*$/.test(c));
+  };
   const isList = (l) => /^\s*(?:[-*]|\d+[.)])\s+/.test(l);
   const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => inline(c.trim().replace(/\\\|/g, "|")));
 

@@ -392,12 +392,23 @@ def norm_line(line) -> str:
     return re.sub(r"\s+", " ", s).casefold().strip(" .;:,")
 
 
-HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+_HEADING_OPEN = re.compile(r"^(#{1,6})\s")
+
+
+def parse_heading(line):
+    """(niveau, texte) si `line` est un titre Markdown (`#`…`######` puis une espace), sinon None ; le texte est sans espaces
+    de bord ni `#` de fermeture. Volontairement sans regex à capture paresseuse : `^(#{1,6})\\s+(.*?)\\s*#*\\s*$` est cubique
+    sur une ligne qui contient une longue suite d'espaces (≈ 5 s à 1 600 espaces, des heures à 8 000, le GIL tenu : tout
+    le serveur se figeait). Ici l'ouverture est une regex sans ambiguïté et le reste un `strip` : temps linéaire."""
+    m = _HEADING_OPEN.match(line)
+    if not m:
+        return None
+    return len(m.group(1)), line[m.end():].strip().rstrip("#").rstrip()
 
 
 def headings_of(text) -> set:
     """Titres (`#`…`######`) du Markdown sous leur forme normalisée : le niveau, la casse et la ponctuation ne comptent pas."""
-    return {n for n in (norm_line(l) for l in text.splitlines() if HEADING.match(l)) if n}
+    return {n for n in (norm_line(l) for l in text.splitlines() if parse_heading(l)) if n}
 
 
 def lines_lost(old, new):
@@ -432,9 +443,9 @@ def split_sections(sheet):
     """[(titre | None, [lignes du corps])] : le texte avant le premier titre a le titre None."""
     sections = [(None, [])]
     for line in sheet.split("\n"):
-        m = HEADING.match(line)
-        if m:
-            sections.append((m.group(2).strip(), []))
+        head = parse_heading(line)
+        if head:
+            sections.append((head[1], []))
         else:
             sections[-1][1].append(line)
     return sections
@@ -454,7 +465,8 @@ def guess_section(old, new):
 def pick_section(old, new, said):
     """Titre de la section de l'ajout : la ligne SECTION de Claude si elle désigne un titre de `new`, sinon la section qui
     diffère, sinon le texte de Claude tel quel (nettoyé), sinon None."""
-    said = re.sub(r"^[#\s*_`]+|[\s*_`]+$", "", said or "")[:120]
+    said = re.sub(r"^[#\s*_`]+", "", said or "")
+    said = re.sub(r"^[\s*_`]+", "", said[::-1])[::-1][:120]          # fin retirée par la fin : un `[…]+$` non ancré est quadratique
     titles = [t for t, _ in split_sections(new) if t]
     if said:
         for t in titles:
@@ -464,7 +476,19 @@ def pick_section(old, new, said):
 
 
 _LIST_MARK = re.compile(r"^\s*(?:[-*+•]\s+|\d+[.)]\s+)")
-_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_SEP_CELL = re.compile(r"\s*:?-{3,}:?\s*")
+
+
+def is_table_sep(line) -> bool:
+    """Vrai pour la ligne `|---|:---:|` qui suit l'en-tête d'un tableau Markdown (`|` de bord facultatifs, cellules `---`,
+    `:---`, `---:` ou `:---:`). Découpée à la main et non par une seule regex `^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|…)*\\|?\\s*$` : ses
+    `\\s*` adjacents la rendaient cubique sur une ligne d'espaces (le serveur se figeait, comme pour un titre)."""
+    s = str(line).strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
+    return all(_SEP_CELL.fullmatch(cell) for cell in s.split("|"))
 
 
 def excerpt_segments(excerpt):
@@ -499,7 +523,7 @@ def excerpt_segments(excerpt):
                 j += 1
             add("block", [l.rstrip() for l in raw[i:j + 1]])
             i = j + 1
-        elif "|" in line and i + 1 < len(raw) and _TABLE_SEP.match(raw[i + 1]):
+        elif "|" in line and i + 1 < len(raw) and is_table_sep(raw[i + 1]):
             j = i + 2
             while j < len(raw) and raw[j].strip() and "|" in raw[j]:
                 j += 1
@@ -532,11 +556,10 @@ def inbox_append(sheet, excerpt, tag):
     while item and item[-1] == "":
         item.pop()
     body = sheet.replace("\r\n", "\n").rstrip("\n").split("\n") if sheet.strip() else []
-    start = next((i for i, l in enumerate(body)
-                  if (m := HEADING.match(l)) and len(m.group(1)) == 2 and m.group(2).strip().casefold() == "inbox"), None)
+    start = next((i for i, l in enumerate(body) if (h := parse_heading(l)) and h[0] == 2 and h[1].casefold() == "inbox"), None)
     if start is None:
         return "\n".join(body + ([""] if body else []) + ["## Inbox"] + item) + "\n"
-    end = next((j for j in range(start + 1, len(body)) if (m := HEADING.match(body[j])) and len(m.group(1)) <= 2), len(body))
+    end = next((j for j in range(start + 1, len(body)) if (h := parse_heading(body[j])) and h[0] <= 2), len(body))
     while end > start + 1 and not body[end - 1].strip():          # l'ajout se place avant les lignes vides qui précèdent la suite
         end -= 1
     return "\n".join(body[:end] + item + body[end:]) + "\n"

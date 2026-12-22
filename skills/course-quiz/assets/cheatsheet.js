@@ -266,6 +266,20 @@ function closingDisplay(lines, from) {
   return -1;
 }
 
+/** {level, text} si `line` est un titre Markdown (`#`…`######` puis une espace), sinon null ; le texte est sans espaces de bord
+ *  ni `#` de fermeture. Pas de regex à capture paresseuse : `^(#{1,6})\s+(.*?)\s*#*\s*$` est cubique sur une ligne qui contient
+ *  une longue suite d'espaces (≈ 1 s à 1 600 espaces, des heures à 8 000 : l'onglet de la feuille se figeait). Ici : une
+ *  ouverture sans ambiguïté, `trim` et une boucle, donc temps linéaire (miroir de parse_heading, scripts/cheatsheet.py). */
+function parseHeading(line) {
+  const open = /^(#{1,6})\s/.exec(line);
+  if (!open) return null;
+  let text = line.slice(open[0].length).trim();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end--;
+  text = text.slice(0, end).trim();
+  return { level: open[1].length, text };
+}
+
 /** Feuille Markdown → {html, toc}. app.js md() ne connaît pas les titres : on les traite ici (`#`, `##` → <h2>, `###` → <h3>…,
  *  `toc` = les titres `#` et `##`), les puces imbriquées aussi ; le reste (paragraphes, tableaux, **gras**, *italique*, $…$,
  *  $$…$$) passe par md(), qui échappe tout le HTML : rien de ce que contient la feuille n'est injecté tel quel.
@@ -295,15 +309,15 @@ function sheetToHtml(markdown, h) {
       out.push(`<pre class="cs-code"><code>${esc(code.join("\n"))}</code></pre>`);
       continue;
     }
-    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
-    if (heading && heading[2]) {
+    const heading = parseHeading(line);
+    if (heading && heading.text) {
       flush();
-      const level = heading[1].length;
-      const id = idFor(heading[2]);
+      const { level, text } = heading;
+      const id = idFor(text);
       const tag = level <= 2 ? "h2" : level === 3 ? "h3" : "h4";
-      const html = mdInline(heading[2]);
+      const html = mdInline(text);
       out.push(`<${tag} id="${id}" class="cs-h">${html}</${tag}>`);
-      if (level <= 2) toc.push({ id, level, text: heading[2], html });
+      if (level <= 2) toc.push({ id, level, text, html });
       continue;
     }
     if (ITEM.test(line)) {

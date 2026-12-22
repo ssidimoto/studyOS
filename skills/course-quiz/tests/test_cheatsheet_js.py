@@ -219,6 +219,23 @@ assert.ok(!/onerror=/.test(r.html.replace(/&lt;[^]*?&gt;/g, "")), r.html);
 assert.ok(!r.toc.some((t) => /<img/.test(t.html)));
 assert.ok(r.html.includes("&lt;img src=x onerror=alert(1)&gt;"));
 
+// titres : fermeture `#`, espaces de bord, texte vide, niveaux
+r = sheet("# Top #\n##   Spaced   ##  \n### C#\n#### Four\n####### seven\n#nospace\n## ###\n## ");
+assert.deepStrictEqual(r.toc.map((t) => [t.level, t.text]), [[1, "Top"], [2, "Spaced"]]);
+assert.ok(r.html.includes('<h3 id="cs-c" class="cs-h">C</h3>') && r.html.includes('<h4 id="cs-four" class="cs-h">Four</h4>'), r.html);
+assert.ok(!r.html.includes("<h2 id=\"cs-section\"") && r.html.includes("####### seven") && r.html.includes("#nospace"), r.html);
+
+// une longue suite d'espaces ne fige pas l'onglet : le regex de titre était cubique (≈ 1 s à 1 600 espaces, des heures à 8 000 :
+// un extrait peut en contenir 8 000) et celui de la ligne `|---|` de md() l'était aussi ; l'ancien code dépasse l'échéance du test
+const sp = " ".repeat(8000);
+const t0 = Date.now();
+sheet("## Notes\n- ok\n\n# a" + sp + "b\n\n## N" + sp + "#" + sp + "x");
+sheet("a | b\n" + sp + "---" + sp + "|" + sp + "x");
+sheet("a | b\n---" + sp + "x");
+assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
+assert.ok(app.md("| a | b |\n|:---|---:|\n| 1 | 2 |").includes("<table>"));
+assert.ok(app.md("a | b\n---|").includes("<table>") && !app.md("a | b\n--|").includes("<table>"));      // trois tirets au moins
+
 // vide
 assert.deepStrictEqual(sheet(""), { html: "", toc: [] });
 assert.deepStrictEqual(sheet("\n \n"), { html: "", toc: [] });
