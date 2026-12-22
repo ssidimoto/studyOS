@@ -198,7 +198,7 @@ function viewable(info, question) {
 }
 
 /** Le lien mène-t-il à des pages ? Jugée sur SON groupe de pages (préfixe de deck), pas sur celui de tête de la question :
- *  `loss p40` hors du deck reste en pointillé même quand `reg p3` est dans le sien. Sans onglet de ce préfixe (pages sans
+ *  `loss p40` hors du deck reste inactif (tirets) même quand `reg p3` est dans le sien. Sans onglet de ce préfixe (pages sans
  *  préfixe rangées avec un deck à préfixe, par exemple) : un onglet de n'importe quel groupe qui recoupe ses pages.
  *  `decks` = ceux de la réponse de /slides (page_offset) ; qi = entrée de la question. */
 function chipAvailable(chip, qi, decks = []) {

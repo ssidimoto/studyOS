@@ -1834,7 +1834,7 @@ TWIN_EXOTIC = ["p３", "p٣", "p.\u00a026–32", "p10\u2009–\u200913", "\ufeff
                "p1\u30002", "loss\u00a0p5", "p３–５"]
 
 
-# DOM minimal pour exécuter slides.js sous node (fenêtre des slides, pastilles) : juste ce que le fichier utilise.
+# DOM minimal pour exécuter slides.js sous node (fenêtre des slides, liens de source) : juste ce que le fichier utilise.
 FAKE_DOM_JS = r"""
 let ROOT;
 const camel = (k) => k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -2291,7 +2291,7 @@ class TestSlidesJs(unittest.TestCase):
         self.assertEqual(got, [True, False, False, False, False, False, False])
 
     def test_a_citation_whose_deck_is_missing_is_not_viewable_and_says_so(self):
-        """`missing` du serveur : la pastille est en pointillé, « To review » défile jusqu'à la carte (viewable faux), la fenêtre dit
+        """`missing` du serveur : le lien est inactif (tirets), « To review » défile jusqu'à la carte (viewable faux), la fenêtre dit
         quel deck manque, et la citation d'un autre deck de la même question reste ouvrable."""
         got = run_node("""const m=require('./assets/slides.js');
           const miss=[{prefix:'intro',label:'intro p12–16'}];
@@ -2348,7 +2348,7 @@ class TestSlidesJs(unittest.TestCase):
             out.push(CQ.slides.open({quiz:{id:'z2'},question:q}));                                          // en cache : false tout de suite
             out.push(CQ.slides.open({}), CQ.slides.open({quiz:{id:'z2'}}));                                 // arguments invalides
             const before=calls.filter(c=>String(c).startsWith('modal')).length;
-            const m=CQ.slides.open({quiz:{id:'z2'},question:q,explain:true});                              // clic sur une pastille : explique
+            const m=CQ.slides.open({quiz:{id:'z2'},question:q,explain:true});                              // ouverture avec explain : la fenêtre dit pourquoi
             await new Promise(r=>setTimeout(r,5));
             reply={available:false,reason:'error',message:'boom',decks:[],questions:{}};
             out.push(await CQ.slides.open({quiz:{id:'z3'},question:q}));                                   // erreur réseau de load()
