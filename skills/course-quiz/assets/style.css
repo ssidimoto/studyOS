@@ -402,6 +402,10 @@ details[open] > summary { margin-bottom: 6px; }
 .next { display: flex; justify-content: flex-end; margin-top: 26px; }
 .anchor-hit { animation: fl 1.6s ease; }
 @keyframes fl { 0%, 40% { background: var(--flash); } 100% { background: transparent; } }
+/* le bloc « Your answer » a un fond plein (--card) : sans ceci le surlignage d'arrivée le contournait et il restait
+   sombre au milieu de la carte jaune. Même jaune, même durée, et retour à son fond de carte (pas à transparent). */
+.anchor-hit .a { animation: fl-card 1.6s ease; }
+@keyframes fl-card { 0%, 40% { background: var(--flash); } 100% { background: var(--card); } }
 
 /* ------------------------------------------------ Markdown, formules */
 mark { background: var(--mark); color: inherit; padding: 0 .15em; border-radius: 3px; }
@@ -447,7 +451,7 @@ code.tex { white-space: pre-wrap; }
   h1.t { font-size: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tk, .panel, .pulse, .anchor-hit, .tk-num, .crs-row .tw, .gradebar, .gb-fill, .gb-fill::after, .wait.now, .sg-claude::before, .chev, .dw-b { animation: none; transition: none; }
+  .tk, .panel, .pulse, .anchor-hit, .anchor-hit .a, .tk-num, .crs-row .tw, .gradebar, .gb-fill, .gb-fill::after, .wait.now, .sg-claude::before, .chev, .dw-b { animation: none; transition: none; }
 }
 @media print {
   .side, .submitbar, .gradebar, .back, .pills, .tabbar, .toast, .chev-w { display: none !important; }
