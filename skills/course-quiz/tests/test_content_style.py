@@ -20,6 +20,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
@@ -50,6 +51,32 @@ def corpus_question(entry):
 
 def corpus_flagged(entry):
     return bool(ql.lint_slides(corpus_question(entry)))
+
+
+def same_as_corpus(q, entry):
+    """Vrai si la question lit encore exactement les champs que l'entrée du corpus a étiquetés : énoncé, et context / options
+    quand l'entrée en a. Un renvoi à une slide peut se trouver dans le context ou une option, pas seulement dans l'énoncé :
+    comparer le seul énoncé prenait pour « inchangée » une question dont le context avait été réécrit (donc plus signalée)."""
+    ref = corpus_question(entry)
+    if q.get("prompt") != ref["prompt"]:
+        return False
+    if "context" in ref and q.get("context") != ref["context"]:
+        return False
+    return "options" not in ref or [o.get("text") for o in q.get("options") or []] == [o["text"] for o in ref["options"]]
+
+
+def undetected_image_questions(quizzes):
+    """Clés `quiz:question` des questions « image » connues (corpus, groupe `real`) restées identiques à l'entrée mais que le
+    lint ne signale plus : un faux négatif du lint. Une question réécrite ne compte pas."""
+    known = {e["src"].split(":", 1)[1]: e for e in CORPUS["entries"] if e["src"].startswith("real:") and e["flag"]}
+    undetected = []
+    for quiz in quizzes:
+        for q in quiz.get("questions") or []:
+            key = "%s:%s" % (quiz["id"][4:], q["id"])
+            entry = known.get(key)
+            if entry and same_as_corpus(q, entry) and not ql.lint_slides(q):
+                undetected.append(key)
+    return undetected
 
 
 def q_by_id(quiz, qid):
@@ -473,6 +500,32 @@ class TestLintCorpus(unittest.TestCase):
         self.assertEqual(len(real), 17)
         self.assertTrue(all(corpus_flagged(e) for e in real))
         self.assertIn("real:corpstrat-w09:A7", {e["src"] for e in real})                # le faux négatif de la version précédente
+
+    def test_recall_check_ignores_a_question_whose_context_was_rewritten(self):
+        """Régression : corpstrat-w04:B2 est signalée par une phrase de son CONTEXT (« slide data »), pas de son énoncé. Une fois le
+        context réécrit, l'énoncé est identique mais le lint se tait à juste titre : le test de rappel sur les quiz réels ne doit
+        pas le compter comme un faux négatif (il échouait dès que l'utilisateur corrigeait le quiz). Hermétique : quiz synthétique."""
+        entry = next(e for e in CORPUS["entries"] if e["src"] == "real:corpstrat-w04:B2")
+        self.assertIn("slide data", entry["c"])
+        self.assertNotIn("slide", entry["t"].lower())                       # le renvoi n'est que dans le context
+        quiz = {"id": "ma1-corpstrat-w04", "questions": [{"id": "B2", "prompt": entry["t"], "context": entry["c"]}]}
+        self.assertTrue(ql.lint_slides(quiz["questions"][0]))
+        self.assertEqual(undetected_image_questions([quiz]), [])             # inchangée et signalée
+        quiz["questions"][0]["context"] = entry["c"].replace("slide data for", "figures for")
+        self.assertEqual(ql.lint_slides(quiz["questions"][0]), [])           # réécrite : plus signalée
+        self.assertEqual(undetected_image_questions([quiz]), [])             # ... et ce n'est pas un faux négatif
+        quiz["questions"][0]["prompt"] = entry["t"] + " Also explain."
+        self.assertEqual(undetected_image_questions([quiz]), [])
+        # le test garde sa dent : une question identique à l'entrée que le lint ne signalerait plus est bien relevée
+        quiz["questions"][0].update(prompt=entry["t"], context=entry["c"])
+        with mock.patch.object(ql, "lint_slides", return_value=[]):
+            self.assertEqual(undetected_image_questions([quiz]), ["corpstrat-w04:B2"])
+        # les options comptent aussi : une entrée du corpus qui en a est « inchangée » seulement si les textes le sont
+        opt = next(e for e in CORPUS["entries"] if e["src"].startswith("real:") and e["flag"] and e.get("o"))
+        qid = opt["src"].split(":", 2)[2]
+        same = {"id": qid, "prompt": opt["t"], "options": [{"id": "abcdefgh"[i], "text": t} for i, t in enumerate(opt["o"])]}
+        self.assertTrue(same_as_corpus(same, opt))
+        self.assertFalse(same_as_corpus(dict(same, options=same["options"][:-1] + [{"id": "z", "text": "other"}]), opt))
 
 
 class TestDocsMatchCode(unittest.TestCase):
@@ -907,19 +960,11 @@ class TestRealQuizzes(unittest.TestCase):
 
     def test_known_quizzes_keep_their_image_questions_detected(self):
         """Tant qu'une des 17 questions « image » n'est pas réécrite, le lint la signale (rappel sur le réel) ; une question
-        réécrite (absente de la liste, sans renvoi) ne compte pas."""
+        réécrite (énoncé, context ou options différents de l'entrée du corpus) ne compte pas : la corriger est justement le but."""
         quizzes = self.known()
         if not quizzes:
             self.skipTest("aucun des quiz réels connus sous %s" % REAL_ROOT)
-        known_prompts = {(e["src"].split(":", 1)[1]): e for e in CORPUS["entries"] if e["src"].startswith("real:") and e["flag"]}
-        undetected = []
-        for quiz in quizzes:
-            for q in quiz.get("questions") or []:
-                key = "%s:%s" % (quiz["id"][4:], q["id"])
-                entry = known_prompts.get(key)
-                if entry and q.get("prompt") == entry["t"] and not ql.lint_slides(q):      # la question n'a pas changé
-                    undetected.append(key)
-        self.assertEqual(undetected, [])
+        self.assertEqual(undetected_image_questions(quizzes), [])
 
     def test_lint_adds_no_error_to_unflagged_quizzes(self):
         """Sans content_style 2, lint=True et lint=False donnent les mêmes erreurs (donc aucune nouvelle erreur), et la règle
