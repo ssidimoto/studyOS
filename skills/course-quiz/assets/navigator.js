@@ -111,9 +111,9 @@ function navState(mode, questions, data = {}) {
     const h = hintMap && hintMap[q.id];
     const hints = Number.isInteger(h) && h > 0 ? h : 0;          // même critère que resultCard et le formulaire : un nombre entier d'indices > 0
     const source = results ? sourceOf(q.source_ref) : null;
-    // question rédigée : ouverte, ou vrai/faux avec justification écrite (même critère que la carte)
-    const written = q.type === "open" || (q.type === "tf" && !!(q.justify || (q.answer && q.answer.justify)));
-    const pill = { id: q.id, n, part, type: q.type, written, source, hints, tone: "todo", glyph: "", label: "", score: 0, max: num(q.points), pending: 0,
+    // « To review » : QCM, question ouverte, ou vrai/faux avec justification écrite
+    const reviewable = q.type === "single" || q.type === "multi" || q.type === "open" || (q.type === "tf" && !!(q.justify || (q.answer && q.answer.justify)));
+    const pill = { id: q.id, n, part, type: q.type, reviewable, source, hints, tone: "todo", glyph: "", label: "", score: 0, max: num(q.points), pending: 0,
       answered: false, live: false, now: false };
     let what = "";
     if (!results) {
@@ -157,11 +157,12 @@ function navLegend(pills) {
   return LEGEND_ORDER.filter((t) => count[t]).map((t) => ({ tone: t, glyph: GLYPH[t], count: count[t], text: `${count[t]} ${TONE_WORD[t]}` }));
 }
 
-/** « To review » : les questions RÉDIGÉES (ouvertes, ou vrai/faux à justifier) déjà corrigées qui n'ont pas la note maximale (partiel ou 0, sans réponse comprise),
- *  dans l'ordre du quiz, avec l'endroit à relire. Une QCM, un numérique ou un vrai/faux sans justification raté n'y figure pas, ni une question
- *  encore en attente de correction. {id, n, part, tone, glyph, points, heading (raccourci), pages, source, label}. */
+/** « To review » : les QCM et les questions rédigées (ouvertes, vrai/faux à justifier) déjà corrigées qui n'ont pas la note
+ *  maximale (partiel ou 0, sans réponse comprise), dans l'ordre du quiz, avec l'endroit à relire. Un numérique ou un vrai/faux
+ *  sans justification n'y figure pas, ni une question en attente de correction.
+ *  {id, n, part, tone, glyph, points, heading (raccourci), pages, source, label}. */
 function reviewItems(pills) {
-  return pills.filter((p) => p.written && (p.tone === "partial" || p.tone === "zero")).map((p) => ({
+  return pills.filter((p) => p.reviewable && (p.tone === "partial" || p.tone === "zero")).map((p) => ({
     id: p.id, n: p.n, part: p.part, tone: p.tone, glyph: p.glyph, source: p.source, label: p.label,
     points: `${fmt(p.score)} / ${pts(p.max)}`,
     heading: p.source ? p.source.short : "", pages: p.source ? p.source.pages : "",
@@ -169,11 +170,11 @@ function reviewItems(pills) {
 }
 
 /** Ce que la section « To review » montre : {items, state}. "list" : au moins une question à relire ; "clear" : il y a des questions
- *  ouvertes, toutes corrigées et toutes pleines (« Open questions: full marks. ») ; "hidden" : aucune question ouverte dans le quiz,
+ *  concernées, toutes corrigées et toutes pleines (« Nothing to review. ») ; "hidden" : aucune question concernée dans le quiz,
  *  ou des corrections encore en attente et rien à relire pour l'instant (pas de fausse bonne nouvelle : la section reste masquée). */
 function reviewState(pills) {
   const items = reviewItems(pills);
-  const open = pills.filter((p) => p.written);
+  const open = pills.filter((p) => p.reviewable);
   const waiting = open.some((p) => p.tone === "pending");
   return { items, state: items.length ? "list" : open.length && !waiting ? "clear" : "hidden" };
 }
@@ -449,7 +450,7 @@ function paintReview(rs, pills) {
     // titre + petit compteur (le nombre de questions à relire), lu « To review 6 questions » par les lecteurs d'écran
     nodes.push(el("h3", { class: "qn-h3" }, "To review", items.length ? " " : null, items.length
       ? el("span", { class: "qn-cnt" }, String(items.length), el("span", { class: "qn-sr" }, items.length === 1 ? " question" : " questions")) : null));
-    if (!items.length) nodes.push(el("p", { class: "qn-ok" }, "Open questions: full marks."));
+    if (!items.length) nodes.push(el("p", { class: "qn-ok" }, "Nothing to review."));
     else {
       const multi = new Set(pills.map((p) => p.part)).size > 1;
       nodes.push(el("ul", { class: "qn-rlist" }, ...items.map((r) => el("li", {},

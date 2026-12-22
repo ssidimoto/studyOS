@@ -346,15 +346,13 @@ class TestResultCardSource(unittest.TestCase):
         self.assertNotRegex(row_css, r"#[0-9a-fA-F]{3,8}\b")
         self.assertIn(".opt-no .opt-text { color: var(--mut); }", css)
 
-    def test_anchor_flash_covers_the_opaque_blocks(self):
-        """Le surlignage d'arrivée (.anchor-hit) jaunit aussi les blocs à fond plein de la carte, qui retrouvent ensuite le leur."""
+    def test_anchor_flash_only_context_and_question(self):
+        """Arrivée sur une carte : seuls le contexte et l'énoncé jaunissent, pas la carte entière."""
         css = STYLE_CSS.read_text(encoding="utf-8")
-        sel = ".anchor-hit :is(.a, .md.ctx, .table-wrap table, .table-wrap th)"
+        sel = ".anchor-hit:is(.qq, .ann) > .md:is(.ctx, .q)"
+        self.assertIn(".anchor-hit:is(.qq, .ann) { animation: none; }", css)
         self.assertIn(sel + " { animation: fl-in 1.6s ease; }", css)
-        self.assertIn(".anchor-hit { animation: fl 1.6s ease; }", css)   # même durée que la carte
-        # pas d'étape 100 % : chaque bloc revient à son propre fond (--card, --soft, --paper)
         self.assertIn("@keyframes fl-in { 0%, 40% { background-color: var(--flash); } }", css)
-        # mouvement réduit : même sélecteur (même spécificité), sinon les blocs seuls clignoteraient
         self.assertRegex(css, r"@media \(prefers-reduced-motion: reduce\) \{\s*\.tk, [^{}]*" + re.escape(sel) + r",[^{}]*\{ animation: none;")
 
     def test_src_block_keeps_text_fallback(self):

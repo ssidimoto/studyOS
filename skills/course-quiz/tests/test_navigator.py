@@ -280,17 +280,17 @@ const g = (score, max, pending = 0) => ({ result: { score, max, pending } });
   assert.deepStrictEqual(navLegend(p.filter((x) => x.tone === "pending")), []);                      // tout en attente : pas de légende
   assert.deepStrictEqual(navLegend(p.filter((x) => x.tone === "partial")).map((l) => l.text), ["1 partial"]);   // jamais d'entrée à 0
   assert.deepStrictEqual(navLegend(navState("take", qs, { answered: new Set() })), []);
-  // à revoir : questions OUVERTES corrigées sans la note maximale (partiel, 0, sans réponse) ; pas les QCM / numériques / vrai-faux ratés, pas les « pending »
+  // à revoir : QCM et questions ouvertes corrigées sans la note maximale ; pas les numériques / vrai-faux ratés, pas les « pending »
   const rv = reviewItems(p);
-  assert.deepStrictEqual(rv.map((r) => r.id), ["A2", "B2"]);
-  assert.deepStrictEqual(rv.map((r) => r.points), ["1.5 / 3 pts", "0 / 5 pts"]);
-  assert.deepStrictEqual(rv.map((r) => r.tone), ["partial", "zero"]);
-  assert.deepStrictEqual(rv.map((r) => r.heading), ["Five Forces › Buyers", ""]);
-  assert.deepStrictEqual(rv.map((r) => r.pages), ["p10–11", ""]);
-  assert.match(rv[1].label, /no answer/);
+  assert.deepStrictEqual(rv.map((r) => r.id), ["A2", "A3", "B2"]);
+  assert.deepStrictEqual(rv.map((r) => r.points), ["1.5 / 3 pts", "0 / 1 pt", "0 / 5 pts"]);
+  assert.deepStrictEqual(rv.map((r) => r.tone), ["partial", "zero", "zero"]);
+  assert.deepStrictEqual(rv.map((r) => r.heading), ["Five Forces › Buyers", "", ""]);
+  assert.deepStrictEqual(rv.map((r) => r.pages), ["p10–11", "", ""]);
+  assert.match(rv[2].label, /no answer/);
   assert.deepStrictEqual(reviewItems(p.filter((x) => x.tone === "full")), []);
   assert.deepStrictEqual(reviewState(p).state, "list");
-  assert.deepStrictEqual(reviewState(p).items.map((r) => r.id), ["A2", "B2"]);
+  assert.deepStrictEqual(reviewState(p).items.map((r) => r.id), ["A2", "A3", "B2"]);
 }
 
 // ---- un vrai/faux à justifier est une question rédigée : il entre dans « To review » (le n° 1 ne disparaît plus)
@@ -309,10 +309,11 @@ const g = (score, max, pending = 0) => ({ result: { score, max, pending } });
     attempt: att(Object.fromEntries(specs.map(([id, , s, pend]) => [id, g(s, 2, pend || 0)])), Object.fromEntries(specs.map(([id]) => [id, { text: "x", choice: "a" }]))) });
   const st = (specs) => reviewState(mk(specs)).state;
   assert.strictEqual(st([]), "hidden");                                                              // aucune question
-  assert.strictEqual(st([["A1", "single", 0], ["A2", "numeric", 0], ["A3", "tf", 1]]), "hidden");  // aucune question ouverte : rien à relire, pas de « full marks » (la légende compte aussi les QCM)
+  assert.strictEqual(st([["A2", "numeric", 0], ["A3", "tf", 1]]), "hidden");  // aucune question ouverte : rien à relire, pas de « full marks » (la légende compte aussi les QCM)
   assert.strictEqual(st([["A1", "open", 0, 2], ["A2", "open", 0, 2]]), "hidden");                  // toutes en attente
   assert.strictEqual(st([["A1", "open", 2], ["A2", "open", 2]]), "clear");                         // ouvertes corrigées, toutes pleines
-  assert.strictEqual(st([["A1", "single", 0], ["A2", "open", 2]]), "clear");                       // la QCM ratée ne compte pas
+  assert.strictEqual(st([["A1", "single", 0], ["A2", "open", 2]]), "list");                        // la QCM ratée compte
+  assert.strictEqual(st([["A1", "multi", 1], ["A2", "numeric", 0]]), "list");
   assert.strictEqual(st([["A1", "open", 2], ["A2", "open", 0, 2]]), "hidden");                     // une correction attendue : pas de bonne nouvelle prématurée
   assert.strictEqual(st([["A1", "open", 2], ["A2", "open", 1]]), "list");
   assert.strictEqual(st([["A1", "open", 2], ["A2", "open", 0, 2], ["A3", "open", 0]]), "list");   // à relire + en attente : la liste
@@ -403,7 +404,7 @@ const g = (score, max, pending = 0) => ({ result: { score, max, pending } });
   const grading = Object.fromEntries(qs.map((q, i) => [q.id, g(i % 4 === 0 ? 0 : 1, 1)]));
   const r = navState("results", qs, { attempt: att(grading, Object.fromEntries(qs.map((q) => [q.id, { choice: "a", choices: ["a"], text: "x" }]))) });
   assert.strictEqual(r.filter((x) => x.tone === "zero").length, 15);
-  assert.strictEqual(reviewItems(r).length, 5);                        // 15 ratées, dont 5 ouvertes (indices multiples de 12)
+  assert.strictEqual(reviewItems(r).length, 15);                       // les 15 ratées : ouvertes et QCM
   assert.ok(Date.now() - t0 < 500);
 }
 
@@ -753,15 +754,15 @@ if (mode === "take") {
   // légende : full / partial / missed seulement
   assert.deepStrictEqual(aside.querySelector(".qn-legend").querySelectorAll("li").map((l) => l.textContent), ["✓ 6 full", "½ 1 partial", "✗ 3 missed"]);
   assert.strictEqual(aside.querySelector(".qn-legend").hidden, false);
-  // To review : les questions ouvertes corrigées non pleines (B1 partiel, B9 sans réponse) ; ni B2 / B5 (non ouvertes), ni B10 (en attente)
+  // To review : QCM et ouvertes corrigées non pleines (B1 partiel, B5 QCM et B9 sans réponse) ; ni B2 (numérique), ni B10 (en attente)
   const review = aside.querySelector(".qn-review");
   assert.strictEqual(review.hidden, false);
-  assert.strictEqual(review.querySelector(".qn-h3").textContent, "To review 2 questions");
-  assert.strictEqual(review.querySelector(".qn-cnt").kids[0].text, "2");
+  assert.strictEqual(review.querySelector(".qn-h3").textContent, "To review 3 questions");
+  assert.strictEqual(review.querySelector(".qn-cnt").kids[0].text, "3");
   const rows = () => review.querySelectorAll("button.qn-rv");
-  assert.deepStrictEqual(rows().map((b) => b.getAttribute("data-qid")), ["B1", "B9"]);
-  assert.deepStrictEqual(rows().map((b) => b.querySelector(".qn-rp").textContent), ["½ 1 / 2 pts", "✗ 0 / 2 pts"]);
-  assert.match(rows()[1].getAttribute("aria-label"), /no answer/);
+  assert.deepStrictEqual(rows().map((b) => b.getAttribute("data-qid")), ["B1", "B5", "B9"]);
+  assert.deepStrictEqual(rows().map((b) => b.querySelector(".qn-rp").textContent), ["½ 1 / 2 pts", "✗ 0 / 2 pts", "✗ 0 / 2 pts"]);
+  assert.match(rows()[2].getAttribute("aria-label"), /no answer/);
 
   // la liste redessinée (une note arrive) garde son défilement et le focus clavier
   const list0 = review.querySelector(".qn-rlist");
@@ -786,14 +787,14 @@ if (mode === "take") {
 
   // états vides : aucune question ouverte → section masquée ; ouvertes toutes pleines → « Open questions: full marks. »
   const asTypes = (f) => questions.map((q) => ({ ...q, type: f(q) }));
-  CQ.emit("results:update", resultsPayload(asTypes(() => "single")));
+  CQ.emit("results:update", resultsPayload(asTypes(() => "numeric")));
   runFrames();
   assert.strictEqual(review.hidden, true);
   const full = Object.fromEntries(questions.map((q) => [q.id, g(2)]));
   CQ.emit("results:update", resultsPayload(questions, full));
   runFrames();
   assert.strictEqual(review.hidden, false);
-  assert.strictEqual(review.querySelector(".qn-ok").textContent, "Open questions: full marks.");
+  assert.strictEqual(review.querySelector(".qn-ok").textContent, "Nothing to review.");
   assert.strictEqual(review.querySelector(".qn-cnt"), null);
   assert.strictEqual(review.querySelector(".qn-rlist"), null);
   // tout en attente : ni légende vide ni « To review »

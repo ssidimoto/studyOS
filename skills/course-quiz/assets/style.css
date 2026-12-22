@@ -402,10 +402,10 @@ details[open] > summary { margin-bottom: 6px; }
 .next { display: flex; justify-content: flex-end; margin-top: 26px; }
 .anchor-hit { animation: fl 1.6s ease; }
 @keyframes fl { 0%, 40% { background: var(--flash); } 100% { background: transparent; } }
-/* « Your answer », l'énoncé de contexte et les tableaux ont un fond plein : sans ceci le surlignage d'arrivée les
-   contournait et ils restaient sombres au milieu de la carte jaune. Pas d'étape 100 % : chacun retrouve son fond.
-   Même durée que la carte (animationend remonte : le premier reçu retire .anchor-hit). */
-.anchor-hit :is(.a, .md.ctx, .table-wrap table, .table-wrap th) { animation: fl-in 1.6s ease; }
+/* sur une carte de question, seuls le contexte et l'énoncé jaunissent (pas la carte, les réponses ni la correction).
+   Pas d'étape 100 % : le contexte retrouve son fond. animationend remonte jusqu'à la carte, qui perd alors .anchor-hit. */
+.anchor-hit:is(.qq, .ann) { animation: none; }
+.anchor-hit:is(.qq, .ann) > .md:is(.ctx, .q) { animation: fl-in 1.6s ease; }
 @keyframes fl-in { 0%, 40% { background-color: var(--flash); } }
 
 /* ------------------------------------------------ Markdown, formules */
@@ -452,7 +452,7 @@ code.tex { white-space: pre-wrap; }
   h1.t { font-size: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tk, .panel, .pulse, .anchor-hit, .anchor-hit :is(.a, .md.ctx, .table-wrap table, .table-wrap th), .tk-num, .crs-row .tw, .gradebar, .gb-fill, .gb-fill::after, .wait.now, .sg-claude::before, .chev, .dw-b { animation: none; transition: none; }
+  .tk, .panel, .pulse, .anchor-hit, .anchor-hit:is(.qq, .ann) > .md:is(.ctx, .q), .tk-num, .crs-row .tw, .gradebar, .gb-fill, .gb-fill::after, .wait.now, .sg-claude::before, .chev, .dw-b { animation: none; transition: none; }
 }
 @media print {
   .side, .submitbar, .gradebar, .back, .pills, .tabbar, .toast, .chev-w { display: none !important; }
