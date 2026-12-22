@@ -68,7 +68,6 @@
 .qn-legend { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--mut); }
 .qn-legend i { display: inline-block; min-width: 1.5em; padding: 0 3px; border: 1px solid var(--tc); border-radius: 3px; background: var(--tb); color: var(--tt);
   font-style: normal; font-weight: 700; text-align: center; }
-.qn-jump { width: 100%; justify-content: center; margin-top: 14px; }
 .qn-ok { margin: 14px 0 0; font-size: 12.5px; color: var(--mut); }
 .qn-review { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line2); }
 .qn-review .qn-ok { margin-top: 0; }

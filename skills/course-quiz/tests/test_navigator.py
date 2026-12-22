@@ -734,7 +734,8 @@ scrollTo(0);
 
 if (mode === "take") {
   assert.strictEqual(aside.querySelector(".qn-count").textContent, "0 / 11 answered");        // le quiz en cours garde son en-tête
-  assert.ok(aside.querySelector(".qn-sub") && aside.querySelector(".qn-bar") && aside.querySelector(".qn-jump"));
+  assert.ok(aside.querySelector(".qn-sub") && aside.querySelector(".qn-bar"));
+  assert.strictEqual(aside.querySelector(".qn-jump"), null);                                  // bouton « Jump to first unanswered » retiré
   assert.strictEqual(aside.querySelector(".qn-review"), null);
 } else {
   // ---- en-tête de la correction : « Questions » seulement (ni score ni pourcentage), bouton de repli nommé

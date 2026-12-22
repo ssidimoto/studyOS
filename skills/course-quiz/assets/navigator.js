@@ -3,8 +3,7 @@
    correction (demande 8). Une pastille numérotée par question dans aside#qnav (posé vide par app.js, voir
    schema.md « Navigateur de questions ») :
      - pendant le quiz (take:update) : répondue (pleine, couleur de la partie) / pas encore répondue (contour),
-       question actuellement visible (anneau), indice utilisé (💡), compteur « 7 / 20 answered », lien
-       « Jump to first unanswered » ;
+       question actuellement visible (anneau), indice utilisé (💡), compteur « 7 / 20 answered » ;
      - pendant la correction (results:update) : vert (points pleins), ambre (partiel), rouge (0, sans réponse comprise :
        une question sans réponse compte comme fausse), violet (en attente de la correction de Claude), mise à jour en
        direct à chaque note qui arrive ; pas de score en en-tête (déjà en grand dans la page) ; puis « To review » : les
@@ -357,9 +356,8 @@ function build(aside, mode, payload, questions, pills, sig) {
       return li;
     }))))));
   if (!results) {
-    st.jump = el("button", { class: "btn ghost small qn-jump", type: "button" }, "Jump to first unanswered ↓");
     st.allDone = el("p", { class: "qn-ok", hidden: true }, "All questions answered.");
-    bodyNodes.push(st.jump, st.allDone);
+    bodyNodes.push(st.allDone);
   } else {
     st.legend = el("ul", { class: "qn-legend", "aria-label": "Legend" });
     st.review = el("section", { class: "qn-review", "aria-label": "To review" });
@@ -422,7 +420,6 @@ function paint(pills) {
     setText(st.sub, sum.sub);
     st.sub.hidden = !sum.sub;
     st.bar.style.width = `${sum.total ? Math.round((100 * sum.answered) / sum.total) : 0}%`;
-    st.jump.hidden = sum.left === 0;
     st.allDone.hidden = sum.left !== 0;
   } else {
     const legend = navLegend(pills);
@@ -496,11 +493,6 @@ function onClick(e) {
   }
   const rv = t.closest("button.qn-rv");
   if (rv) { openReview(rv.getAttribute("data-qid")); return; }
-  if (t.closest("button.qn-jump")) {
-    const first = st.pills.find((p) => p.tone === "todo");
-    if (first) goTo(first.id);
-    return;
-  }
   if (t.closest("button.qn-toggle")) setPanel(!st.open);
 }
 
