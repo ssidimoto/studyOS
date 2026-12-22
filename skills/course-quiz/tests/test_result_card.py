@@ -346,15 +346,16 @@ class TestResultCardSource(unittest.TestCase):
         self.assertNotRegex(row_css, r"#[0-9a-fA-F]{3,8}\b")
         self.assertIn(".opt-no .opt-text { color: var(--mut); }", css)
 
-    def test_anchor_flash_covers_the_your_answer_block(self):
-        """Le surlignage d'arrivée (.anchor-hit) jaunit aussi « Your answer » (fond plein --card), puis lui rend son fond."""
+    def test_anchor_flash_covers_the_opaque_blocks(self):
+        """Le surlignage d'arrivée (.anchor-hit) jaunit aussi les blocs à fond plein de la carte, qui retrouvent ensuite le leur."""
         css = STYLE_CSS.read_text(encoding="utf-8")
-        self.assertRegex(css, r"\.anchor-hit \.a \{ animation: fl-card 1\.6s ease; \}")
-        # même jaune et même durée que le surlignage de la carte, mais retour à --card (transparent le ferait disparaître)
-        self.assertRegex(css, r"@keyframes fl-card \{ 0%, 40% \{ background: var\(--flash\); \} 100% \{ background: var\(--card\); \} \}")
-        self.assertRegex(css, r"@keyframes fl \{ 0%, 40% \{ background: var\(--flash\); \} 100% \{ background: transparent; \} \}")
-        # mouvement réduit : ni la carte ni le bloc ne clignotent (sinon le bloc seul clignoterait)
-        self.assertRegex(css, r"@media \(prefers-reduced-motion: reduce\) \{\s*\.tk, [^{}]*\.anchor-hit, \.anchor-hit \.a,[^{}]*\{ animation: none;")
+        sel = ".anchor-hit :is(.a, .md.ctx, .table-wrap table, .table-wrap th)"
+        self.assertIn(sel + " { animation: fl-in 1.6s ease; }", css)
+        self.assertIn(".anchor-hit { animation: fl 1.6s ease; }", css)   # même durée que la carte
+        # pas d'étape 100 % : chaque bloc revient à son propre fond (--card, --soft, --paper)
+        self.assertIn("@keyframes fl-in { 0%, 40% { background-color: var(--flash); } }", css)
+        # mouvement réduit : même sélecteur (même spécificité), sinon les blocs seuls clignoteraient
+        self.assertRegex(css, r"@media \(prefers-reduced-motion: reduce\) \{\s*\.tk, [^{}]*" + re.escape(sel) + r",[^{}]*\{ animation: none;")
 
     def test_src_block_keeps_text_fallback(self):
         """Le bloc .src garde la structure de la fondation et son repli texte « Reread ».
