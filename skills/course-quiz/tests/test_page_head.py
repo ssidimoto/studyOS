@@ -139,7 +139,11 @@ class TestPageHeadSource(unittest.TestCase):
     def test_every_header_with_a_title_uses_the_title_row(self):
         # courseHead, quizHead et l'en-tête d'une tentative passent par titleRow ; la flèche n'est plus un nœud à part
         head = APP[APP.index("function courseHead("):]
-        self.assertIn('titleRow(back("/", "Home"), el("h1", { class: "t" }, c.name),', head[:head.index("\n}\n")])
+        head = head[:head.index("\n}\n")]
+        self.assertIn('titleRow(back("/", "Home"), el("h1", { class: "t" }, c.name),', head)
+        # la bannière « archivé » (bouton Restore) vient après : la flèche reste le premier élément focusable (les tests node
+        # tournent sans index chargé, donc sans bannière : seul le texte source le garantit)
+        self.assertLess(head.index('titleRow(back("/", "Home")'), head.index('class: "blank"'))
         qh = APP[APP.index("function quizHead("):]
         self.assertIn("return [titleRow(backNode, el(\"h1\"", qh[:qh.index("\n}\n")])
         va = APP[APP.index("async function viewAttempt("):]

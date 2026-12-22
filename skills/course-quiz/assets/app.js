@@ -219,7 +219,7 @@ const ql = (quiz) => QL[quiz.language] || QL.en;
    idempotent) · "results:update" {attempt, quiz, questions, job} (affichage de la correction, après chaque carte
    rafraîchie et chaque relevé de la correction par Claude). Pages `take` et `attempt` : div.qlayout > div.qmain +
    aside#qnav.qnav (vide, pour navigator.js). CQ.nav / CQ.h : accès aux données de navigation et aux aides ;
-   CQ.h.courseHead(c, tab) = l'en-tête d'une page de cours (retour, bannière d'archivage, titre, statistiques, onglets
+   CQ.h.courseHead(c, tab) = l'en-tête d'une page de cours (retour + titre, bannière d'archivage, statistiques, onglets
    Quizzes / Themes + icône de la cheat sheet) : les pages de modules (cheat sheet) l'utilisent pour ressembler aux pages
    Quizzes et Themes. CQ.h.back(href, label) = la flèche de retour (icône seule) ; CQ.h.titleRow(back, h1, over?) = le
    bloc « flèche + titre » qui la place dans la marge à gauche du titre. */
@@ -779,10 +779,11 @@ function courseHead(c, tab) {
   const m = c.mastery || {};
   const tabLink = (key, href, label) => el("a", { class: tab === key ? "on" : "", href, "aria-current": tab === key ? "page" : null }, label);
   return [
-    archived ? el("div", { class: "blank" }, "🗄 This course is archived: it no longer shows in the menu or on the home page.",
-      el("span", { class: "grow" }), el("button", { class: "btn small", type: "button", onclick: () => setArchived(c.slug, false) }, "Restore")) : null,
     titleRow(back("/", "Home"), el("h1", { class: "t" }, c.name),
       el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · "))),
+    // sous le titre : la flèche reste le premier élément focusable de la page (le bouton « Restore » vient après)
+    archived ? el("div", { class: "blank" }, "🗄 This course is archived: it no longer shows in the menu or on the home page.",
+      el("span", { class: "grow" }), el("button", { class: "btn small", type: "button", onclick: () => setArchived(c.slug, false) }, "Restore")) : null,
     el("div", { class: "lede" },
       stat((c.quizzes || []).length, (c.quizzes || []).length === 1 ? "quiz" : "quizzes"),
       stat(`${done} / ${2 * (c.quizzes || []).length}`, "parts done"),
