@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 sys.path.insert(0, str(HERE))
 import quizlib as ql  # noqa: E402
+import sandbox  # noqa: E402
 import serve  # noqa: E402
 import stats  # noqa: E402
 import test_quiz as base  # noqa: E402  (module importé, pas ses classes : pas de double exécution)
@@ -408,7 +409,7 @@ class TestStatsBuild(unittest.TestCase):
         self.assertEqual(set(course["themes"][0]["questions"][0]), QT_KEYS)
         self.assertEqual(set(course["themes"][0]["concepts"][0]), {"id", "label", "mastery", "questions"})
         self.assertEqual(set(course["quizzes"][0]), {"id", "title", "label", "created_at", "keywords", "themes",
-                                                     "questions", "max_points", "attempts", "parts", "mastery"})
+                                                     "questions", "max_points", "attempts", "parts", "mastery", "time_s"})
         self.assertEqual(set(course["weakest"][0]), {"concept_id", "label", "theme_id", "mastery", "reread"})
         self.assertEqual(set(course["keywords"][0]), {"word", "quizzes", "themes", "mastery"})
         expected = json.loads(json.dumps(self.data))
@@ -496,12 +497,13 @@ class TestStatsRobustness(unittest.TestCase):
 
 
 class TestRealRoot(unittest.TestCase):
-    @unittest.skipUnless(ql.EPFL_ROOT.is_dir(), "racine EPFL absente")
+    @unittest.skipUnless(sandbox.real_root().is_dir(), "racine réelle absente (QUIZ_TEST_REAL_ROOT ou ~/Documents/EPFL)")
     def test_build_real_root_read_only(self):
-        data = stats.build(ql.EPFL_ROOT)
+        root = sandbox.real_root()                                      # lecture seule, comme les autres tests de racine réelle
+        data = stats.build(root)
         json.dumps(data)
         self.assertEqual(set(data["kpis"]), KPI_KEYS)
-        profile = stats.student_profile(ql.EPFL_ROOT)
+        profile = stats.student_profile(root)
         self.assertIsInstance(profile, str)
         self.assertLessEqual(len(profile), 900)
 

@@ -163,6 +163,10 @@
   /* dès que le tiroir n'est plus plein écran, il ne doit rien recouvrir d'actionnable : la colonne de contenu
      (questions, boutons « 💡 Indice », barre de soumission collante) et les toasts se replient dans l'espace restant */
   body.chat-open .main { margin-right: var(--chat-w); }
+  /* la vue de navigation du quiz (.qnav) laisse la place aux questions tant que le tiroir est ouvert (à 1500 px de large,
+     il ne resterait que ~450 px de colonne) ; navigator.js peut redéfinir ces deux règles */
+  body.chat-open .qlayout:has(> .qnav:not(:empty)) { grid-template-columns: minmax(0, 1fr); }
+  body.chat-open .qnav { display: none; }
   body.chat-open .toast { left: calc((100vw - var(--chat-w) + var(--side-w, 0px)) / 2); max-width: calc(100vw - var(--chat-w) - var(--side-w, 0px) - 1.5rem); }
 }
 @media (min-width: 641px) and (max-width: 1240px) {

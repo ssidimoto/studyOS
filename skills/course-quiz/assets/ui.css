@@ -1,0 +1,50 @@
+/* course-quiz — ui.css : menu contextuel et boîtes de dialogue de ui.js (CQ.ui). Variables de style.css (thème sombre
+   automatique). Couches : tiroir de chat 15, boîte de dialogue 60, menu 70 (un menu peut s'ouvrir dans une boîte),
+   toast 80 (le message d'erreur d'une action de boîte doit rester visible). */
+.toast { z-index: 80; }
+
+/* ---------------------------------------------------------------- menu contextuel */
+.cq-menu { position: fixed; left: 0; top: 0; z-index: 70; min-width: 188px; max-width: min(340px, calc(100vw - 16px)); overflow-y: auto;
+  padding: 5px; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 14px 34px -12px var(--shadow), 0 2px 6px rgba(0, 0, 0, .08); font: 13.5px/1.35 var(--sans); outline: none;
+  animation: cq-pop .09s ease-out; }
+.cq-mi { display: flex; align-items: center; gap: 16px; width: 100%; border: 0; background: transparent; color: inherit; text-align: left;
+  padding: 7px 10px; border-radius: 7px; font: inherit; cursor: pointer; }
+.cq-mi-l { flex: 1; min-width: 0; }
+.cq-mi-h { flex: none; font-size: 12px; color: var(--mut); }
+.cq-mi:hover, .cq-mi:focus-visible { background: var(--soft); outline: none; }
+.cq-mi:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.cq-mi.danger { color: var(--red); }
+.cq-mi.danger:hover, .cq-mi.danger:focus-visible { background: var(--red-soft); }
+.cq-mi[aria-disabled="true"] { color: var(--faint); cursor: default; }
+.cq-mi[aria-disabled="true"]:hover { background: transparent; }
+.cq-sep { height: 1px; margin: 5px 6px; background: var(--line); }
+
+/* ---------------------------------------------------------------- boîte de dialogue */
+.cq-overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 24px 16px;
+  background: rgba(28, 27, 24, .5); animation: cq-fade .12s ease-out; }
+.cq-modal { display: flex; flex-direction: column; width: min(480px, 100%); max-height: calc(100vh - 48px); background: var(--card);
+  color: var(--ink); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 24px 60px -20px var(--shadow); outline: none;
+  animation: cq-pop .14s ease-out; }
+.cq-modal.wide { width: min(980px, 100%); }
+.cq-modal-h { margin: 0; padding: 18px 22px 0; font: 700 21px/1.2 var(--serif); letter-spacing: -.005em; }
+.cq-modal-b { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 4px; font-size: 14.5px; overflow-wrap: anywhere; }   /* un titre sans espace passe à la ligne */
+.cq-modal-b > :first-child { margin-top: 0; }
+.cq-modal-f { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; padding: 16px 22px 18px; }
+.btn.danger { background: var(--red); border-color: var(--red); color: #fff; }
+.btn.danger:hover { background: var(--red); border-color: var(--red); color: #fff; filter: brightness(.9); }
+body.cq-modal-open { overflow: hidden; }
+
+@keyframes cq-pop { from { opacity: 0; transform: translateY(4px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes cq-fade { from { opacity: 0; } to { opacity: 1; } }
+
+@media (max-width: 640px) {                     /* plein écran sur téléphone */
+  .cq-overlay { padding: 0; align-items: stretch; }
+  .cq-modal, .cq-modal.wide { width: 100%; max-height: none; height: 100%; border: 0; border-radius: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cq-menu, .cq-overlay, .cq-modal { animation: none; }
+}
+@media print {
+  .cq-menu, .cq-overlay { display: none !important; }
+}

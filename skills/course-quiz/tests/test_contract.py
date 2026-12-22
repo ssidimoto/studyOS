@@ -1,11 +1,13 @@
 """Tests du contrat W0 (parties Concept/Approfondir, thématiques, mots-clés, API v3 : pages de cours, préférences) :
 python3 -m unittest discover <skill>/tests"""
+import ast
 import contextlib
 import copy
 import http.client
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -445,13 +447,14 @@ class TestServerV2(unittest.TestCase):
                      "/q/ma1-test-w01/concept?nouveau",
                      "/q/ma1-test-w01/deep?retour=%2Fc%2Fma1-test%2Fthematiques%2Fgradient-descent",
                      "/c/ma1-test", "/c/ma1-test/thematiques", "/c/ma1-test/thematiques/gradient-descent",
-                     "/c/ma1-test/thematiques/x.y:z?retour=1"):
+                     "/c/ma1-test/thematiques/x.y:z?retour=1", "/c/ma1-test/cheatsheet", "/c/ma1-test/cheatsheet?x=1"):
             st, body = self.req("GET", path)
             self.assertEqual(st, 200, path)
             self.assertIn(b"app.js", body)
         for path in ("/q/ma1-test-w01/nimportequoi", "/a/x/concept", "/c", "/c/ma1-test/quiz",
                      "/c/ma1-test/thematiques/a/b", "/c/a%20b", "/c/ma1-test/thematiques/a%20b",
-                     "/dashboard/a/b/c/d", "/dashboard/a%20b"):
+                     "/dashboard/a/b/c/d", "/dashboard/a%20b", "/c/ma1-test/cheatsheet/x", "/c/ma1-test/cheatsheet/a/b",
+                     "/c/a%20b/cheatsheet", "/c/ma1-test/Cheatsheet"):
             self.assertEqual(self.req("GET", path)[0], 404, path)
 
     def test_dashboard_redirects(self):
@@ -478,15 +481,16 @@ class TestServerV2(unittest.TestCase):
     def test_ping_stats(self):
         with mock.patch.dict(os.environ, {"QUIZ_USER_NAME": "Ada"}):
             st, ping = self.req("GET", "/api/ping")
-        self.assertEqual((st, ping["app"], ping["api"]), (200, "course-quiz", 3))
-        self.assertEqual(ping["features"], ["parts", "themes", "stats", "chat", "autograde", "prefs"])
+        self.assertEqual((st, ping["app"], ping["api"]), (200, "course-quiz", 4))
+        self.assertEqual(ping["features"], ["parts", "themes", "stats", "chat", "autograde", "prefs",
+                                            "slides", "cheatsheet", "trash"])
         self.assertEqual(ping["user"], "Ada")
         with mock.patch.dict(os.environ, {"QUIZ_USER_NAME": "  "}):
             self.assertIsNone(self.req("GET", "/api/ping")[1]["user"])
         st, data = self.req("GET", "/api/stats")
         self.assertEqual(st, 200)
         self.assertEqual(data["levels"], {"maitrise": 80, "en_cours": 50})
-        self.assertEqual(serve.running_instance(self.port)["api"], 3)
+        self.assertEqual(serve.running_instance(self.port)["api"], 4)
 
     def test_display_name(self):
         """Prénom d'affichage : $QUIZ_USER_NAME, sinon 1er mot du GECOS, sinon login capitalisé."""
@@ -519,17 +523,12 @@ class TestServerV2(unittest.TestCase):
         with mock.patch.object(serve, "running_instance", lambda port: {"app": "course-quiz", "api": 3}), \
                 mock.patch.object(sys, "argv", ["serve.py", "--port", "1"]), contextlib.redirect_stdout(out):
             serve.main()
+        self.assertIn("ancienne version", out.getvalue())  # api 3 : avant cheat sheet, slides et corbeille
+        out = io.StringIO()
+        with mock.patch.object(serve, "running_instance", lambda port: {"app": "course-quiz", "api": 4}), \
+                mock.patch.object(sys, "argv", ["serve.py", "--port", "1"]), contextlib.redirect_stdout(out):
+            serve.main()
         self.assertNotIn("ancienne version", out.getvalue())
-
-    @unittest.skipUnless(getattr(serve.chat_store, "STUB", False), "chat_store implémenté (W3)")
-    def test_chats_stub_503(self):
-        """Stub W0 de chat_store : ignoré dès que W3 retire chat_store.STUB."""
-        self.assertEqual(self.req("GET", "/api/chats")[0], 503)
-
-    @unittest.skipUnless(getattr(serve.claude_local, "STUB", False), "claude_local implémenté (W2)")
-    def test_claude_status_stub_503(self):
-        """Stub W0 de claude_local : ignoré dès que W2 retire claude_local.STUB."""
-        self.assertEqual(self.req("GET", "/api/claude/status")[0], 503)
 
     def test_attempt_parts_flow(self):
         st, res = self.req("POST", "/api/quizzes/ma1-test-w01/attempts",
@@ -568,6 +567,34 @@ class TestServerV2(unittest.TestCase):
                                   {"Origin": "http://evil.example:%d" % self.port})[0], 403)
         for origin in (f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
             self.assertEqual(self.req("POST", "/api/quizzes/ma1-test-w01/attempts", {"answers": {}}, {"Origin": origin})[0], 201)
+
+    def test_documented_error_messages_are_what_the_server_answers(self):
+        """schema.md citait `{"error": "Origin non autorisée"}` alors que le serveur répond en anglais. Les exemples littéraux de la
+        section « Garanties » sont confrontés à de vraies réponses, et tout littéral `{"error": "…"}` du schéma doit exister dans le code
+        (constantes de chaîne des scripts : les littéraux coupés sur plusieurs lignes y sont déjà recollés)."""
+        schema = (HERE.parent / "schema.md").read_text(encoding="utf-8")
+        quoted = {json.loads('"%s"' % m) for m in re.findall(r'\{"error": "((?:[^"\\]|\\.)*)"\}', schema)}
+        quoted.discard("<message>")                                   # le gabarit « forme de toute erreur » n'est pas un message
+        self.assertNotIn("Origin non autorisée", schema)
+        for want in ("Host not allowed", "Origin not allowed", "Content-Type application/json required", "request body too large", "invalid JSON"):
+            self.assertIn(want, quoted)
+        host = self.req("GET", "/api/index", None, {"Host": "evil.example"})
+        origin = self.req("POST", "/api/quizzes/ma1-test-w01/attempts", {"answers": {}}, {"Origin": "http://evil.example"})
+        self.assertEqual((host[0], host[1]["error"]), (403, "Host not allowed"))
+        self.assertEqual((origin[0], origin[1]["error"]), (403, "Origin not allowed"))
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        for ctype, body, want in (("text/plain", b"x", (415, "Content-Type application/json required")),
+                                  ("application/json", b"{bad", (400, "invalid JSON"))):
+            c.request("PUT", "/api/prefs", body=body, headers={"Host": f"127.0.0.1:{self.port}", "Content-Type": ctype})
+            r = c.getresponse()
+            self.assertEqual((r.status, json.loads(r.read())["error"]), want)
+        c.close()
+        known = set()
+        for path in (HERE.parent / "scripts").glob("*.py"):
+            known |= {n.value for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        for message in sorted(quoted):
+            with self.subTest(message=message):
+                self.assertIn(message, known)
 
     def test_delegation(self):
         calls = []

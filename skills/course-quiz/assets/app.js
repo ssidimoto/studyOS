@@ -38,7 +38,7 @@ async function api(method, url, body) {
   const r = await fetch(url, opts);
   let data = null;
   try { data = await r.json(); } catch (_) { /* corps vide */ }
-  if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || `HTTP ${r.status}`), { status: r.status });
   return data;
 }
 
@@ -89,6 +89,45 @@ function tex(src, display) {
   return `<code class="tex">${esc(display ? `$$${src}$$` : `$${src}$`)}</code>`;
 }
 
+/* Texte brut d'un titre de section qui contient du TeX (« Conditions for a $\sigma$-algebra ») : pastilles de slides, infobulles,
+   liste « To review » et repli « Reread: … » sont du texte (coupé par une ellipse, mis dans un attribut title) où le TeX
+   s'afficherait tel quel. Mêmes délimiteurs que md() (`\$` échappé, `$$…$$`, `$…$` sur une ligne) ; hors des délimiteurs, le texte
+   n'est pas touché. Lettres grecques et symboles courants en Unicode, \frac{a}{b} → a/b, exposants et indices chiffrés, le reste
+   perd ses accolades et ses antislashs. */
+const TEX_SYMBOLS = {
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε", zeta: "ζ", eta: "η", theta: "θ", vartheta: "θ", iota: "ι",
+  kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π", rho: "ρ", sigma: "σ", tau: "τ", upsilon: "υ", phi: "φ", varphi: "φ",
+  chi: "χ", psi: "ψ", omega: "ω", Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ", Phi: "Φ", Psi: "Ψ",
+  Omega: "Ω", infty: "∞", partial: "∂", nabla: "∇", sum: "∑", prod: "∏", int: "∫", in: "∈", notin: "∉", leq: "≤", le: "≤", geq: "≥",
+  ge: "≥", neq: "≠", ne: "≠", approx: "≈", sim: "∼", times: "×", cdot: "·", cdots: "⋯", ldots: "…", dots: "…", pm: "±", to: "→",
+  rightarrow: "→", leftarrow: "←", Rightarrow: "⇒", Leftrightarrow: "⇔", mapsto: "↦", ell: "ℓ", forall: "∀", exists: "∃", cup: "∪", cap: "∩",
+  subset: "⊂", emptyset: "∅", circ: "∘", mid: "|", top: "ᵀ", lvert: "|", rvert: "|", langle: "⟨", rangle: "⟩", ",": " ", ";": " ", ":": " ", "!": "", " ": " ", "{": "{", "}": "}", "%": "%", "&": "&", "#": "#", _: "_",
+};
+const SUP = { 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹", "+": "⁺", "-": "⁻", n: "ⁿ", T: "ᵀ", "ᵀ": "ᵀ" };
+const SUB = { 0: "₀", 1: "₁", 2: "₂", 3: "₃", 4: "₄", 5: "₅", 6: "₆", 7: "₇", 8: "₈", 9: "₉", "+": "₊", "-": "₋", i: "ᵢ", j: "ⱼ", n: "ₙ" };
+const script = (x, table, mark) => (x && x.split("").every((c) => table[c]) ? x.split("").map((c) => table[c]).join("") : x.length > 1 ? `${mark}(${x})` : `${mark}${x}`);
+function texToText(t) {
+  let s = String(t);
+  const group = "\\{([^{}]*)\\}";
+  for (let i = 0; i < 6; i++) {                                 // groupes imbriqués : de l'intérieur vers l'extérieur
+    const before = s;
+    s = s.replace(new RegExp(`\\\\(?:frac|dfrac|tfrac)${group}${group}`, "g"), "$1/$2")
+      .replace(new RegExp(`\\\\sqrt${group}`, "g"), "√$1")
+      .replace(new RegExp(`\\\\(?:text|textbf|textit|mathrm|mathbf|mathit|mathcal|mathbb|mathsf|boldsymbol|bm|operatorname|hat|bar|tilde|vec|overline|widehat)${group}`, "g"), "$1");
+    if (s === before) break;
+  }
+  s = s.replace(/\\(?:left|right|big|Big|bigg|Bigg)(?![A-Za-z])/g, "")
+    .replace(/\\([A-Za-z]+|[^A-Za-z])/g, (m, name) => (Object.hasOwn(TEX_SYMBOLS, name) ? TEX_SYMBOLS[name] : name))
+    .replace(/\^(?:\{([^{}]*)\}|([^\s{}\\]))/g, (m, g, c) => script(g ?? c, SUP, "^"))
+    .replace(/_(?:\{([^{}]*)\}|([^\s{}\\]))/g, (m, g, c) => script(g ?? c, SUB, "_"));
+  return s.replace(/[{}]/g, "").replace(/\s+/g, " ").trim();
+}
+function plainTeX(src) {
+  if (typeof src !== "string" || !src.includes("$")) return src;
+  return src.replace(/\\\$/g, "\u0001").replace(/\$\$([\s\S]+?)\$\$/g, (_, t) => texToText(t)).replace(/\$([^$\n]+?)\$/g, (_, t) => texToText(t))
+    .replace(/\u0001/g, "$");
+}
+
 function md(src) {
   if (!src) return "";
   const stash = [];
@@ -104,7 +143,13 @@ function md(src) {
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*\w])\*(?!\s)(.+?)(?<!\s)\*(?!\*)/g, "$1<em>$2</em>")
     .replace(/==(.+?)==/g, "<mark>$1</mark>");
-  const isTableSep = (l) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(l);
+  // ligne `|---|:---:|` : découpée à la main, pas par une regex à `\s*` adjacents (cubique sur une longue ligne d'espaces)
+  const isTableSep = (l) => {
+    let t = l.trim();
+    if (t.startsWith("|")) t = t.slice(1);
+    if (t.endsWith("|")) t = t.slice(0, -1);
+    return t.split("|").every((c) => /^\s*:?-{3,}:?\s*$/.test(c));
+  };
   const isList = (l) => /^\s*(?:[-*]|\d+[.)])\s+/.test(l);
   const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => inline(c.trim().replace(/\\\|/g, "|")));
 
@@ -168,7 +213,14 @@ const ql = (quiz) => QL[quiz.language] || QL.en;
    {container, attempt, quiz} · "results:card" {card, q, attempt, quiz}.
    Pages : "index" {} · "course" {slug} · "themes" {slug, theme_id} · "take" {quiz_id, part} (formulaire d'une
    partie) · "results" {attempt_id} (partie déjà faite sur /q/<id>/<partie>, ou tentative précise sur /a/<id>).
-   Réservés (émis par d'autres modules) : "hint:used" {quiz_id, part, qid} (chat.js) · "chat:open" {context, prompt?}. */
+   Réservés (émis par d'autres modules) : "hint:used" {quiz_id, part, qid} (chat.js) · "chat:open" {context, prompt?}.
+   Points d'accroche de la fondation (schema.md, « Points d'accroche de l'interface ») : "take:update" {quiz, part,
+   questions, answered:Set<qid>, draft} (affichage du formulaire, puis à chaque réponse enregistrée : léger et
+   idempotent) · "results:update" {attempt, quiz, questions, job} (affichage de la correction, après chaque carte
+   rafraîchie et chaque relevé de la correction par Claude). Pages `take` et `attempt` : div.qlayout > div.qmain +
+   aside#qnav.qnav (vide, pour navigator.js). CQ.nav / CQ.h : accès aux données de navigation et aux aides ;
+   CQ.h.courseHead(c, tab) = l'en-tête d'une page de cours (retour, bannière d'archivage, titre, statistiques, onglets) :
+   les pages de modules (cheat sheet) l'utilisent pour ressembler aux pages Quizzes et Themes. */
 
 const PART_KEYS = { core: "core", concept: "core", deep: "deep", "deep-dive": "deep", approfondir: "deep", complet: "all", tout: "all", all: "all" };
 
@@ -186,7 +238,7 @@ const CQ = {
   PART_SLUG: { core: "concept", deep: "deep" },
   partKey: (s) => (typeof s === "string" && Object.hasOwn(PART_KEYS, s) ? PART_KEYS[s] : null),  // "core" | "deep" | "all" | null
   page: null,                                  // dernier {name, ctx} émis
-  h: { el, api, md, mdEl, mdInline, esc, toast, store, fmt, dateFr, duration, aid, words },
+  h: { el, api, md, mdEl, mdInline, plainTeX, esc, toast, store, fmt, dateFr, duration, aid, words, courseHead },
 };
 if (typeof window !== "undefined") window.CQ = CQ;
 
@@ -209,6 +261,7 @@ const quizUrl = (id) => `/q/${encodeURIComponent(id)}`;
 const partUrl = (id, k, params = null) => `${quizUrl(id)}/${CQ.PART_SLUG[k] || "concept"}${query(params)}`;
 const courseUrl = (slug) => `/c/${encodeURIComponent(slug)}`;
 const themesUrl = (slug, tid = null) => `${courseUrl(slug)}/themes${tid ? `/${encodeURIComponent(tid)}` : ""}`;
+const cheatsheetUrl = (slug) => `${courseUrl(slug)}/cheatsheet`;
 const attemptParts = (a) => (Array.isArray(a?.parts) && a.parts.length ? a.parts : PARTS);  // absent = les deux parties
 
 /* ?from= (ancien ?retour=) : seul un retour vers une page de thématique est accepté (il finit dans un href).
@@ -246,6 +299,87 @@ function hasDraft(id, k) {
   return store.keys(prefix).some((key) => key.endsWith(`:${k}`) && draftStarted(store.get(key)));
 }
 
+// ------------------------------------------------------------------ temps actif par quiz
+
+/* Temps actif d'une partie : temps passé PAGE DU FORMULAIRE OUVERTE, il s'arrête dès qu'on la quitte (navigation,
+   fermeture) et reprend au retour. Choix de l'utilisateur : aucune pause sur onglet masqué ni inactivité. Seule
+   protection : un pas de tick ne compte jamais plus de TICK_CAP_MS (veille de la machine : on ne perd rien de plus
+   de 2 min, on n'en gagne pas non plus).
+   Stockage : course-quiz:time:<quiz_id>:<core|deep> → {ms}, clé SÉPARÉE du brouillon (le brouillon n'existe qu'à la
+   première réponse et draftStarted() ignore le temps : ouvrir un quiz sans répondre ne doit pas faire apparaître
+   « draft in progress / Resume » sur sa carte). Effacée à l'envoi et par « Start over » ; la carte du quiz l'ajoute
+   au total. À l'envoi, la page transmet active_s (secondes) ; le serveur en fait duration_s + duration_kind "active". */
+const TIME_PREFIX = "course-quiz:time:";
+const TICK_CAP_MS = 120000;
+const SAVE_EVERY_MS = 5000;
+const ACTIVE_MAX_S = 86400;                     // comme quizlib.ACTIVE_MAX_S
+const LEGACY_MAX_S = 10800;                     // comme quizlib.LEGACY_MAX_S (3 h)
+const timeKey = (id, k) => `${TIME_PREFIX}${id}:${k}`;
+const finiteMs = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+/** Accumulateur de temps actif, pur : l'horloge (`now`) et le stockage (`load`, `save`) sont injectés.
+ *  start() lance le compte (l'écart avec l'arrêt précédent n'est jamais compté) ; tick() ajoute min(now − dernier
+ *  tick, capMs) et écrit (save) au plus toutes les `saveEveryMs` ; flush() = tick + écriture si la valeur a changé ;
+ *  stop() = flush puis arrêt ; discard() = arrêt définitif sans plus rien écrire (« Start over », envoi réussi, quiz
+ *  supprimé). ms() / seconds() : temps accumulé. Reprend à la valeur de load() (nombre de ms, sinon 0). */
+function createActiveClock({ now = Date.now, capMs = TICK_CAP_MS, saveEveryMs = SAVE_EVERY_MS, load = () => 0, save = () => {} } = {}) {
+  let ms = finiteMs(load());
+  let last = null;                              // instant du dernier tick ; null = à l'arrêt
+  let saved = ms;                               // dernière valeur écrite (ou lue)
+  let savedAt = 0;
+  let dead = false;
+  const write = (t) => {
+    savedAt = t;
+    if (!dead && ms !== saved) { saved = ms; save(ms); }
+  };
+  const clock = {
+    start() {
+      if (dead || last !== null) return clock;
+      last = savedAt = now();
+      return clock;
+    },
+    tick() {
+      if (dead || last === null) return ms;
+      const t = now();
+      if (t > last) ms += Math.min(t - last, capMs);   // horloge reculée : rien (jamais de temps négatif)
+      last = t;
+      if (saveEveryMs > 0 && t - savedAt >= saveEveryMs) write(t);
+      return ms;
+    },
+    flush() { clock.tick(); write(now()); return ms; },
+    stop() { clock.flush(); last = null; return ms; },
+    discard() { dead = true; last = null; return ms; },
+    ms: () => ms,
+    seconds: () => Math.round(ms / 1000),
+  };
+  return clock;
+}
+
+/** Un événement `storage` (déclenché dans les AUTRES onglets seulement) annonce-t-il que l'une des clés `keys` a été
+ *  effacée ? C'est le cas quand le même quiz est ouvert ailleurs et que la partie y est envoyée, recommencée ou
+ *  supprimée (ou quand le stockage est vidé : key === null). Pur (testé sous node). */
+function storageRemoved(e, keys) {
+  return !!e && e.newValue === null && (e.key === null || keys.includes(e.key));
+}
+
+/** Temps (secondes) d'une tentative à afficher, ou null : miroir de quizlib.attempt_time. `duration_kind: "active"` :
+ *  temps actif (borné à 24 h) ; tentative ancienne (durée mur-à-mur, onglet resté ouvert des jours) : seulement si ≤ 3 h. */
+function attemptTimeSeconds(att) {
+  const d = att && att.duration_s;
+  if (typeof d !== "number" || !Number.isFinite(d) || d < 0) return null;
+  const s = Math.round(d);
+  if (att.duration_kind === "active") return Math.min(s, ACTIVE_MAX_S);
+  return s <= LEGACY_MAX_S ? s : null;
+}
+
+/** Temps (secondes) mémorisé dans ce navigateur pour un quiz non soumis : somme des clés course-quiz:time:<id>:*. */
+function localTimeSeconds(id) {
+  return store.keys(`${TIME_PREFIX}${id}:`).reduce((sum, key) => sum + finiteMs((store.get(key) || {}).ms) / 1000, 0);
+}
+
+/** Temps total d'un quiz : tentatives envoyées (time_s de /api/stats) + parties en cours (localStorage). */
+const totalTimeSeconds = (serverS, localS) => finiteMs(serverS) + finiteMs(localS);
+
 // ------------------------------------------------------------------ maîtrise, progression
 
 /* Maîtrise d'un bloc {score, max, pending} : 100 · score / (max − pending), comme schema.md et stats.py ;
@@ -264,7 +398,18 @@ let LEVELS = { maitrise: 80, en_cours: 50 };     // remplacés par stats.levels 
 const tone = (p) => (typeof p !== "number" ? "n" : p >= LEVELS.maitrise ? "g" : p >= LEVELS.en_cours ? "a" : "r");
 const TONE_CLS = { g: "ok", a: "mid", r: "ko", n: "na" };
 const pctText = (p) => (typeof p === "number" ? `${fmt(p)}%` : "—");
-const minutes = (s) => (typeof s === "number" ? (s >= 3600 ? duration(s) : `${Math.max(1, Math.round(s / 60))} min`) : "—");
+/* Durée lisible : « < 1 min » sous la minute (arrondir au-dessus affichait « 1 min » pour 3 s), minutes entières jusqu'à 1 h, puis
+   « 1 h 30 ». */
+const minutes = (s) => {
+  if (typeof s !== "number") return "—";
+  if (s < 60) return "< 1 min";
+  // 59 min 30 s et plus s'arrondiraient à « 60 min » : on passe à l'heure (« 1 h 00 ») avant d'arrondir
+  return s >= 3570 ? duration(Math.max(s, 3600)) : `${Math.round(s / 60)} min`;
+};
+/* Libellé « ⏱ … total » d'un billet : rien sous SPENT_MIN_S (quiz ouvert puis refermé : quelques secondes ne disent rien), « < 1 min »
+   de 15 à 59 s, puis `minutes`. */
+const SPENT_MIN_S = 15;
+const spentLabel = (s) => (typeof s === "number" && s >= SPENT_MIN_S ? `⏱ ${minutes(s)} total` : null);
 const dayFr = (iso) => { const d = new Date(iso || ""); return isNaN(d) ? "—" : d.toLocaleDateString("en-GB", { day: "numeric", month: "long" }); };
 
 /* État d'une partie dans GET /api/stats : "non_commence" | "soumis" | "auto_corrige" | "corrige_claude". */
@@ -380,7 +525,7 @@ function renderSide(cur = CUR) {
           onclick: () => setArchived(c.slug, true) }, "⤓")),
       el("div", { class: "qlist" }, (c.quizzes || []).map((q) => {
         const n = partsDone(q);
-        return el("a", { class: `qitem${cur.quiz_id === q.id ? " cur" : ""}`, href: partUrl(q.id, nextPart(q)), title: q.title || q.label,
+        return el("a", { class: `qitem${cur.quiz_id === q.id ? " cur" : ""}`, "data-quiz-id": q.id, href: partUrl(q.id, nextPart(q)), title: q.title || q.label,
           "aria-current": cur.quiz_id === q.id ? "page" : null },
           el("b", {}, q.label), el("span", {}, shortTitle(q.title) || q.label),
           el("i", { class: n === 2 ? "full" : n === 1 ? "half" : "", title: ["no part done", "one part done", "both parts done"][n] }));
@@ -417,6 +562,107 @@ async function setArchived(slug, on) {
   await route();
 }
 
+// ------------------------------------------------------------------ suppression d'un quiz (clic droit)
+
+/* Clic droit sur un billet (.tk) ou un quiz de la barre latérale (.qitem) → « Open » / « Delete quiz… ». Le quiz n'est
+   pas supprimé : DELETE /api/quizzes/<id> déplace son dossier dans <cours>/quizzes/.trash/ (restaurable à la main, ou
+   par `quiz.py trash-restore`). Le menu passe par CQ.ui.contextMenu (un seul écouteur contextmenu global). */
+const TRASH_NOTE = "It will be moved to quizzes/.trash/ and can be restored by moving the folder back.";
+/* Un cours n'existe pour l'application que tant qu'il a un quiz (stats.py, /api/index) : supprimer le dernier le fait
+   disparaître, avec sa page et sa cheat sheet (cheatsheet.md reste sur le disque, intacte). */
+const LAST_QUIZ_NOTE = "This is the last quiz of this course: the course, its cheat sheet included, disappears from the app until the quiz is restored. The cheat sheet file itself stays on disk.";
+const isLastQuiz = (course) => ((course && course.quizzes) || []).length <= 1;
+
+/** La page affichée est-elle une page de ce quiz (formulaire, ou correction d'une de ses tentatives) ? Pur. */
+function pageIsQuiz(page, quizId) {
+  const ctx = (page && page.ctx) || {};
+  return ctx.quiz_id === quizId || (typeof ctx.attempt_id === "string" && ctx.attempt_id.startsWith(`${quizId}@`));
+}
+
+/** Oublie dans ce navigateur le brouillon (toutes révisions et parties) et le temps actif d'un quiz. */
+function forgetQuizLocal(id) {
+  for (const prefix of [`${DRAFT_PREFIX}${id}:`, `${TIME_PREFIX}${id}:`]) {
+    for (const key of store.keys(prefix)) store.del(key);
+  }
+}
+
+async function deleteQuiz(id) {
+  const found = NAV && NAV.byQuiz.get(id);
+  if (!found) return;
+  const [course, q] = found;
+  const n = Number(q.attempts) || 0;
+  // « non envoyées » : seulement des réponses (brouillon commencé). Un quiz ouvert puis refermé sans rien répondre ne laisse que sa
+  // clé de temps, qui n'est pas une réponse.
+  const unsent = PARTS.some((k) => hasDraft(id, k));
+  // Le DELETE part du bouton de la boîte, qui reste ouverte (boutons inactifs) jusqu'à la réponse : refermée dès le premier clic,
+  // elle laissait le second clic d'un double clic tomber sur la carte cliquable placée dessous. `request` est aussi ce que la suite
+  // attend : une boîte fermée par Échap pendant la requête ne doit pas faire croire au succès.
+  let request = null;
+  const sure = await CQ.ui.confirm({
+    title: "Move this quiz to the trash?",
+    body: [el("p", {}, el("b", {}, q.title || q.label)),
+      el("p", {}, n ? `It has ${n} attempt${n === 1 ? "" : "s"}, which move with it.` : "It has no attempts yet."),
+      el("p", {}, TRASH_NOTE),
+      ...(isLastQuiz(course) ? [el("p", {}, LAST_QUIZ_NOTE)] : []),
+      ...(unsent ? [el("p", {}, "Answers saved in this browser but not sent are discarded.")] : [])],
+    confirmLabel: "Move to trash", cancelLabel: "Cancel", danger: true,
+    onConfirm: () => { request = api("DELETE", `/api/quizzes/${encodeURIComponent(id)}`).then(() => null, (err) => err); return request; },
+  });
+  if (!sure) return;
+  const failure = await request;
+  if (failure) {
+    toast(`Couldn't move the quiz to the trash: ${failure.message}`, true);
+    // 404 : déjà déplacé (autre onglet, à la main) ; la carte et l'entrée de la barre latérale sont périmées, on les retire
+    if (failure.status === 404) {
+      try { await CQ.nav.reload(); if (["index", "course", "themes"].includes(CQ.page && CQ.page.name)) await CQ.nav.reroute(); } catch (_) { /* hors ligne : rien de plus à faire */ }
+    }
+    return;
+  }
+  const here = pageIsQuiz(CQ.page, id);
+  if (takeState && takeState.quiz && takeState.quiz.id === id) takeState.discard();   // avant d'effacer : rien ne réécrit
+  forgetQuizLocal(id);
+  toast("Quiz moved to trash");
+  if (here) history.replaceState(null, "", courseUrl(course.slug));                  // la page du quiz n'existe plus
+  try {
+    await CQ.nav.reload();
+  } catch (_) {
+    location.href = courseUrl(course.slug);
+    return;
+  }
+  // Dernier quiz du cours : le cours quitte la barre latérale (stats.py ne liste que les cours qui ont un quiz) et ses
+  // pages (/c/<slug>…) répondraient « Course not found » : retour à l'accueil.
+  const courseGone = !CQ.nav.findCourse(course.slug);
+  const onCourse = !!(CQ.page && CQ.page.ctx && CQ.page.ctx.slug === course.slug);    // page du cours, de ses thématiques, de sa cheat sheet
+  if (courseGone && (here || onCourse)) history.replaceState(null, "", "/");
+  // Seules les pages qui listent des quiz sont redessinées. Un formulaire, une correction d'un AUTRE quiz et la cheat
+  // sheet (texte en cours d'édition, pas encore enregistré) restent en place : la barre latérale suit déjà NAV.
+  const lists = ["index", "course", "themes"].includes(CQ.page && CQ.page.name);
+  if (here || (courseGone && onCourse) || lists) await CQ.nav.reroute();
+}
+
+/** Fournisseur CQ.ui.contextMenu : items d'un billet ou d'un quiz de la barre latérale, sinon null. */
+function quizMenuItems({ target }) {
+  const node = target && target.closest ? target.closest(".tk[data-quiz-id], .qitem[data-quiz-id]") : null;
+  const found = node && NAV && NAV.byQuiz.get(node.getAttribute("data-quiz-id"));
+  if (!found) return null;
+  const q = found[1];
+  // Sur un lien (entrée de la barre latérale, « Start → » / « Results → » d'un billet) ce menu remplace celui du navigateur :
+  // on y remet ses deux entrées utiles, sur l'adresse de CE lien.
+  const link = target.closest("a[href]");
+  const url = new URL(link ? link.getAttribute("href") : partUrl(q.id, nextPart(q)), location.href).href;
+  return [
+    { label: "Open", force: true, onSelect: () => { location.href = url; } },
+    ...(link ? [
+      { label: "Open in a new tab", force: true, onSelect: () => { window.open(url, "_blank", "noopener"); } },
+      { label: "Copy link address", force: true, onSelect: () => {
+        const copy = CQ.ui && CQ.ui.copy ? CQ.ui.copy(url) : Promise.resolve(false);
+        copy.then((ok) => toast(ok ? "Link copied." : "Copy failed.", !ok));
+      } },
+    ] : []),
+    { label: "Delete quiz…", danger: true, force: true, onSelect: () => { deleteQuiz(q.id); } },
+  ];
+}
+
 // ------------------------------------------------------------------ billets de quiz (accueil, page de cours)
 
 function ticket(c, q, withCourse) {
@@ -437,8 +683,9 @@ function ticket(c, q, withCourse) {
   };
   const wk = weekNum(q.label);
   const isWeek = /^W\d/i.test(String(q.label || ""));
+  const spent = totalTimeSeconds(q.time_s, localTimeSeconds(q.id));     // lu à l'affichage : pas de timer sur la carte
   const card = el("article", {
-    class: "tk", tabindex: "0", role: "link", "aria-label": `${shortTitle(q.title) || q.label}: open ${partName(nx)}`,
+    class: "tk", "data-quiz-id": q.id, tabindex: "0", role: "link", "aria-label": `${shortTitle(q.title) || q.label}: open ${partName(nx)}`,
     onclick: (e) => { if (!e.target.closest("a, button")) location.href = href; },
     onkeydown: (e) => { if (e.key === "Enter" && e.target === card) location.href = href; },
   },
@@ -450,6 +697,7 @@ function ticket(c, q, withCourse) {
     withCourse ? el("a", { class: "crs-tag", href: courseUrl(c.slug) }, c.name) : null,
     el("h3", {}, shortTitle(q.title) || q.label),
     el("div", { class: "meta" }, `${nQuestions(q.questions)} · ${ptsLabel(q.max_points)} · ≈ ${(q.parts?.core?.minutes || 0) + (q.parts?.deep?.minutes || 0)} min`),
+    spentLabel(spent) ? el("div", { class: "meta time", title: "time spent on this quiz, all attempts included" }, spentLabel(spent)) : null,
     line("core"), line("deep")));
   return card;
 }
@@ -504,9 +752,12 @@ async function viewHome(app) {
 
 // ------------------------------------------------------------------ page de cours (/c/<slug>) et thématiques
 
+/** En-tête d'un cours : TABLEAU de nœuds sans valeur vide (la bannière « archivé » et le bouton d'archivage sont
+    facultatifs). Un module qui l'étale dans replaceChildren(...) ne doit jamais recevoir de null : replaceChildren le
+    convertit en texte « null » (el() les filtre, pas replaceChildren). */
 function courseHead(c, tab) {
   const done = (c.quizzes || []).reduce((s, q) => s + partsDone(q), 0);
-  const archived = NAV.archived.has(c.slug);
+  const archived = !!NAV && NAV.archived.has(c.slug);
   const m = c.mastery || {};
   return [
     back("/", "Home"),
@@ -524,8 +775,17 @@ function courseHead(c, tab) {
       archived ? null : el("button", { class: "btn ghost", type: "button", onclick: () => setArchived(c.slug, true) }, "⤓ Archive course")),
     el("nav", { class: "pills", "aria-label": "Course sections" },
       el("a", { class: tab === "quiz" ? "on" : "", href: courseUrl(c.slug), "aria-current": tab === "quiz" ? "page" : null }, "Quizzes"),
-      el("a", { class: tab === "themes" ? "on" : "", href: themesUrl(c.slug), "aria-current": tab === "themes" ? "page" : null }, "Themes")),
-  ];
+      el("a", { class: tab === "themes" ? "on" : "", href: themesUrl(c.slug), "aria-current": tab === "themes" ? "page" : null }, "Themes"),
+      el("a", { class: tab === "cheatsheet" ? "on" : "", href: cheatsheetUrl(c.slug), "aria-current": tab === "cheatsheet" ? "page" : null }, "Cheat sheet")),
+  ].filter(Boolean);
+}
+
+/* Page /c/<slug>/cheatsheet quand aucun module ne l'a enregistrée (cheatsheet.js absent ou en erreur). */
+function viewCheatsheetFallback(app, slug) {
+  const c = findCourse(slug);
+  if (!c) return courseMissing(app, slug);
+  document.title = `Cheat sheet — ${c.name}`;
+  app.replaceChildren(pageEl(...courseHead(c, "cheatsheet"), el("div", { class: "empty" }, "The cheat sheet is not available yet.")));
 }
 
 function courseMissing(app, slug) {
@@ -766,6 +1026,20 @@ async function viewQuiz(app, id, k, { fresh = false, retour = null } = {}) {
   return { name: "take", ctx: { quiz_id: id, part: k } };
 }
 
+// ------------------------------------------------------------------ mise en page à deux colonnes
+
+/** Ids des questions de `questions` qui ont une réponse dans `answers` (Set). Pur. */
+function answeredIds(questions, answers) {
+  return new Set((questions || []).filter((q) => isAnswered(q, (answers || {})[q.id])).map((q) => q.id));
+}
+
+/* Contenu d'une page de quiz (formulaire ou correction) : div.qlayout > div.qmain (la page) + aside#qnav.qnav, vide,
+   où navigator.js dessine la vue de navigation des questions. Sans contenu, la colonne n'existe pas (style.css). */
+function qlayout(nodes) {
+  return el("div", { class: "qlayout" }, el("div", { class: "qmain" }, ...nodes),
+    el("aside", { class: "qnav", id: "qnav", "aria-label": "Quiz navigation" }));
+}
+
 // ------------------------------------------------------------------ formulaire d'une partie
 
 function renderForm(app, quiz, k, { fresh, keep, retour }) {
@@ -777,10 +1051,44 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
   const resumed = draftStarted(draft);
   if (!resumed) draft = { started_at: new Date().toISOString(), answers: {}, hints: {} };  // chrono : dès la première réponse enregistrée
   draft.hints = draft.hints && typeof draft.hints === "object" ? draft.hints : {};
-  const persist = () => store.set(key, draft);
+  let gone = false;                                    // la partie a été envoyée, recommencée ou supprimée dans un autre onglet
+  const persist = () => { if (!gone) store.set(key, draft); };
   let saveT = null;                                    // remis à null dès que l'écriture est faite
   const flush = () => { if (saveT === null) return; clearTimeout(saveT); saveT = null; persist(); };
-  const stopSaving = () => { clearTimeout(saveT); saveT = null; window.onpagehide = null; };  // avant d'effacer le brouillon
+  // Chrono : temps actif de la partie, clé séparée du brouillon (voir « temps actif par quiz »). Écrit toutes les ~5 s,
+  // à chaque masquage de l'onglet et en quittant la page ; arrêté (pagehide) tant que la page est hors écran.
+  const tkey = timeKey(quiz.id, k);
+  const clock = createActiveClock({ load: () => (store.get(tkey) || {}).ms, save: (ms) => store.set(tkey, { ms }) });
+  const onHide = () => clock.stop();
+  const onShow = (e) => { if (e.persisted) clock.start(); };                          // retour depuis le cache avant/arrière
+  const onVisibility = () => { if (document.visibilityState === "hidden") clock.flush(); };   // écrit, ne met PAS en pause
+  const onUnload = () => clock.flush();
+  /* Même partie ouverte dans deux onglets : si l'autre l'envoie, la recommence ou si le quiz est supprimé, il efface le
+     brouillon et le chrono du stockage (partagé). Cet onglet ne doit plus rien y réécrire : sinon un chrono « fantôme »
+     (déjà compté dans la tentative envoyée) ou un brouillon réapparaîtrait au tick suivant et fausserait le total de la
+     carte et le chrono d'un Retake. Il garde ses réponses à l'écran, mais n'enregistre plus. */
+  const onStorage = (e) => {
+    if (gone || !storageRemoved(e, [key, tkey])) return;
+    gone = true;
+    clearTimeout(saveT); saveT = null;
+    window.onpagehide = null;
+    clock.discard();
+    toast("This part was submitted, restarted or deleted in another tab: your answers here are no longer saved in this browser.", true);
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener("pagehide", onHide);
+  window.addEventListener("pageshow", onShow);
+  window.addEventListener("beforeunload", onUnload);
+  document.addEventListener("visibilitychange", onVisibility);
+  const unhook = () => {
+    window.removeEventListener("pagehide", onHide);
+    window.removeEventListener("pageshow", onShow);
+    window.removeEventListener("beforeunload", onUnload);
+    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("storage", onStorage);
+  };
+  // avant d'effacer le brouillon ou le temps : plus aucune écriture différée (brouillon, onpagehide, chrono)
+  const stopSaving = () => { clearTimeout(saveT); saveT = null; window.onpagehide = null; clock.discard(); unhook(); };
   const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { saveT = null; persist(); }, 250); disarm(); updateProgress(); };
   const setAns = (qid, patch) => {
     draft.answers[qid] = { ...(draft.answers[qid] || {}), ...patch };
@@ -799,14 +1107,14 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
   });
   const p = (quiz.parts || []).find((x) => x.key === k) || {};
   const progress = el("span", { class: "progress" });
-  const timer = el("span", { class: "timer", title: "time since your first answer / estimated time" });
+  const timer = el("span", { class: "timer", title: "time spent on this part while this page is open / estimated time" });
   const submit = el("button", { class: "btn solid", type: "button", onclick: doSubmit, disabled: !questions.length }, `Submit ${partName(k)}`);
   const restart = el("button", { class: "btn ghost small", type: "button", onclick: () => {
     // stopSaving() d'abord : sinon l'enregistrement différé (ou onpagehide) réécrit le brouillon après store.del
-    if (confirm(`Clear all your answers in ${partName(k)} and reset the timer?`)) { stopSaving(); store.del(key); location.reload(); }
+    if (confirm(`Clear all your answers in ${partName(k)} and reset the timer?`)) { stopSaving(); store.del(key); store.del(tkey); location.reload(); }
   } }, "Start over");
 
-  app.replaceChildren(el("div", { class: `page take part-${k}` }, ...quizHead(quiz, k, keep, retour),
+  app.replaceChildren(el("div", { class: `page take part-${k} has-qnav` }, qlayout([...quizHead(quiz, k, keep, retour),
     fresh ? el("div", { class: "blank" }, el("span", {}, "↻ ", el("b", {}, "New attempt"),
       ": your previous results stay in your history; this attempt replaces them once you submit it."),
     el("span", { class: "grow" }), el("a", { class: "btn ghost small", href: partUrl(quiz.id, k, keep) }, "See your results")) : null,
@@ -814,10 +1122,12 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     resumed ? el("p", { class: "draft-note" }, "Draft resumed: your answers stay saved in this browser until you submit.", restart) : null,
     questions.length ? null : el("div", { class: "empty" }, "No questions in this part."),
     ...nodes,
-    el("div", { class: "submitbar" }, progress, timer, el("span", { class: "grow" }), submit)));
+    el("div", { class: "submitbar" }, progress, timer, el("span", { class: "grow" }), submit)])));
 
   takeState = {
     quiz, part: k, draft, questions, persist, flush,
+    leave() { clock.stop(); unhook(); },               // route() : on quitte le formulaire, le dernier temps est écrit
+    discard() { stopSaving(); clearInterval(route._iv); },   // quiz supprimé : ni brouillon ni temps ne doivent revenir
     showHint(qid, n) {
       const badge = cards.get(qid)?.querySelector(".hint-count");
       if (badge) { badge.textContent = `💡 ×${n}`; badge.hidden = false; }
@@ -827,17 +1137,22 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
   if (window.katex === undefined) toast("KaTeX didn't load: formulas are shown as raw TeX.", true);
 
   const est = sum.minutes ?? 0;
-  const tick = () => {
-    const s = Math.max(0, Math.floor((Date.now() - new Date(draft.started_at)) / 1000));
+  const paintTimer = () => {
+    const s = clock.seconds();
     timer.textContent = `⏱ ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} / ≈ ${est} min`;
   };
-  tick();
+  const tick = () => { clock.tick(); paintTimer(); };
+  clock.start();
+  paintTimer();
   clearInterval(route._iv);
   route._iv = setInterval(tick, 1000);
 
+  /* Compteur « n / N answered », puis hook take:update (affichage initial, puis chaque réponse enregistrée : à chaque
+     frappe d'une réponse rédigée, donc les écouteurs doivent être légers et idempotents). */
   function updateProgress() {
-    const n = questions.filter((q) => isAnswered(q, draft.answers[q.id])).length;
-    progress.textContent = `${n} / ${questions.length} answered`;
+    const answered = answeredIds(questions, draft.answers);
+    progress.textContent = `${answered.size} / ${questions.length} answered`;
+    CQ.emit("take:update", { quiz, part: k, questions, answered, draft });
   }
   updateProgress();
 
@@ -872,10 +1187,13 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     const answers = Object.fromEntries(Object.entries(draft.answers).filter(([qid]) => ids.has(qid)));
     const hints = Object.fromEntries(Object.entries(draft.hints || {}).filter(([qid, n]) => ids.has(qid) && Number.isInteger(n) && n > 0));
     try {
+      clock.tick();
       const res = await api("POST", `/api/quizzes/${encodeURIComponent(quiz.id)}/attempts`,
-        { started_at: draft.started_at, quiz_revision: quiz.revision, answers, parts: [k], hints });
+        { started_at: draft.started_at, active_s: Math.min(clock.seconds(), ACTIVE_MAX_S), quiz_revision: quiz.revision,
+          answers, parts: [k], hints });
       stopSaving();
       store.del(key);
+      store.del(tkey);
       clearInterval(route._iv);
       takeState = null;
       // une tentative sans aucune réponse n'est pas retenue par stats.py : on l'affiche alors directement
@@ -946,7 +1264,9 @@ function questionInput(q, a, setAns, L, hints = 0) {
 
 const GRADE_POLL_MS = 1200;
 const gradingActive = (job) => ["queued", "running"].includes(job?.state);
-const gradeSig = (g) => JSON.stringify([g?.result, g?.claude?.criteria, g?.claude?.feedback]);
+/* Signature d'une note : la carte n'est remplacée que si elle change. `partial` (demi-points) y est : une note qui
+   n'arrive que sous forme de crédit partiel doit aussi rafraîchir la carte. */
+const gradeSig = (g) => JSON.stringify([g?.result, g?.claude?.criteria, g?.claude?.partial, g?.claude?.feedback]);
 
 function renderAttempt(app, data, view) {
   clearTimeout(renderAttempt._poll);
@@ -975,7 +1295,8 @@ function renderAttempt(app, data, view) {
   /* réponses rédigées pas encore notées par Claude */
   const waiting = () => questions.filter((q) => (st.data.attempt.grading[q.id]?.result?.pending || 0) > 0);
 
-  const makeCard = (q) => resultCard(q, st.data.attempt, L, { hints: hints[q.id], themeLink: themeLink(q), job: st.job });
+  const makeCard = (q) => resultCard(q, st.data.attempt, L, { hints: hints[q.id], themeLink: themeLink(q), job: st.job,
+    contentStyle: quiz.content_style });
 
   const nodes = [...view.head(st.job), scoreBox, view.note || null, status,
     data.quiz_changed ? el("p", { class: "notice warn" }, `The quiz has changed since this attempt${
@@ -997,12 +1318,18 @@ function renderAttempt(app, data, view) {
   }
   nodes.push(bar);
   if (view.foot) nodes.push(view.foot());
-  const page = el("div", { class: "page attempt" }, ...nodes);
+  const page = el("div", { class: "page attempt has-qnav" }, qlayout(nodes));
   app.replaceChildren(page);
   paintScore();
   paintGrading();
   CQ.emit("results:summary", { container: summary, attempt: st.data.attempt, quiz });
   for (const [qid, card] of cards) CQ.emit("results:card", { card, q: byId.get(qid), attempt: st.data.attempt, quiz });
+  notify();
+
+  /* Hook results:update : la tentative, la carte ou la correction par Claude ont changé (légers et idempotents). */
+  function notify() {
+    CQ.emit("results:update", { attempt: st.data.attempt, quiz, questions, job: st.job });
+  }
 
   function refreshCard(qid) {
     const old = cards.get(qid);
@@ -1012,6 +1339,7 @@ function renderAttempt(app, data, view) {
     old.replaceWith(fresh);
     cards.set(qid, fresh);
     CQ.emit("results:card", { card: fresh, q, attempt: st.data.attempt, quiz });
+    notify();
   }
 
   function paintScore() {
@@ -1019,10 +1347,11 @@ function renderAttempt(app, data, view) {
     const t = attempt.totals || {};
     const byPart = t.by_part || {};
     const m = single && byPart[single] ? mastery(byPart[single]) : mastery({ score: t.score, max: t.max, pending: t.pending_points });
+    const attemptTime = attemptTimeSeconds(attempt);
     const note = [
       m.graded > 0 ? `${fmt(m.score)} / ${ptsLabel(m.graded)}${m.pending ? " graded" : ""}` : null,
       m.pending > 0 ? `${ptsLabel(m.pending)} pending` : null,
-      minutes(attempt.duration_s),
+      attemptTime === null ? null : minutes(attemptTime),          // ancienne durée mur-à-mur > 3 h : non affichée
       `taken ${dayFr(attempt.submitted_at)}`,
       single && attemptParts(attempt).length > 1 ? "whole quiz taken at once" : null,
     ].filter(Boolean).join(" · ");
@@ -1033,7 +1362,8 @@ function renderAttempt(app, data, view) {
         : "score on graded points (pending points don't count)" },
         typeof m.percent === "number" ? pctText(m.percent) : "pending", live ? el("small", { class: "live" }, "provisional") : null),
       el("span", { class: "score-note" }, note), el("span", { class: "grow" }),
-      view.again ? el("a", { class: "btn solid", href: view.again }, draftNext ? "↻ Resume your new attempt" : "↻ Retake the quiz") : null);
+      // pas de null dans replaceChildren : il s'afficherait comme le texte « null » (tentative des deux parties : pas de « Retake »)
+      ...(view.again ? [el("a", { class: "btn solid", href: view.again }, draftNext ? "↻ Resume your new attempt" : "↻ Retake the quiz")] : []));
     for (const [k, small] of partHeads) {
       const pm = byPart[k] ? mastery(byPart[k]) : null;
       small.className = pm ? TONE_CLS[tone(pm.percent)] : "";
@@ -1105,6 +1435,7 @@ function renderAttempt(app, data, view) {
       paintScore();
       paintGrading();
       refreshPills();
+      notify();
     } catch (err) {
       btn.disabled = false;
       toast(`Couldn't start grading: ${err.message}`, true);
@@ -1134,6 +1465,7 @@ function renderAttempt(app, data, view) {
     }
     paintScore();
     paintGrading();
+    notify();
   }
 
   function refreshPills() {
@@ -1175,9 +1507,105 @@ function toggleDrawer(e) {
   t.setAttribute("aria-expanded", String(open));
 }
 
+// ------------------------------------------------------------------ carte de correction : fonctions pures
+
+/** QCM corrigé : une ligne par option, dans l'ordre du quiz. Pur.
+    verdict : "hit" cochée et juste · "wrong" cochée et fausse · "miss" juste mais non cochée · "ok" fausse et non cochée
+    (bien laissée vide : neutre). `correct` = l'option est une bonne réponse (l'étiquette Vrai / Faux de la carte). */
+function optionRows(q, answer) {
+  if (!q || (q.type !== "single" && q.type !== "multi")) return [];
+  const a = answer || {};
+  const picked = new Set(q.type === "single" ? (a.choice ? [a.choice] : []) : Array.isArray(a.choices) ? a.choices : []);
+  const key = new Set([].concat(q.answer?.correct ?? []));
+  return (q.options || []).map((o) => {
+    const chosen = picked.has(o.id);
+    const correct = key.has(o.id);
+    return { id: o.id, text: o.text, chosen, correct, verdict: chosen ? (correct ? "hit" : "wrong") : correct ? "miss" : "ok" };
+  });
+}
+
+/** Texte lu par un lecteur d'écran pour une ligne de QCM (la couleur ne suffit pas). Pur. */
+function optionSrText(row) {
+  return `${row.chosen ? "chosen" : "not chosen"}, ${row.correct ? "correct" : "incorrect"}${row.verdict === "miss" ? " (missed)" : ""}`;
+}
+
+/** Crédit partiel valide : un nombre dans ]0,1[, sinon null. */
+const partialCredit = (v) => (typeof v === "number" && v > 0 && v < 1 ? v : null);
+const isPlainObject = (o) => !!o && typeof o === "object" && !Array.isArray(o);
+
+/** Crédit de chaque critère d'un barème ({id: 0..1}) ; null tant que rien n'est noté. Pur.
+    g = couches de la question. Sources, dans l'ordre : claude.criteria (critères pleins) + claude.partial (demi-points,
+    contrat §1 : {id: 0.5}), sinon self.criteria (anciennes tentatives, jamais de partial), sinon result.rubric_credit.
+    Un critère à la fois plein et partiel compte pour plein ; un partial hors de ]0,1[ est ignoré (0). */
+function rubricCredits(g, rubric) {
+  const ids = (rubric || []).map((r) => r.id);
+  const claude = g?.claude || {};
+  const own = (o, k) => (isPlainObject(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+  let full = null;
+  let partial = null;
+  if (Array.isArray(claude.criteria)) { full = new Set(claude.criteria); partial = claude.partial; }
+  else if (g?.result?.rubric_by === "self" && Array.isArray(g?.self?.criteria)) full = new Set(g.self.criteria);
+  if (full) return Object.fromEntries(ids.map((id) => [id, full.has(id) ? 1 : partialCredit(own(partial, id)) ?? 0]));
+  const rc = g?.result?.rubric_credit;
+  if (isPlainObject(rc) && Object.values(rc).every((v) => typeof v === "number" && v >= 0 && v <= 1)) {
+    return Object.fromEntries(ids.map((id) => [id, own(rc, id) ?? 0]));
+  }
+  return null;
+}
+
+/** Lignes de critères d'une réponse rédigée. Pur.
+    mark : "ok" (✓ plein) · "half" (½ partiel) · "ko" (✗ 0) · "na" (○ pas encore noté) ; pts = « 2 pts », « 1 / 2 pts »
+    (partiel) ou « 0 / 2 pts » (raté). Sans `partial`, le résultat est celui d'avant les demi-points. */
+function rubricRows(g, rubric) {
+  const credits = rubricCredits(g, rubric);
+  return (rubric || []).map((r) => {
+    const points = Number(r.points) || 0;
+    const credit = credits ? credits[r.id] ?? 0 : null;
+    const mark = credit === null ? "na" : credit >= 1 ? "ok" : credit > 0 ? "half" : "ko";
+    const earned = credit === null ? null : Math.round(points * credit * 100) / 100;
+    return { id: r.id, criterion: r.criterion, points, credit, mark, earned,
+      glyph: { ok: "✓", ko: "✗", na: "○" }[mark] || (credit === 0.5 ? "½" : "◐"),
+      pts: mark === "ok" || mark === "na" ? ptsLabel(points) : `${fmt(earned)} / ${ptsLabel(points)}` };
+  });
+}
+
+/** Où va le texte de correction d'une question à barème : "direct" (quiz content_style 2 : l'explication est la
+    correction complète, affichée sans tiroir) · "drawer" (ancien quiz : réponse modèle + explication repliées) · "none". Pur. */
+function correctionMode(q, contentStyle) {
+  const holder = (q?.type === "tf" ? q.answer?.justify : q?.answer) || {};
+  if (contentStyle === 2 && q?.explanation) return "direct";
+  return holder.model_answer || q?.explanation ? "drawer" : "none";
+}
+
+/** Lecture d'écran des marques ✓ ½ ✗ ○ (les glyphes seuls ne sont pas fiables). */
+const TICK_LABEL = { ok: "correct", half: "half credit", ko: "incorrect", na: "not graded yet" };
+
+/** QCM en correction : TOUTES les options avec ta réponse (case ou radio en lecture seule), l'étiquette Vrai / Faux
+    (= l'option est une bonne réponse ou non), la couleur du résultat et le retour de l'option, sans tiroir. */
+function optionList(q, a, L) {
+  const fb = q.option_feedback || {};
+  const rows = optionRows(q, a);
+  const mine = q.type === "single" ? (a.choice ? 1 : 0) : (a.choices || []).length;
+  const list = el("div", { class: `opt-list ${q.type === "single" ? "radio" : "check"}`, role: "list", "aria-label": "Options and correction" },
+    rows.map((r) => el("div", { class: `opt-row opt-${r.verdict}`, role: "listitem" },
+      el("span", { class: "sr-only" }, `${optionSrText(r)}. `),
+      el("span", { class: "opt-box", "aria-hidden": "true" }),
+      el("div", { class: "opt-body" },
+        el("div", { class: "opt-text" }, el("b", {}, `${r.id}) `), el("span", { class: "md", html: mdInline(r.text) })),
+        fb[r.id] ? el("div", { class: "opt-fb md", html: mdInline(fb[r.id]) }) : null),
+      el("span", { class: "opt-side", "aria-hidden": "true" },
+        r.verdict === "miss" ? el("span", { class: "opt-tag" }, "missed") : null,
+        el("span", { class: `opt-truth ${r.correct ? "t" : "f"}` }, r.correct ? L.t : L.f)))));
+  return el("div", { class: "a a-opts" }, el("div", { class: "l" }, "Your answer"),
+    mine ? null : el("div", { class: "muted" }, "No answer."), list,
+    el("p", { class: "opt-legend" }, el("b", {}, L.t), " = a correct option · ", el("b", {}, L.f), " = not a correct option"));
+}
+
 /* Carte d'une question corrigée : ta réponse, puis la correction en deux segments. Barre violette : le texte écrit
    par Claude (retour, ou attente pendant la correction). Barre sauge : la correction fixe (verdict attendu, barème
-   ✓/✗, bonne réponse, explication ; réponse modèle repliée). Les points sont en haut à droite. opts : {hints, themeLink, job}. */
+   ✓ / ½ / ✗, explication ; réponse modèle repliée sur les anciens quiz). QCM : toutes les options, avec ta réponse,
+   Vrai / Faux et le retour de chaque option (optionList). Les points sont en haut à droite.
+   opts : {hints, themeLink, job, contentStyle} ; contentStyle = quiz.content_style (2 : l'explication est la correction complète). */
 function resultCard(q, attempt, L, opts = {}) {
   const a = attempt.answers[q.id] || {};
   const g = attempt.grading[q.id] || {};
@@ -1200,24 +1628,21 @@ function resultCard(q, attempt, L, opts = {}) {
   if (q.context) card.append(mdEl(q.context, "md ctx"));
   card.append(mdEl(q.prompt, "md q"));
 
-  const optLine = (id) => {
-    const o = (q.options || []).find((x) => x.id === id);
-    return el("span", {}, el("b", {}, `${id}) `), o ? el("span", { class: "md", html: mdInline(o.text) }) : null);
-  };
   const none = (txt = "No answer.") => el("div", { class: "muted" }, txt);
 
-  // ta réponse
-  const yours = el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"));
-  const chosen = q.type === "single" ? (a.choice ? [a.choice] : []) : q.type === "multi" ? a.choices || [] : [];
-  if (q.type === "single" || q.type === "multi") yours.append(...(chosen.length ? chosen.map((id) => el("div", {}, optLine(id))) : [none()]));
-  else if (q.type === "tf") {
-    yours.append(typeof a.value === "boolean" ? el("div", {}, el("b", {}, a.value ? L.t : L.f)) : none());
-    // quiz complet (correction) : la justification attendue est décrite dans answer.justify
-    const just = String(a.text || "").trim();
-    if ((q.justify || ans.justify) && (just || typeof a.value === "boolean")) yours.append(just ? el("div", { class: "user-text" }, a.text) : none("No justification."));
-  } else if (q.type === "numeric") yours.append(a.raw ? el("div", {}, `${a.raw}${q.unit ? ` ${q.unit}` : ""}`) : none());
-  else if (q.type === "open") yours.append(String(a.text || "").trim() ? el("div", { class: "user-text" }, a.text) : none("No answer (0 pts)."));
-  card.append(yours);
+  // ta réponse (QCM : la liste complète des options tient lieu de réponse)
+  if (q.type === "single" || q.type === "multi") card.append(optionList(q, a, L));
+  else {
+    const yours = el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"));
+    if (q.type === "tf") {
+      yours.append(typeof a.value === "boolean" ? el("div", {}, el("b", {}, a.value ? L.t : L.f)) : none());
+      // quiz complet (correction) : la justification attendue est décrite dans answer.justify
+      const just = String(a.text || "").trim();
+      if ((q.justify || ans.justify) && (just || typeof a.value === "boolean")) yours.append(just ? el("div", { class: "user-text" }, a.text) : none("No justification."));
+    } else if (q.type === "numeric") yours.append(a.raw ? el("div", {}, `${a.raw}${q.unit ? ` ${q.unit}` : ""}`) : none());
+    else if (q.type === "open") yours.append(String(a.text || "").trim() ? el("div", { class: "user-text" }, a.text) : none("No answer (0 pts)."));
+    card.append(yours);
+  }
 
   const corr = el("div", { class: "corr" });
   const text = String(a.text || "").trim();
@@ -1233,8 +1658,9 @@ function resultCard(q, attempt, L, opts = {}) {
 
   // barre sauge : la correction fixe
   const fix = el("div", { class: "sg sg-fix" });
-  const line = (mark, content, pts = null) => el("div", { class: `k${mark === "ko" ? " miss" : ""}${mark === "na" ? " todo" : ""}` },
-    el("span", { class: `tick ${mark}` }, { ok: "✓", ko: "✗", na: "○" }[mark]), content, pts ? el("span", { class: "cp" }, pts) : null);
+  const line = (mark, content, pts = null, glyph = null) => el("div", { class: `k${mark === "ko" ? " miss" : ""}${mark === "na" ? " todo" : ""}${mark === "half" ? " half" : ""}` },
+    el("span", { class: `tick ${mark}`, role: "img", "aria-label": TICK_LABEL[mark] }, glyph || { ok: "✓", ko: "✗", na: "○" }[mark]),
+    content, pts ? el("span", { class: "cp" }, pts) : null);
   const lines = [];
   if (q.type === "tf") {
     const ok = typeof a.value === "boolean" && a.value === ans.value;
@@ -1243,24 +1669,12 @@ function resultCard(q, attempt, L, opts = {}) {
       vp ? `${ok ? "" : "0 / "}${ptsLabel(vp)}` : null));
   }
   if (rubric.length) {
-    const crit = Array.isArray(claude.criteria) ? new Set(claude.criteria)
-      : res.rubric_by === "self" && Array.isArray(g.self?.criteria) ? new Set(g.self.criteria) : null;
     if (res.rubric_by === "cap") lines.push(el("p", { class: "cap-note" }, "Wrong verdict: the justification earns no points."));
     else if (text) {
-      for (const r of rubric) {
-        const m = crit ? (crit.has(r.id) ? "ok" : "ko") : "na";
-        lines.push(line(m, el("span", { class: "md", html: mdInline(r.criterion) }), `${m === "ko" ? "0 / " : ""}${ptsLabel(r.points)}`));
-      }
+      for (const r of rubricRows(g, rubric)) lines.push(line(r.mark, el("span", { class: "md", html: mdInline(r.criterion) }), r.pts, r.glyph));
     }
   }
-  if (q.type === "single" || q.type === "multi") {
-    const correct = q.type === "single" ? [ans.correct] : ans.correct || [];
-    const fb = q.option_feedback || {};
-    if (ratio < 0.999) lines.push(...correct.map((id) => line("ok", optLine(id))));
-    for (const id of chosen) {
-      if (!correct.includes(id) && fb[id]) lines.push(line("ko", el("span", {}, el("b", {}, `${id}) `), el("span", { class: "md", html: mdInline(fb[id]) }))));
-    }
-  } else if (q.type === "numeric") {
+  if (q.type === "numeric") {
     const ok = g.auto?.correct;
     const tol = ans.tolerance ? ` ± ${fmt(ans.tolerance)}${ans.relative ? " × |value|" : ""}` : "";
     lines.push(line(ok ? "ok" : "ko", el("span", {}, "Expected: ", el("b", {}, `${fmt(ans.value)}${tol}${ans.unit ? ` ${ans.unit}` : ""}`))));
@@ -1270,26 +1684,27 @@ function resultCard(q, attempt, L, opts = {}) {
 
   const holder = (q.type === "tf" ? ans.justify : ans) || {};
   if (rubric.length) {
-    // réponse modèle et explication : repliées
-    const inner = [holder.model_answer ? mdEl(holder.model_answer, "md model") : null, q.explanation ? mdEl(q.explanation, "md expl") : null].filter(Boolean);
-    if (inner.length) fix.append(drawer(holder.model_answer ? "Model answer" : "Explanation", ...inner));
-  } else {
-    if (q.explanation) fix.append(mdEl(q.explanation, "md expl"));
-    if (q.type === "single" || q.type === "multi") {
-      const others = Object.entries(q.option_feedback || {}).filter(([id]) => !chosen.includes(id));
-      if (others.length) fix.append(drawer("Why the other options are wrong",
-        el("ul", { class: "oth" }, others.map(([id, v]) => el("li", {}, el("b", {}, `${id}) `), el("span", { html: mdInline(v) }))))));
+    const mode = correctionMode(q, opts.contentStyle);
+    if (mode === "direct") {
+      // content_style 2 : l'explication est la correction complète (tous les critères, tous les points de la réponse modèle)
+      fix.append(el("div", { class: "sg-label" }, "Correction"), mdEl(q.explanation, "md expl"));
+    } else if (mode === "drawer") {
+      // ancien quiz : réponse modèle et explication, repliées
+      const inner = [holder.model_answer ? mdEl(holder.model_answer, "md model") : null, q.explanation ? mdEl(q.explanation, "md expl") : null].filter(Boolean);
+      fix.append(drawer(holder.model_answer ? "Model answer" : "Explanation", ...inner));
     }
-  }
+  } else if (q.explanation) fix.append(mdEl(q.explanation, "md expl"));
   if (fix.childNodes.length) corr.append(fix);
   card.append(corr);
 
   const ref = q.source_ref || {};
   const heads = [].concat(ref.heading || []);
-  if (heads.length || opts.themeLink) {
+  if (heads.length || ref.pages || opts.themeLink) {
     card.append(el("p", { class: "src" },
       opts.themeLink ? el("span", {}, "Theme: ", opts.themeLink) : null,
-      heads.length ? el("span", {}, `Reread: ${heads.join("; ")}${ref.pages ? ` (${ref.pages})` : ""}`) : null));
+      // .reread : repli texte, remplacé par des pastilles cliquables vers les slides par slides.js (hook results:card) ;
+      // des pages sans titre (« Reread: p3–4 ») s'affichent aussi
+      heads.length || ref.pages ? el("span", { class: "reread" }, `Reread: ${heads.map(plainTeX).join("; ")}${ref.pages ? (heads.length ? ` (${ref.pages})` : ref.pages) : ""}`) : null));
   }
   return card;
 }
@@ -1316,6 +1731,21 @@ async function viewAttempt(app, attemptId) {
   });
 }
 
+// ------------------------------------------------------------------ accès pour les modules (CQ.nav, CQ.h)
+
+/* Posés ici, et non dans le littéral de CQ, parce que partUrl, courseUrl… sont des `const` déclarés plus bas que lui
+   (zone morte temporelle). Disponibles avant le routage : les modules (scripts defer suivants) les lisent au chargement. */
+CQ.nav = {
+  get: () => NAV,                                           // {stats, courses, byQuiz, archived} ; null avant le 1er chargement
+  courseUrl, themesUrl, quizUrl, partUrl, cheatsheetUrl,
+  findCourse: (slug) => (NAV ? findCourse(slug) : null),
+  courseOfQuiz: (quizId) => (NAV && NAV.byQuiz.get(quizId)) || null,   // [course, quiz] ou null
+  setCur,                                                   // met un cours / quiz en avant : {slug, quiz_id}
+  async reload() { await loadNav(true); renderSide(CUR); CQ.emit("nav:reload", NAV); return NAV; },   // « nav:reload » : une page qui garde son état (cheat sheet) remet son en-tête à jour
+  reroute: () => route(),                                   // réaffiche la page courante
+};
+Object.assign(CQ.h, { partUrl, courseUrl, ptsLabel, shortTitle, rubricOf, isAnswered });
+
 // ------------------------------------------------------------------ routeur
 
 function customRoute(parts) {
@@ -1331,6 +1761,7 @@ async function route() {
   const app = $("#app");
   clearInterval(route._iv);
   clearTimeout(renderAttempt._poll);
+  takeState?.leave?.();                                 // formulaire quitté : dernier temps actif écrit, écouteurs retirés
   takeState = null;
   window.onbeforeunload = null;
   window.onpagehide = null;
@@ -1343,10 +1774,17 @@ async function route() {
     await loadNav();
     const custom = customRoute(parts);
     if (custom) {
-      CUR = {};
-      renderSide(CUR);
+      // un module peut désigner le cours / quiz à mettre en avant dans la barre latérale : ctx.cur = {slug, quiz_id}
+      const cur = custom.ctx && typeof custom.ctx === "object" ? custom.ctx.cur : null;
+      if (cur && typeof cur === "object") setCur(cur);
+      else { CUR = {}; renderSide(CUR); }
       page = { name: custom.route.name, ctx: custom.ctx };
       await custom.route.view(app, custom.ctx);
+    } else if (parts.length === 3 && parts[0] === "c" && parts[2] === "cheatsheet") {
+      // repli : cheatsheet.js enregistre normalement cette page (CQ.register) ; sans lui, pas de « Page not found »
+      setCur({ slug: parts[1] });
+      page = { name: "cheatsheet", ctx: { slug: parts[1] } };
+      viewCheatsheetFallback(app, parts[1]);
     } else if (parts.length === 0) {
       CUR = { home: true };
       renderSide(CUR);
@@ -1399,6 +1837,7 @@ async function route() {
 // ------------------------------------------------------------------ démarrage
 
 if (typeof window !== "undefined" && typeof document !== "undefined") {
+  window.addEventListener("DOMContentLoaded", () => { if (CQ.ui && CQ.ui.contextMenu) CQ.ui.contextMenu.register(quizMenuItems); });
   window.addEventListener("DOMContentLoaded", route);
   window.addEventListener("hashchange", jumpToHash);   // ancres d'une même page (#A15…)
   document.addEventListener("click", toggleDrawer);
@@ -1409,6 +1848,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   });
 }
 if (typeof module !== "undefined") {
-  module.exports = { md, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
-    nextPart, weekNum, safeRetour, query };
+  module.exports = { md, plainTeX, words, esc, CQ, draftKey, migrateDraft, loadDraft, draftStarted, hintTarget, recordHint,
+    nextPart, weekNum, safeRetour, query, answeredIds, isAnswered,
+    gradeSig, optionRows, optionSrText, rubricCredits, rubricRows, correctionMode, resultCard,
+    createActiveClock, storageRemoved, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, spentLabel, SPENT_MIN_S, pageIsQuiz, TICK_CAP_MS,
+    courseHead, isLastQuiz, LAST_QUIZ_NOTE };
 }

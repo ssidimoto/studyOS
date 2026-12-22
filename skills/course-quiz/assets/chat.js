@@ -210,10 +210,12 @@
     if (page.name === "results" && ctx.attempt_id) return { kind: "attempt", attempt_id: String(ctx.attempt_id) };
     if (page.name === "take" && ctx.quiz_id) return hintContext();
     if (page.name === "choose" && ctx.quiz_id) return { kind: "quiz", quiz_id: String(ctx.quiz_id), part: null };
-    if (page.name === "dashboard") {
-      if (ctx.course_slug) {
+    // « course », « themes » et « cheatsheet » (ctx.slug) sont les pages de cours d'app.js ; « dashboard » (ctx.course_slug) l'ancien nom
+    if (page.name === "dashboard" || page.name === "course" || page.name === "themes" || page.name === "cheatsheet") {
+      const courseSlug = ctx.course_slug || ctx.slug;
+      if (courseSlug) {
         await loadIndex();
-        const slug = String(ctx.course_slug).toLowerCase();
+        const slug = String(courseSlug).toLowerCase();
         const course = ((S.idx && S.idx.courses) || []).find((c) => courseMatches(c, slug));
         if (course) {
           if (ctx.theme_id) return normContext({ kind: "theme", course_key: course.key, theme_id: ctx.theme_id });
@@ -331,13 +333,32 @@
     return true;
   }
 
+  /* Ouvrir ou fermer le tiroir change la largeur de la page (marge droite) : le texte se remet en page et la question qu'on
+     regarde (celle de l'indice demandé) peut partir à des centaines de pixels, voire hors de l'écran. On la garde au même
+     endroit : carte qui porte le focus (le bouton « Hint »), sinon celle qui est au milieu de l'écran, sinon la première visible. */
+  function keepAnchor(change) {
+    const app = document.getElementById("app");
+    const cards = app ? Array.from(app.querySelectorAll(".qq, .ann")) : [];
+    const active = document.activeElement;
+    let anchor = active && active.closest && app && app.contains(active) ? active.closest(".qq, .ann") : null;
+    if (!anchor) {
+      const mid = window.innerHeight / 2;
+      anchor = cards.find((c) => { const r = c.getBoundingClientRect(); return r.top <= mid && r.bottom >= mid; }) || cards.find((c) => c.getBoundingClientRect().bottom > 0) || null;
+    }
+    const before = anchor ? anchor.getBoundingClientRect().top : 0;
+    change();
+    if (!anchor || !anchor.isConnected) return;
+    const shift = anchor.getBoundingClientRect().top - before;
+    if (Math.abs(shift) > 1) window.scrollBy(0, shift);
+  }
+
   function reveal() {
     checkStatus();
     loadIndex().then(() => renderHeader());
     if (S.open) return;
     S.open = true;
     D.drawer.hidden = false;
-    document.body.classList.add("chat-open");
+    keepAnchor(() => document.body.classList.add("chat-open"));
     D.toggle.setAttribute("aria-expanded", "true");
     D.toggle.classList.remove("chat-unread");
     applyModal();
@@ -373,7 +394,7 @@
     if (!S.open) return;
     S.open = false;
     D.drawer.hidden = true;
-    document.body.classList.remove("chat-open");
+    keepAnchor(() => document.body.classList.remove("chat-open"));
     D.toggle.setAttribute("aria-expanded", "false");
     applyModal();
     pausePoll();
@@ -1189,6 +1210,10 @@
     if (!p || !p.context || typeof p.context.kind !== "string") return;
     openContext(p.context, typeof p.prompt === "string" ? p.prompt : null);
   });
+
+  // Lecture seule du contexte de la conversation affichée (copie), ou null en vue liste : cheatsheet.js en déduit le cours
+  // et la question de « Add to cheat sheet » pour un texte sélectionné dans le tiroir.
+  CQ.chat = { context: () => { const c = S.view === "chat" ? (S.chat ? S.chat.context : S.draft) : null; return c ? { ...c } : null; } };
 
   if (CQ.page) onPage(CQ.page);                        // chargé après le premier rendu
 })();

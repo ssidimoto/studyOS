@@ -3,17 +3,21 @@
 
 Commandes :
   locate <cours>                         dossier EPFL, MOC et notes d'un cours
+  slides scan|list|add|resolve ...       bibliothèque de slides du cours (quizzes/slides/) : PDF candidats, état, ajout
+                                         d'un PDF (copie + manifest), résolution des questions d'un quiz en pages
   extract <note> --week N | --lines a-b  plan de la section, hash, nombre de questions suggéré
   slot <course_dir> --week N             dossier/id du prochain quiz (W01, W01-v2…)
   skeleton ...                           écrit un quiz.json pré-rempli (métadonnées, source, hash)
   concepts <course_dir>                  ids de concepts déjà utilisés dans le cours
   themes <course_dir>                    ids de thématiques déjà utilisés dans le cours (à réutiliser)
-  validate <quiz.json>                   schéma, LaTeX, couverture, biais (code 1 si erreur)
+  validate <quiz.json> [--no-lint]       schéma, LaTeX, couverture, biais, lint content_style 2 (code 1 si erreur)
   render <quiz.json>                     valide puis écrit quiz.md et correction.md
   grade <quiz.json> <answers.json>       compare des réponses à la clé (test à l'aveugle)
   review-apply <attempt.json> <review>   applique la correction de Claude à une tentative
   regrade <quiz.json>                    recalcule toutes les tentatives après correction de la clé
   ls                                     liste quiz et tentatives (avec les parties passées)
+  trash-ls                               liste les quiz de la corbeille (quizzes/.trash/<dossier>-<horodatage>)
+  trash-restore <nom>                    remet un quiz de la corbeille dans quizzes/ (ne remplace jamais rien)
 
 Sortie : ERREUR / ATTENTION ; code 1 s'il reste une erreur.
 """
@@ -26,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import quizlib as ql  # noqa: E402
 import render as rd  # noqa: E402
+import slides as sl  # noqa: E402
 
 
 def parse_lines(values):
@@ -51,8 +56,25 @@ def dump(obj):
 
 # --------------------------------------------------------------------------- commandes
 
+def slides_line(state):
+    """Une ligne sur la bibliothèque de slides d'un cours (état de slides.library_state)."""
+    if state.get("invalid"):
+        return "manifest INVALIDE (quiz.py slides list pour le détail)"
+    if not state["manifest"]:
+        return "aucune bibliothèque (quiz.py slides scan <cours> pour lister les PDF, slides add pour les copier)"
+    line = f"{state['decks']} deck(s), semaines {', '.join(map(str, state['weeks'])) or '—'}"
+    if state["missing_weeks"]:
+        line += f" ; SANS deck : semaines {', '.join(map(str, state['missing_weeks']))}"
+    if state["problems"]:
+        line += f" ; {len(state['problems'])} problème(s) (slides list)"
+    return line
+
+
 def cmd_locate(args):
     res = ql.locate(args.query, Path(args.root), Path(args.vault))
+    for r in res:                                  # état des slides du cours (semaines de la note sans deck)
+        note_weeks = sorted({w for n in r["notes"] for w in n["weeks"]})
+        r["slides"] = sl.library_state(r["course_dir"], note_weeks)
     if args.json:
         return dump(res)
     if not res:
@@ -65,8 +87,150 @@ def cmd_locate(args):
             print(f"         note : {n['path']}  ({n['lines']} l. ; semaines : {weeks})")
         if not r["notes"]:
             print("         aucune note trouvée via la MOC")
+        print(f"         slides : {slides_line(r['slides'])}")
     if len(res) > 1 and res[0]["score"] - res[1]["score"] < 0.15:
         print("\nATTENTION: plusieurs cours plausibles — demander lequel.")
+    return 0
+
+
+# --------------------------------------------------------------------------- slides
+
+def course_dir_of_arg(args, query):
+    """Dossier d'un cours : chemin existant, sinon le cours que `locate` désigne (refus s'il hésite entre deux)."""
+    given = Path(query).expanduser()
+    if given.is_dir():
+        return given.resolve()
+    res = ql.locate(query, Path(args.root), Path(args.vault))
+    if not res:
+        sys.exit(f"ERREUR: aucun cours ne correspond à « {query} » sous {args.root} (donner le chemin du dossier du cours).")
+    if len(res) > 1 and res[0]["score"] - res[1]["score"] < 0.15:
+        names = ", ".join(r["course_rel"] for r in res[:3])
+        sys.exit(f"ERREUR: plusieurs cours plausibles ({names}) : donner le chemin du dossier du cours.")
+    return Path(res[0]["course_dir"])
+
+
+def kb(n):
+    return f"{n / 1_000_000:.1f} Mo" if n >= 1_000_000 else f"{max(1, n // 1000)} ko"
+
+
+def cmd_slides_scan(args):
+    course = course_dir_of_arg(args, args.course)
+    found = sl.scan_candidates(course)
+    if args.json:
+        return dump(found)
+    if not found:
+        print(f"Aucun PDF sous {course} (hors quizzes/).")
+        return 0
+    print(f"PDF sous {course} (hors quizzes/) — {len(found)} fichier(s) :")
+    for f in found:
+        flags = ["déjà dans la bibliothèque : " + f["in_library"] if f["in_library"] else None,
+                 "annoté (préférer la version non annotée)" if f["annotated"] else None]
+        week = f"semaine {f['week_guess']}?" if f["week_guess"] else "semaine ?"
+        print(f"  {f['relative']}  [{f['pages'] if f['pages'] else '?'} p., {kb(f['bytes'])}, {week}]"
+              + (f"  — {' ; '.join(x for x in flags if x)}" if any(flags) else ""))
+    print("\nPour copier un PDF : slides add <cours> <pdf> --week N [--kind slides|reader|notes] [--title …] "
+          "[--headings « titre » …] [--offset k] [--prefix code]")
+    return 0
+
+
+def cmd_slides_list(args):
+    course = course_dir_of_arg(args, args.course)
+    loaded, decks = sl.load_library(course)
+    if args.json:
+        return dump({"course_dir": str(course), "ok": loaded["ok"], "code": loaded["code"], "decks": decks,
+                     "problems": loaded["problems"]})
+    if not loaded["ok"]:
+        print("Aucune bibliothèque de slides." if loaded["code"] == "no_manifest" else "ERREUR: manifest invalide.")
+        for pb in loaded["problems"]:
+            print(f"  ERREUR: {pb}")
+        return 0 if loaded["code"] == "no_manifest" else 1
+    print(f"{sl.library_dir(course) / sl.MANIFEST} — {len(decks)} deck(s) utilisable(s)")
+    for d in decks:
+        extra = []
+        if d["page_prefix"]:
+            extra.append(f"préfixe {d['page_prefix']}")
+        if d["page_offset"]:
+            extra.append(f"décalage {d['page_offset']:+d}")
+        if d["headings"]:
+            extra.append(f"{len(d['headings'])} titre(s)")
+        print(f"  {d['id']:<34} semaines {','.join(map(str, d['weeks'])):<6} {d['pages']:>4} p.  {d['kind']:<7} {d['file']}"
+              + (f"  ({'; '.join(extra)})" if extra else ""))
+    for pb in loaded["problems"]:
+        print(f"  ATTENTION: {pb}")
+    res = ql.locate(course.name, Path(args.root), Path(args.vault))
+    note_weeks = sorted({w for r in res if Path(r["course_dir"]).resolve() == course for n in r["notes"] for w in n["weeks"]})
+    if note_weeks:
+        missing = sorted(set(note_weeks) - {w for d in decks for w in d["weeks"]})
+        print("Semaines de la note sans deck : " + (", ".join(map(str, missing)) if missing else "aucune"))
+    return 0
+
+
+def cmd_slides_add(args):
+    course = course_dir_of_arg(args, args.course)
+    try:
+        deck = sl.add_deck(course, args.pdf, args.week, args.kind, args.title, args.headings, args.offset, args.prefix,
+                           args.name, root=Path(args.root), force=args.force)
+    except ValueError as exc:
+        print(f"ERREUR: {exc}")
+        return 1
+    print(f"Deck ajouté : {deck['id']}  ({deck['pages']} p., semaines {', '.join(map(str, deck['weeks']))}, {deck['kind']})")
+    print(f"  fichier : {sl.library_dir(course) / deck['file']}")
+    print(f"  sha256  : {deck['sha256']}")
+    print("  Vérifier que les numéros de page des notes (<sub>pX–Y</sub>) correspondent bien à ce PDF "
+          "(sinon --offset k) : quiz.py slides resolve <quiz.json> montre les pages retenues.")
+    return 0
+
+
+def cmd_slides_resolve(args):
+    path = Path(args.quiz)
+    try:
+        quiz = ql.load_json(path)
+    except ValueError as exc:
+        print(f"ERREUR: {exc}")
+        return 1
+    course = path.resolve().parent.parent.parent
+    out = sl.resolve_quiz(quiz, course, set(args.question) if args.question else None)
+    if args.json:
+        return dump(out)
+    if not out["available"]:
+        print("Pas de bibliothèque de slides utilisable pour ce cours "
+              f"({'manifest absent' if out['reason'] == 'no_manifest' else 'manifest invalide'}).")
+        for pb in out["problems"]:
+            print(f"  ERREUR: {pb}")
+        return 1 if out["reason"] == "invalid_manifest" else 0
+    if not out.get("note"):
+        print("ATTENTION: note introuvable — résolution par les semaines du quiz seulement.")
+    counts = {"ok": 0, "ambiguous": 0, "failed": 0, "nopages": 0}
+    for row in out["rows"]:
+        res = row["result"]
+        head = "; ".join(row["heading"])[:60] or "—"
+        if res is None:
+            continue
+        cited = " ".join(str(row["pages"]).split())
+        cited = cited if len(cited) <= 40 else cited[:39] + "…"          # une citation démesurée ne casse pas la mise en page
+        if not row["pages"]:
+            counts["nopages"] += 1
+            print(f"{row['id']:<4} {head:<60} (pas de pages citées)  → deck(s) : {', '.join(res['decks']) or '—'}")
+            continue
+        if res["reason"] == "no_pages":                                    # des pages sont citées mais aucune n'est lisible
+            counts["failed"] += 1
+            print(f"{row['id']:<4} {head:<60} {cited}  → ÉCHEC : pages illisibles (attendu « p10–13, p20 »)")
+            continue
+        if res["reason"] == "no_deck" or res["reason"] == "out_of_range" or not res["groups"]:
+            counts["failed"] += 1
+            print(f"{row['id']:<4} {head:<60} {cited}  → ÉCHEC : {res['reason']} (semaines {res['weeks']})")
+            continue
+        flag = "AMBIGU" if res["ambiguous"] else "ok"
+        counts["ambiguous" if res["ambiguous"] else "ok"] += 1
+        parts = []
+        for g in res["groups"]:
+            parts.append(f"{'|'.join(g['decks'])} {', '.join(f'{a}–{b}' if a != b else str(a) for a, b in g['ranges']) or '—'}"
+                         + (f" [hors deck : {', '.join(g['dropped'])}]" if g["dropped"] else ""))
+        print(f"{row['id']:<4} {head:<60} {cited}  → {' + '.join(parts)}  [{flag}]")
+    print(f"\n{counts['ok']} résolue(s), {counts['ambiguous']} ambiguë(s), {counts['failed']} en échec, "
+          f"{counts['nopages']} sans pages.")
+    for pb in out["problems"]:
+        print(f"ATTENTION: {pb}")
     return 0
 
 
@@ -128,19 +292,23 @@ def cmd_skeleton(args):
                               args.course_name, args.title, args.label, args.as_week, Path(args.root), Path(args.vault))
     except ValueError as exc:
         sys.exit(f"ERREUR: {exc}")
+    # ids des decks de slides des semaines du quiz ([] sans manifest) : information seulement, le serveur relit le manifest
+    quiz["source"]["slides"] = sl.deck_ids_for_weeks(args.course_dir, quiz["scope"]["weeks"] or quiz["source"]["selector"]["weeks"])
     out = Path(args.out) if args.out else Path(s["dir"]) / "quiz.json"
     if out.exists() and not args.force:
         sys.exit(f"ERREUR: {out} existe déjà (--force pour remplacer, ou choisir une autre version).")
     ql.write_json_atomic(out, quiz)
     print(f"Squelette écrit : {out}")
     print(f"id = {quiz['id']}   ranges = {quiz['source']['ranges']}   sha256 = {quiz['source']['sha256'][:12]}…")
+    slides = quiz["source"]["slides"]
+    print(f"slides = {', '.join(slides) if slides else 'aucun deck (pas de manifest ou semaine sans deck : quiz.py slides list)'}")
     return 0
 
 
 def cmd_concepts(args):
     course = Path(args.course_dir)
     seen = {}
-    for p in sorted(course.glob("quizzes/*/quiz.json")):
+    for p in ql.quiz_json_paths(course):
         try:
             quiz = ql.load_json(p)
         except ValueError as exc:
@@ -161,7 +329,7 @@ def cmd_concepts(args):
 def cmd_themes(args):
     course = Path(args.course_dir)
     seen = {}
-    for p in sorted(course.glob("quizzes/*/quiz.json")):
+    for p in ql.quiz_json_paths(course):
         try:
             quiz = ql.load_json(p)
         except ValueError as exc:
@@ -195,8 +363,17 @@ def cmd_validate(args):
     except ValueError as exc:
         print(f"ERREUR: {exc}")
         return 1
-    errors, warnings, info = ql.validate(quiz, path, check_note=not args.no_note)
+    # lint=True : pour un quiz content_style 2, les règles « slides » et « explication » deviennent des erreurs (porte de la
+    # génération). --no-lint les laisse en avertissements (faux positif vérifié à la main). Seule cette commande lint.
+    errors, warnings, info = ql.validate(quiz, path, check_note=not args.no_note, lint=not args.no_lint)
     report(errors, warnings)
+    if not errors:                                 # pages au-delà du deck de slides : avertissement, jamais une erreur
+        try:
+            extra = sl.page_warnings(quiz, path.resolve().parent.parent.parent)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            extra = [f"contrôle des pages de slides ignoré ({type(exc).__name__}: {exc})"]
+        report([], extra)
+        warnings = warnings + extra
     c, p = info.get("counts", {}), info.get("points", {})
     tot = sum(p.values()) or 1
     print(f"\n{path} : {ql.PART_LABELS['core']} = {c.get('core', 0)} q / {p.get('core', 0):g} pt, "
@@ -207,6 +384,15 @@ def cmd_validate(args):
     if "coverage" in info:
         cv = info["coverage"]
         print(f"Couverture : {cv['covered']}/{cv['leaves']} sections couvertes, {cv['skipped']} écartées avec motif")
+    if ql.is_style2(quiz):
+        print("Lint content_style 2 : " + ("désactivé (--no-lint), avertissements seulement." if args.no_lint
+                                           else "règles « slides » et « explication » en erreurs."))
+    elif quiz.get("content_style") is None or quiz.get("content_style") == 1:
+        # un quiz fraîchement généré porte toujours content_style 2 (skeleton) : s'il a disparu à la réécriture, le quiz
+        # repasse en ancien format sans qu'aucune règle ne devienne une erreur ; le dire au lieu de sortir 0 en silence
+        print(f"Format de contenu : content_style {'absent' if quiz.get('content_style') is None else '1'} = ancien format, règles "
+              "« slides » et « explication » en avertissements seulement. Un quiz généré par `skeleton` doit porter "
+              "\"content_style\": 2 : le rétablir s'il a été perdu.")
     print(f"{len(errors)} erreur(s), {len(warnings)} avertissement(s).")
     return 1 if errors else 0
 
@@ -331,6 +517,28 @@ def cmd_ls(args):
     return 0
 
 
+def cmd_trash_ls(args):
+    items = ql.trash_ls(Path(args.root))
+    if args.json:
+        return dump([{**e, "dir": str(e["dir"])} for e in items])
+    if not items:
+        print("Corbeille vide.")
+    for e in items:
+        print(f"{e['name']}  [{e['quiz_id'] or '?'}]  {e['title'] or ''}  ({e['attempts']} tentative(s), supprimé le {e['trashed_at'] or '?'})"
+              f"\n    {e['dir']}")
+    return 0
+
+
+def cmd_trash_restore(args):
+    try:
+        res = ql.trash_restore(Path(args.root), args.name)
+    except ql.QuizNotFound:
+        print(f"ERREUR: « {args.name} » n'est pas dans la corbeille (quiz.py trash-ls)")
+        return 1
+    print(f"Quiz {res['quiz_id'] or '?'} restauré : {res['restored_to']}")
+    return 0
+
+
 def main():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", default=str(ql.EPFL_ROOT), help="racine des cours (défaut ~/Documents/EPFL)")
@@ -342,6 +550,25 @@ def main():
 
     p = sub.add_parser("locate"); p.add_argument("query"); p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_locate)
+
+    ps = _add("slides", help="bibliothèque de slides du cours")      # sans `common` : chaque commande l'a (options après)
+    ssub = ps.add_subparsers(dest="slides_cmd", required=True)
+    p = ssub.add_parser("scan", parents=[common]); p.add_argument("course", help="nom du cours ou dossier")
+    p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_slides_scan)
+    p = ssub.add_parser("list", parents=[common]); p.add_argument("course")
+    p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_slides_list)
+    p = ssub.add_parser("add", parents=[common]); p.add_argument("course"); p.add_argument("pdf")
+    p.add_argument("--week", type=int, action="append", required=True, help="semaine servie (répétable)")
+    p.add_argument("--kind", default="slides", choices=sl.KINDS); p.add_argument("--title")
+    p.add_argument("--headings", nargs="+", help="titres `#`/`##` de la note servis par ce deck (recommandé si la semaine a plusieurs decks : ils départagent les decks)")
+    p.add_argument("--offset", type=int, default=0, help="page PDF = page citée dans la note + offset")
+    p.add_argument("--prefix", help="code de deck dans les pages des notes (ML : intro, reg, loss)")
+    p.add_argument("--name", help="nom du PDF copié (défaut W<NN>-<titre>.pdf)")
+    p.add_argument("--force", action="store_true", help="remplacer un fichier ou un deck de même nom")
+    p.set_defaults(fn=cmd_slides_add)
+    p = ssub.add_parser("resolve", parents=[common]); p.add_argument("quiz")
+    p.add_argument("--question", action="append", help="id de question (répétable)")
+    p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_slides_resolve)
 
     p = sub.add_parser("extract"); p.add_argument("note")
     p.add_argument("--week", type=int, action="append"); p.add_argument("--lines", action="append")
@@ -366,6 +593,7 @@ def main():
     p.set_defaults(fn=cmd_themes)
 
     p = sub.add_parser("validate"); p.add_argument("quiz"); p.add_argument("--no-note", action="store_true")
+    p.add_argument("--no-lint", action="store_true", help="règles slides / explication en avertissements (quiz content_style 2)")
     p.set_defaults(fn=cmd_validate)
 
     p = sub.add_parser("render"); p.add_argument("quiz"); p.set_defaults(fn=cmd_render)
@@ -379,6 +607,10 @@ def main():
 
     p = sub.add_parser("ls"); p.add_argument("--course"); p.add_argument("--week", type=int)
     p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_ls)
+
+    p = sub.add_parser("trash-ls"); p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_trash_ls)
+
+    p = sub.add_parser("trash-restore"); p.add_argument("name"); p.set_defaults(fn=cmd_trash_restore)
 
     args = ap.parse_args()
     try:
