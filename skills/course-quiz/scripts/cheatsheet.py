@@ -589,7 +589,7 @@ def build_prompt(sheet, excerpt, ctx, nonce) -> str:
     lang = LANG_NAME.get(str(ctx.get("language") or "en")[:2].lower(), "anglais")
     lines = [
         f"Tu tiens la cheat sheet (antisèche) personnelle d'un étudiant de l'EPFL pour le cours « {defang(ctx.get('course') or '')} »"
-        + (f" ({ctx['semester']})" if ctx.get("semester") else "")
+        + (f" ({defang(ctx['semester'])})" if ctx.get("semester") else "")
         + ". Cette feuille rassemble, de façon structurée, organisée et succincte, ce que l'étudiant veut garder en tête pour réviser.",
         "",
         "## Ta tâche",
@@ -617,7 +617,7 @@ def build_prompt(sheet, excerpt, ctx, nonce) -> str:
         lines.append(f"- Quiz : {defang(ctx['quiz_title'])}")
     q = ctx.get("question")
     if q:
-        lines.append(f"- Question concernée ({q['id']}) : {defang(_clip(q.get('prompt'), 1200))}")
+        lines.append(f"- Question concernée ({defang(q['id'])}) : {defang(_clip(q.get('prompt'), 1200))}")
         if q.get("context"):
             lines.append(f"  Contexte de la question : {defang(_clip(q['context'], 1200))}")
         if q.get("theme"):
@@ -628,7 +628,7 @@ def build_prompt(sheet, excerpt, ctx, nonce) -> str:
         lines.append("- Thématiques du cours (pour nommer et organiser les sections) : "
                      + defang("; ".join(ctx["themes"][:40])))
     lines.append(f"- Langue du cours : {lang}")
-    lines.append(f"- Balise de provenance à utiliser : {ctx['tag']}" if ctx.get("tag")
+    lines.append(f"- Balise de provenance à utiliser : {defang(ctx['tag'])}" if ctx.get("tag")
                  else "- Balise de provenance : aucune (n'en ajoute pas)")
     lines += [
         "",
