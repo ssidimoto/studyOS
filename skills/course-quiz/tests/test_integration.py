@@ -635,7 +635,7 @@ class TestPageRegressionsFoundAtIntegration(unittest.TestCase):
         body = body[:body.index("\n}\n")]
         self.assertIn('["index", "course", "themes"].includes(CQ.page && CQ.page.name)', body)
         self.assertNotIn('!["take", "results"]', body)
-        self.assertIn('history.replaceState(null, "", "/")', body)
+        self.assertIn('history.replaceState(history.state, "", "/")', body)
         self.assertIn("CQ.nav.findCourse(course.slug)", body)
 
     @unittest.skipUnless(NODE, "node absent")

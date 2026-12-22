@@ -39,6 +39,7 @@ body { background: var(--paper); color: var(--ink); font: 15px/1.55 var(--sans);
 a { color: inherit; text-decoration: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#app:focus { outline: none; }                    /* reçoit le focus à chaque changement de page (lecteurs d'écran), sans cadre */
 .muted { color: var(--mut); }
 .small { font-size: 12.5px; }
 .grow { flex: 1; }

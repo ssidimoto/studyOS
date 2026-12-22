@@ -607,17 +607,25 @@ function courseHeader(c) {
   ];
 }
 
-async function viewSheet(app, ctx) {
+async function viewSheet(app, ctx, commit) {
   const slug = ctx.slug;
   const c = CQ.nav.findCourse(slug);
   if (!c) {
+    if (!commit()) return;
     document.title = "Course not found — course-quiz";
     app.replaceChildren(el("div", { class: "page" }, backLink("/", "Home"),
       el("div", { class: "empty" }, `Course not found: "${slug}".`)));
     return;
   }
+  // La feuille est lue avant de quitter la page affichée : pas de « Loading… » entre les deux.
+  let first = null, firstError = null;
+  try {
+    const r = await call("GET", apiUrl(slug));
+    if (r.ok) first = r.data; else firstError = errorOf(r);
+  } catch (err) { firstError = err.message; }
+  if (!commit()) return;
   document.title = `Cheat sheet — ${c.name}`;
-  const S = { data: null, editing: false, base: 0, draft: "", conflict: null, busy: false, error: null, restored: false };
+  const S = { data: first, editing: false, base: 0, draft: "", conflict: null, busy: false, error: firstError, restored: false };
   // La page est redessinée par l'archivage du cours (setArchived → route()) ou par CQ.nav.reroute() : le texte déjà saisi mais pas
   // enregistré revient dans l'éditeur, avec la révision sur laquelle il était fondé (une feuille changée entre-temps → 409 à
   // l'enregistrement, et l'éditeur propose de garder ou d'écraser : rien ne se perd en silence).
@@ -640,6 +648,9 @@ async function viewSheet(app, ctx) {
       S.error = err.message;
     }
     if (!(S.editing && quiet)) draw();            // pas de redessin sous les doigts : le textarea garderait ni focus ni curseur
+    follow();
+  }
+  function follow() {
     clearTimeout(timer);
     if (S.data && S.data.pending > 0) timer = setTimeout(() => { if (alive()) load({ quiet: true }); }, 2000);   // suit les ajouts en cours
   }
@@ -778,7 +789,7 @@ async function viewSheet(app, ctx) {
   }
 
   draw();
-  await load();
+  follow();
 }
 
 CQ.on("nav:reload", () => { if (refreshHeader) refreshHeader(); });
