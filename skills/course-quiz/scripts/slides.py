@@ -281,6 +281,8 @@ def load_manifest(slides_dir):
             manifest, problems = None, ["manifest illisible (lecture impossible)"]
         except ValueError as exc:                     # JSONDecodeError, UnicodeDecodeError : message sans chemin
             manifest, problems = None, [f"manifest illisible : {exc}"]
+        except RecursionError:                        # « [[[[… » sur des dizaines de milliers de niveaux : json.loads dépasse la pile
+            manifest, problems = None, ["manifest illisible : imbrication trop profonde"]
         if manifest is None:
             result = {"ok": False, "manifest": None, "problems": problems, "code": "invalid_manifest",
                       "message": "The slides manifest is invalid."}

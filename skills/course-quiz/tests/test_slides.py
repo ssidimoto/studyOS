@@ -273,6 +273,16 @@ class TestManifest(unittest.TestCase):
             (d / "manifest.json").symlink_to(tmp / "outside.json")
             self.assertFalse(sl.load_manifest(d)["ok"])
 
+    def test_too_deeply_nested_manifest_is_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "slides"
+            d.mkdir()
+            (d / "manifest.json").write_text("[" * 200_000, encoding="utf-8")
+            r = sl.load_manifest(d)                                                  # ne lève jamais (docstring)
+            self.assertEqual((r["ok"], r["code"], r["manifest"]), (False, "invalid_manifest", None))
+            self.assertTrue(r["problems"])
+            self.assertNotIn(tmp, json.dumps(r))
+
     def test_unreadable_manifest_message_has_no_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp) / "slides"
@@ -1039,6 +1049,21 @@ class TestSlidesIndexEndpoint(SlidesServerCase):
             (self.slides / "manifest.json").write_text(text, encoding="utf-8")
             st, body, _ = self.get(f"/api/quizzes/{QUIZ_ID}/slides")
             self.assertEqual((st, body["available"], body["reason"]), (200, False, "invalid_manifest"), text)
+
+    def test_deeply_nested_manifest_is_invalid_not_a_500(self):
+        """Un manifest de 200 000 « [ » faisait lever RecursionError à json.loads, non attrapée : 500 (avec le texte de l'exception)
+        sur toutes les routes slides du cours. Maintenant : invalid_manifest, sans trace de l'exception ; le serveur répond encore."""
+        good = (self.slides / "manifest.json").read_text(encoding="utf-8")
+        self.addCleanup((self.slides / "manifest.json").write_text, good, "utf-8")
+        for text in ("[" * 200_000, '{"version": 1, "decks": ' + "[" * 200_000, '{"a":' * 100_000):
+            (self.slides / "manifest.json").write_text(text, encoding="utf-8")
+            st, body, _ = self.get(f"/api/quizzes/{QUIZ_ID}/slides")
+            self.assertEqual((st, body["available"], body["reason"]), (200, False, "invalid_manifest"), text[:20])
+            self.assertNotIn("Recursion", json.dumps(body))
+            for path in (f"/api/quizzes/{QUIZ_ID}/slides/w01-intro.pdf", f"/api/quizzes/{QUIZ_ID}/slides/w01-intro/pages/1.png"):
+                self.assertEqual(self.get(path)[0], 404, path)                    # pas de deck : 404 comme avec tout manifest invalide
+        (self.slides / "manifest.json").write_text(good, encoding="utf-8")
+        self.assertTrue(self.get(f"/api/quizzes/{QUIZ_ID}/slides")[1]["available"])
 
     def test_unknown_quiz_and_shapes(self):
         self.assertEqual(self.get("/api/quizzes/nope/slides")[0], 404)
