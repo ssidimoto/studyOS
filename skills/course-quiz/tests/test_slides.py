@@ -1291,6 +1291,23 @@ class TestSlidesPdfEndpoint(SlidesServerCase):
             self.assertEqual((st, body, r.getheader("Content-Range")), (206, self.pdf1, f"bytes 0-{n - 1}/{n}"), header[:12])
         self.assertEqual(self.get(self.URL, parse=False)[0], 200)                 # le serveur répond toujours
 
+    def test_cross_site_requests_are_refused_and_the_apps_own_are_not(self):
+        """<embed src="http://127.0.0.1:8765/api/quizzes/…/slides/<deck>.pdf"> sur une page quelconque : requête inter-site
+        (Sec-Fetch-Site: cross-site, ou un Origin étranger). Refusée en 403 ; les requêtes de l'appli (même origine, barre
+        d'adresse, client sans ces en-têtes) restent servies, Range compris."""
+        own = f"http://127.0.0.1:{self.port}"
+        for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}, {"Origin": "http://evil.example"},
+                        {"Origin": "null"}, {"Sec-Fetch-Site": "cross-site", "Origin": own}, {"Sec-Fetch-Site": ""},
+                        {"Sec-Fetch-Site": "cross-site", "Range": "bytes=0-9"}, {"Sec-Fetch-Site": "same-origin", "Origin": "http://evil.example"}):
+            st, body, _ = self.get(self.URL, headers=headers)
+            self.assertEqual((st, body), (403, {"error": "cross-site requests are not allowed here"}), headers)
+        self.assertEqual(self.req("HEAD", self.URL, headers={"Sec-Fetch-Site": "cross-site"}, parse=False)[0], 403)
+        for headers in ({}, {"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {"Origin": own},
+                        {"Sec-Fetch-Site": "same-origin", "Origin": own}, {"Sec-Fetch-Site": "same-origin", "Range": "bytes=0-9"}):
+            st, body, _ = self.get(self.URL, headers=headers, parse=False)
+            self.assertIn(st, (200, 206), headers)
+            self.assertEqual(body, self.pdf1[:10] if "Range" in headers else self.pdf1, headers)
+
     def test_a_range_request_reads_only_its_range(self):
         with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("tout le PDF lu")):
             st, body, r = self.get(self.URL, headers={"Range": "bytes=100-199"}, parse=False)
@@ -1375,6 +1392,26 @@ class TestSlidesPageEndpoint(SlidesServerCase):
         self.assertEqual(cached.read_bytes(), body)
         w, h = self.png_size(body)
         self.assertEqual((w, abs(h - 1100) <= 1), (1467, True))                                                 # largeur dpi × 40/3, proportions gardées
+
+    def test_cross_site_get_neither_renders_nor_fills_the_cache(self):
+        """<img src="http://127.0.0.1:8765/api/quizzes/…/pages/N.png"> sur une page quelconque lançait pdftoppm et remplissait le
+        cache (<img> n'envoie pas d'Origin, mais Sec-Fetch-Site: cross-site). 403 avant tout rendu ; l'appli (same-origin), la barre
+        d'adresse (none) et un client sans ces en-têtes sont servis."""
+        cache = self.root / ".course-quiz" / "slides-cache"
+        shutil.rmtree(cache, ignore_errors=True)
+        url = f"/api/quizzes/{QUIZ_ID}/slides/w01-intro/pages/6.png"
+        own = f"http://127.0.0.1:{self.port}"
+        with mock.patch.object(sl.subprocess, "run", side_effect=AssertionError("pdftoppm lancé pour une requête inter-site")):
+            for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}, {"Origin": "http://evil.example"},
+                            {"Sec-Fetch-Site": "cross-site", "Origin": own}):
+                for query in ("", "?dpi=200"):
+                    st, body, _ = self.get(url + query, headers=headers)
+                    self.assertEqual((st, body), (403, {"error": "cross-site requests are not allowed here"}), (headers, query))
+        self.assertFalse(cache.exists(), "le cache a été rempli par une requête inter-site")
+        for headers in ({}, {"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {"Origin": own}):
+            shutil.rmtree(cache, ignore_errors=True)
+            st, body, r = self.get(url, headers=headers, parse=False)
+            self.assertEqual((st, body[:8], r.getheader("Content-Type")), (200, PNG, "image/png"), headers)
 
     def test_dpi_is_bounded(self):
         sizes = {}

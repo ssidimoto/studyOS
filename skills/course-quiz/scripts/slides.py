@@ -955,7 +955,21 @@ def deck_rev(path):
     return hashlib.sha256(f"{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()[:12]
 
 
+def cross_site(h):
+    """Vrai (après avoir répondu 403) si la requête GET vient d'une autre origine que l'appli. Un <img src> ou un <embed> d'une
+    page quelconque peut demander ces URL : sans Origin (un GET d'image n'en envoie pas) mais avec Sec-Fetch-Site: cross-site, que
+    seul le navigateur écrit. Autorisés : same-origin (l'appli), none (barre d'adresse, favori), un client sans cet en-tête ;
+    refusés : tout autre Sec-Fetch-Site (cross-site, same-site, vide) et un Origin que serve.origin_ok() refuse."""
+    site = h.headers.get("Sec-Fetch-Site")
+    if (site is not None and site.strip() not in ("same-origin", "none")) or not h.origin_ok():
+        h.error(HTTPStatus.FORBIDDEN, "cross-site requests are not allowed here")
+        return True
+    return False
+
+
 def serve_pdf(h, entry, deck_id):
+    if cross_site(h):
+        return None
     deck, path = _find_deck(h, entry, deck_id)
     if deck is None:
         return None
@@ -972,6 +986,8 @@ def serve_pdf(h, entry, deck_id):
 
 
 def serve_page(h, entry, deck_id, page):
+    if cross_site(h):                                 # avant tout : ni lecture du manifest, ni pdftoppm, ni cache
+        return None
     deck, path = _find_deck(h, entry, deck_id)
     if deck is None:
         return None
