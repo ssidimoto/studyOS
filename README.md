@@ -210,7 +210,7 @@ Le serveur démarre et ton navigateur s'ouvre sur http://127.0.0.1:8765 :
 - **Navigateur de questions** : une colonne de pastilles numérotées à droite, pendant le quiz (répondue ou non) comme dans la correction (juste, partiel, faux, en attente) ; un clic défile jusqu'à la question.
 - **Temps** : le chrono ne compte que le temps où la page du quiz est ouverte ; chaque quiz affiche « ⏱ … total ».
 - **Fin d'une partie** : tu vois la correction sous chaque question. Claude note tes réponses rédigées une par une, avec une barre de progression, et chaque correction s'affiche dès qu'elle est prête. La tentative est enregistrée dans `attempts/`.
-- **Demi-points** : un critère à moitié rempli vaut la moitié de ses points (✓ plein, ½ moitié, ✗ rien), et une idée implicite dans ton raisonnement compte. Pour un QCM, toutes les options sont affichées avec une étiquette True / False (Vrai / Faux pour un quiz en français) : bonne réponse ou non. Pour les nouveaux quiz, l'explication est la correction complète, sans « réponse modèle » à part.
+- **Demi-points** : un critère à moitié rempli vaut la moitié de ses points (✓ plein, ½ moitié, ✗ rien), et une idée implicite dans ton raisonnement compte. Pour un QCM, un bloc « Your answer » liste tes options cochées, puis une barre à la couleur du résultat (vert, ambre ou rouge) montre toutes les options avec ✓ (juste) ou ✗ (fausse, avec la raison dessous), puis l'explication. Pour les nouveaux quiz, l'explication est la correction complète, sans « réponse modèle » à part.
 
 Le serveur n'écoute que sur ta machine (`127.0.0.1`). Un seul serveur sert tous les quiz, et les nouveaux quiz apparaissent sans le redémarrer.
 

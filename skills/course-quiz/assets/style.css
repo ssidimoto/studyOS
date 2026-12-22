@@ -327,39 +327,29 @@ details[open] > summary { margin-bottom: 6px; }
 .cap-note { margin: 4px 0; color: var(--mut); font-size: 13.5px; }
 .sg-fix > .expl { margin-top: 8px; }
 .sg-fix > .expl:first-child { margin-top: 0; }
-/* QCM corrigé : toutes les options, comme dans le formulaire mais en lecture seule (case ou radio dessinée, jamais un
-   <input> : un champ désactivé est grisé et ses états se lisent mal). --vc = couleur du résultat de la ligne :
-   hit = cochée et juste (vert) · wrong = cochée et fausse (rouge) · miss = juste mais non cochée (vert tireté)
-   · ok = fausse et non cochée (neutre). Le verdict ne passe jamais par les classes globales .ok / .ko. */
+/* QCM corrigé : un bloc neutre « Your answer » (les options cochées, même habillage que celui des questions ouvertes), puis une
+   barre à la couleur du résultat de la question (--vc : vert plein, ambre partiel, rouge zéro ou sans réponse) qui contient
+   TOUTES les options, ✓ (juste : texte normal) ou ✗ (fausse : texte atténué + son retour), puis l'explication. Aucune couleur
+   ne dépend de ce qui était coché ; la coche / croix est décorative (aria-hidden), le texte sr-only dit « correct » / « incorrect ». */
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; white-space: nowrap;
   clip: rect(0 0 0 0); clip-path: inset(50%); }
-.ann .a.a-opts { background: transparent; border: 0; padding: 0; }
-.a-opts > .l { margin-bottom: 6px; }
-.opt-list { display: flex; flex-direction: column; gap: 7px; margin-top: 4px; }
-.opt-row { --vc: var(--faint); display: flex; gap: 10px; align-items: flex-start; background: var(--card); border: 1px solid var(--line);
-  border-radius: 6px; padding: 9px 12px; font-size: 14.5px; }
-.opt-box { position: relative; flex: 0 0 auto; width: 16px; height: 16px; margin-top: 3px; box-sizing: border-box; border: 1.5px solid var(--mut);
-  border-radius: 3px; background: var(--card); }
-.opt-list.radio .opt-box { border-radius: 50%; }
-.opt-body { flex: 1; min-width: 0; }
+.a .pick { overflow-wrap: anywhere; }
+.sg-opts { --vc: var(--mid); }
+.res-ok .sg-opts { --vc: var(--good); }
+.res-ko .sg-opts { --vc: var(--bad); }
+.res-pend .sg-opts { --vc: var(--pending); }
+.sg-opts::before { background: var(--vc); }
+.opt-list { display: grid; gap: 8px; }
+.opt-row { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 0 10px; align-items: start; font-size: 14.5px; line-height: 1.5; }
+.opt-ic { display: inline-flex; }
+.opt-ic svg { width: 18px; height: 18px; margin-top: 2px; fill: none; stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+.opt-yes .opt-ic { color: var(--good); }
+.opt-no .opt-ic { color: var(--bad); }
+.opt-body { min-width: 0; }
 .opt-text { overflow-wrap: anywhere; }
-.opt-fb { margin-top: 3px; font-size: 13.5px; line-height: 1.5; color: var(--expl); }
-.opt-side { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; margin-left: auto; padding-left: 8px; }
-.opt-truth { font: 700 11px/1.5 var(--sans); letter-spacing: .08em; text-transform: uppercase; padding: 1px 8px; border: 1px solid currentColor; border-radius: 999px; }
-.opt-truth.t { color: var(--good); }
-.opt-truth.f { color: color-mix(in srgb, var(--mut) 65%, var(--ink)); }
-.opt-tag { font: 700 11px/1.5 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--good); }
-.opt-legend { margin: 6px 0 0; font-size: 12px; color: color-mix(in srgb, var(--mut) 70%, var(--ink)); }
-.opt-legend b { font-weight: 700; color: var(--expl); }
-.opt-hit { --vc: var(--good); border-color: var(--good); background: var(--good-soft); box-shadow: inset 3px 0 0 var(--good); }
-.opt-wrong { --vc: var(--bad); border-color: var(--bad); background: var(--bad-soft); box-shadow: inset 3px 0 0 var(--bad); }
-.opt-miss { --vc: var(--good); border: 1px dashed var(--good); }
-/* cochée : radio = point plein, case = carré plein avec coche ; non cochée : case vide (la juste manquée garde son contour vert) */
-.opt-hit .opt-box, .opt-wrong .opt-box, .opt-miss .opt-box { border-color: var(--vc); }
-.opt-list.radio .opt-hit .opt-box::after, .opt-list.radio .opt-wrong .opt-box::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--vc); }
-.opt-list.check .opt-hit .opt-box, .opt-list.check .opt-wrong .opt-box { background: var(--vc); }
-.opt-list.check .opt-hit .opt-box::after, .opt-list.check .opt-wrong .opt-box::after { content: ""; position: absolute; left: 4px; top: 0; width: 4px; height: 9px;
-  border: solid var(--on-ink); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.opt-no .opt-text { color: var(--mut); }
+.opt-fb { margin-top: 3px; font-size: 13px; line-height: 1.5; color: var(--mut); overflow-wrap: anywhere; }
+.sg-opts > .expl { margin: 12px 0 0; font-size: 14.5px; line-height: 1.6; }
 /* content_style 2 : libellé de l'explication, qui est la correction complète (sans tiroir) */
 .sg-label { margin: 12px 0 2px; font: 700 10.5px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: color-mix(in srgb, var(--mut) 70%, var(--ink)); }
 .sg-label:first-child { margin-top: 0; }
