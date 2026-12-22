@@ -1066,7 +1066,10 @@ def handle(h, method, parts):
     except Unsafe as exc:
         return h.error(500, str(exc))
     except OSError as exc:
-        return h.error(500, f"cheat sheet unavailable: {exc}")
+        # str(OSError) contient le chemin absolu de la racine des données : il reste au journal du serveur, la réponse est fixe
+        # (comme serve.api_delete et slides.py)
+        h.log_message("cheat sheet %s /%s : %s", method, "/".join(parts[1:]), exc)
+        return h.error(500, "cheat sheet unavailable: disk error")
 
 
 def get_sheet(h, course):

@@ -177,6 +177,25 @@ class TestRoutes(CheatCase):
         self.assertEqual(self.sheet()["revision"], 0)
         self.assertFalse((self.quizzes / "cheatsheet.md").exists())
 
+    def test_a_disk_error_gives_a_fixed_500_without_the_path_and_goes_to_the_log(self):
+        """cheatsheet.md remplacé par un dossier : l'OSError (« [Errno 21] Is a directory: '<racine>/…/cheatsheet.md' ») ne part
+        plus au client, qui y lisait le chemin absolu de la racine des données. Réponse fixe ; le détail va au journal du serveur,
+        comme serve.api_delete et slides.py."""
+        sheet = self.quizzes / "cheatsheet.md"
+        sheet.mkdir()
+        self.addCleanup(sheet.rmdir)
+        logged = []
+        with mock.patch.object(serve.Handler, "log_message", lambda h, fmt, *args: logged.append(fmt % args)):
+            for method, path, body in (("GET", BASE, None), ("PUT", BASE, {"markdown": "x", "revision": 0}),
+                                       ("POST", f"{BASE}/undo", {})):
+                st, err, _ = self.req(method, path, body)
+                self.assertEqual((st, err), (500, {"error": "cheat sheet unavailable: disk error"}), method)
+                for leak in (str(self.tmp), "Errno", "cheatsheet.md", str(self.quizzes)):
+                    self.assertNotIn(leak, json.dumps(err), method)
+        details = [line for line in logged if "Errno 21" in line]                       # (log_request journalise aussi chaque requête)
+        self.assertEqual(len(details), 3, logged)
+        self.assertTrue(all(str(sheet) in line for line in details), details)             # le détail, lui, reste au journal
+
     def test_host_origin_and_content_type(self):
         self.assertEqual(self.req("GET", BASE, headers={"Host": "evil.example"})[0], 403)
         foreign = {"Origin": "http://evil.example"}
