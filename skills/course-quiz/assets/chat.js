@@ -152,7 +152,7 @@
   }
 
   function loadIndex() {
-    if (!S.index) S.index = req("GET", "/api/index").then((r) => (S.idx = r.ok ? r.data : null));
+    if (!S.index) S.index = req("GET", "/api/index").then((r) => (S.idx = r.ok ? r.data : S.idx || null));
     return S.index;
   }
 
@@ -1127,7 +1127,7 @@
   async function fromHash() {
     const m = HASH_RE.exec(location.hash);
     if (!m) return false;
-    try { history.replaceState(null, "", location.pathname + location.search); } catch (_) { /* rien */ }
+    try { history.replaceState(history.state, "", location.pathname + location.search); } catch (_) { /* rien */ }
     reveal();
     if (m[1]) await openChat(m[1], null);
     else open();
@@ -1147,6 +1147,8 @@
     S.page = p && typeof p === "object" ? { name: String(p.name || "unknown"), ctx: p.ctx && typeof p.ctx === "object" ? p.ctx : {} } : { name: "unknown", ctx: {} };
     S.pageCtx = { kind: "general" };
     const seq = ++S.pageSeq;
+    // l'index était relu à chaque rechargement : une tentative ou un quiz tout neuf doit rester connu du chat
+    if (S.started) { S.index = null; if (S.open) loadIndex().then(() => renderHeader()); }
     pageContext(S.page).then((c) => {
       if (seq !== S.pageSeq || !c) return;
       S.pageCtx = c;
@@ -1159,7 +1161,8 @@
       restore();
       return;
     }
-    // changement de page sans rechargement : on réapplique la règle anti-triche
+    // changement de page sans rechargement : lien profond vers une conversation, puis règle anti-triche réappliquée
+    if (HASH_RE.test(location.hash)) fromHash();
     const allowed = S.view !== "chat" || (S.chat ? allowedChat(S.chat) : allowedContext(S.draft));
     if (S.open) {
       if (!allowed) openHint();

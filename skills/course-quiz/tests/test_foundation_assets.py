@@ -184,7 +184,7 @@ const assert = require("assert");
 const app = require(process.argv[1]);
 const { CQ } = app;
 // CQ.nav : posé avant le routage, sans accès à NAV tant que rien n'est chargé
-assert.deepStrictEqual(Object.keys(CQ.nav).sort(), ["cheatsheetUrl", "courseOfQuiz", "courseUrl", "findCourse", "get", "partUrl",
+assert.deepStrictEqual(Object.keys(CQ.nav).sort(), ["cheatsheetUrl", "courseOfQuiz", "courseUrl", "findCourse", "get", "go", "partUrl",
   "quizUrl", "reload", "reroute", "setCur", "themesUrl"]);
 assert.strictEqual(CQ.nav.get(), null);
 assert.strictEqual(CQ.nav.findCourse("ma1-x"), null);

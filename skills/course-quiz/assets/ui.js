@@ -351,6 +351,12 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
     });
   }
 
+  /** Changement de page : ferme le menu et toutes les boîtes ouvertes (comme Échap, la dernière d'abord). */
+  function closeAll() {
+    closeMenu();
+    for (const m of stack.slice().reverse()) m.close("api");
+  }
+
   document.addEventListener("contextmenu", onContextMenu);
-  CQ.ui = { menu, closeMenu, modal, confirm: confirmDialog, copy, contextMenu: { register }, placeMenu, mergeItems, decideMenu };
+  CQ.ui = { menu, closeMenu, closeAll, modal, confirm: confirmDialog, copy, contextMenu: { register }, placeMenu, mergeItems, decideMenu };
 })();

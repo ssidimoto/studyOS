@@ -436,13 +436,17 @@ const weekOf = (q) => { const m = /^W(\d+)/i.exec(String(q?.label || "")); retur
 
 /* NAV : GET /api/stats (cours → quiz → parties, thématiques) + GET /api/prefs (cours archivés). */
 let NAV = null;
+let navAsked = 0, navGot = 0;                    // deux relectures en vol : la plus ancienne n'écrase jamais la plus récente
 async function loadNav(force = false) {
   if (NAV && !force) return NAV;
+  const n = ++navAsked;
   const [stats, prefs] = await Promise.all([
     api("GET", "/api/stats"),
     api("GET", "/api/prefs").catch(() => ({ archived: [] })),
   ]);
   if (stats.levels) LEVELS = { ...LEVELS, ...stats.levels };
+  if (n < navGot) return NAV;
+  navGot = n;
   const courses = [];
   for (const s of stats.semesters || []) {
     for (const c of s.courses || []) courses.push({ ...c, semesterLabel: s.label || s.key || c.semester || "" });
@@ -636,11 +640,11 @@ async function deleteQuiz(id) {
     }
     return;
   }
-  const here = pageIsQuiz(CQ.page, id);
+  const here = !leaving() && pageIsQuiz(CQ.page, id);   // en partance (Précédent pendant la suppression) : l'adresse est déjà celle d'une autre page
   if (takeState && takeState.quiz && takeState.quiz.id === id) takeState.discard();   // avant d'effacer : rien ne réécrit
   forgetQuizLocal(id);
   toast("Quiz moved to trash");
-  if (here) history.replaceState(null, "", courseUrl(course.slug));                  // la page du quiz n'existe plus
+  if (here) history.replaceState(history.state, "", courseUrl(course.slug));                  // la page du quiz n'existe plus
   try {
     await CQ.nav.reload();
   } catch (_) {
@@ -650,8 +654,8 @@ async function deleteQuiz(id) {
   // Dernier quiz du cours : le cours quitte la barre latérale (stats.py ne liste que les cours qui ont un quiz) et ses
   // pages (/c/<slug>…) répondraient « Course not found » : retour à l'accueil.
   const courseGone = !CQ.nav.findCourse(course.slug);
-  const onCourse = !!(CQ.page && CQ.page.ctx && CQ.page.ctx.slug === course.slug);    // page du cours, de ses thématiques, de sa cheat sheet
-  if (courseGone && (here || onCourse)) history.replaceState(null, "", "/");
+  const onCourse = !leaving() && !!(CQ.page && CQ.page.ctx && CQ.page.ctx.slug === course.slug);    // page du cours, de ses thématiques, de sa cheat sheet
+  if (courseGone && (here || onCourse)) history.replaceState(history.state, "", "/");
   // Seules les pages qui listent des quiz sont redessinées. Un formulaire, une correction d'un AUTRE quiz et la cheat
   // sheet (texte en cours d'édition, pas encore enregistré) restent en place : la barre latérale suit déjà NAV.
   const lists = ["index", "course", "themes"].includes(CQ.page && CQ.page.name);
@@ -669,7 +673,7 @@ function quizMenuItems({ target }) {
   const link = target.closest("a[href]");
   const url = new URL(link ? link.getAttribute("href") : partUrl(q.id, nextPart(q)), location.href).href;
   return [
-    { label: "Open", force: true, onSelect: () => { location.href = url; } },
+    { label: "Open", force: true, onSelect: () => { go(url); } },
     ...(link ? [
       { label: "Open in a new tab", force: true, onSelect: () => { window.open(url, "_blank", "noopener"); } },
       { label: "Copy link address", force: true, onSelect: () => {
@@ -704,8 +708,8 @@ function ticket(c, q, withCourse) {
   const spent = totalTimeSeconds(q.time_s, localTimeSeconds(q.id));     // lu à l'affichage : pas de timer sur la carte
   const card = el("article", {
     class: "tk", "data-quiz-id": q.id, tabindex: "0", role: "link", "aria-label": `${shortTitle(q.title) || q.label}: open ${partName(nx)}`,
-    onclick: (e) => { if (!e.target.closest("a, button")) location.href = href; },
-    onkeydown: (e) => { if (e.key === "Enter" && e.target === card) location.href = href; },
+    onclick: (e) => { if (!e.target.closest("a, button")) go(href); },
+    onkeydown: (e) => { if (e.key === "Enter" && e.target === card) go(href); },
   },
   el("div", { class: "tk-num" },
     el("span", {}, isWeek ? (wk.includes("–") ? "weeks" : "week") : "quiz"),
@@ -737,9 +741,10 @@ function ticketGrid(items, empty, { limit = 4, withCourse = true } = {}) {
 
 // ------------------------------------------------------------------ accueil (/)
 
-async function viewHome(app) {
-  document.title = "course-quiz";
+async function viewHome(app, commit) {
   const ping = await api("GET", "/api/ping").catch(() => ({}));
+  if (!commit()) return;
+  document.title = "course-quiz";
   const name = typeof ping?.user === "string" && ping.user.trim() ? ping.user.trim() : null;
   const all = activeCourses().flatMap((c) => (c.quizzes || []).map((q) => [c, q]));
   // ordre du semestre (semaine 1, 2, 3…), cours mélangés ; à semaine égale, le quiz le plus récent d'abord
@@ -839,8 +844,9 @@ function viewThemes(app, slug, tid) {
   document.title = `Themes — ${c.name}`;
   let first = true;
   const select = (id) => {
+    if (leaving()) return;                         // une autre page arrive : l'adresse est déjà la sienne
     cur = id;
-    try { history.replaceState(null, "", themesUrl(slug, id)); } catch (_) { /* rien */ }
+    try { history.replaceState(history.state, "", themesUrl(slug, id)); routed = addr(); } catch (_) { /* rien */ }
     CQ.page = { name: "themes", ctx: { slug, theme_id: id } };
     draw();
   };
@@ -1024,12 +1030,13 @@ function quizHead(quiz, k, keep, retour, grading = null) {
     el("nav", { class: "pills", "aria-label": "Quiz parts" }, pill("core"), pill("deep"))];
 }
 
-async function viewQuiz(app, id, k, { fresh = false, retour = null } = {}) {
+async function viewQuiz(app, id, k, { fresh = false, retour = null, commit } = {}) {
   const sq = NAV.byQuiz.get(id)?.[1];
   const keep = retour ? { from: retour } : null;
   const retained = sq?.parts?.[k]?.last_attempt_id;
   if (retained && !fresh) {
     const data = await api("GET", `/api/attempts/${aid(retained)}`);
+    if (!commit()) return null;
     const other = k === "core" ? "deep" : "core";
     renderAttempt(app, data, {
       parts: [k],
@@ -1042,6 +1049,7 @@ async function viewQuiz(app, id, k, { fresh = false, retour = null } = {}) {
     return { name: "results", ctx: { attempt_id: retained } };
   }
   const quiz = await api("GET", `/api/quizzes/${encodeURIComponent(id)}`);
+  if (!commit()) return null;                    // avant renderForm : le brouillon de la page quittée est écrit, puis relu
   renderForm(app, quiz, k, { fresh: fresh && partDone(sq, k), keep, retour });
   return { name: "take", ctx: { quiz_id: id, part: k } };
 }
@@ -1108,7 +1116,7 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     window.removeEventListener("storage", onStorage);
   };
   // avant d'effacer le brouillon ou le temps : plus aucune écriture différée (brouillon, onpagehide, chrono)
-  const stopSaving = () => { clearTimeout(saveT); saveT = null; window.onpagehide = null; clock.discard(); unhook(); };
+  const stopSaving = () => { gone = true; clearTimeout(saveT); saveT = null; if (window.onpagehide === flush) window.onpagehide = null; clock.discard(); unhook(); };
   const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { saveT = null; persist(); }, 250); disarm(); updateProgress(); };
   const setAns = (qid, patch) => {
     draft.answers[qid] = { ...(draft.answers[qid] || {}), ...patch };
@@ -1144,9 +1152,9 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     ...nodes,
     el("div", { class: "submitbar" }, progress, timer, el("span", { class: "grow" }), submit)])));
 
-  takeState = {
+  const mine = takeState = {
     quiz, part: k, draft, questions, persist, flush,
-    leave() { clock.stop(); unhook(); },               // route() : on quitte le formulaire, le dernier temps est écrit
+    leave() { flush(); disarm(); clock.stop(); unhook(); },   // route() : on quitte le formulaire, dernière frappe et dernier temps écrits
     discard() { stopSaving(); clearInterval(route._iv); },   // quiz supprimé : ni brouillon ni temps ne doivent revenir
     showHint(qid, n) {
       const badge = cards.get(qid)?.querySelector(".hint-count");
@@ -1212,12 +1220,14 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
         { started_at: draft.started_at, active_s: Math.min(clock.seconds(), ACTIVE_MAX_S), quiz_revision: quiz.revision,
           answers, parts: [k], hints });
       stopSaving();
+      // Parti ailleurs pendant l'envoi : l'envoi compte, mais ne ramène pas ici et ne touche pas à la page affichée.
+      if (takeState !== mine || leaving()) { await submittedAway(quiz, k, mine, [key, tkey]); return; }
       store.del(key);
       store.del(tkey);
       clearInterval(route._iv);
       takeState = null;
       // une tentative sans aucune réponse n'est pas retenue par stats.py : on l'affiche alors directement
-      location.href = Object.keys(answers).length ? partUrl(quiz.id, k, keep) : `/a/${aid(res.attempt_id)}`;
+      await go(Object.keys(answers).length ? partUrl(quiz.id, k, keep) : `/a/${aid(res.attempt_id)}`);
     } catch (err) {
       submit.disabled = false;
       submit.textContent = "Retry sending";
@@ -1450,6 +1460,7 @@ function renderAttempt(app, data, view) {
     btn.disabled = true;
     try {
       const res = await api("POST", `${url}/review`, {});
+      if (!page.isConnected) return;                       // page quittée : ne pas couper le relevé de la suivante
       st.job = res.autograde;
       st.sawActive = true;
       paintScore();
@@ -1457,6 +1468,7 @@ function renderAttempt(app, data, view) {
       refreshPills();
       notify();
     } catch (err) {
+      if (!page.isConnected) return;
       btn.disabled = false;
       toast(`Couldn't start grading: ${err.message}`, true);
     }
@@ -1738,10 +1750,24 @@ function resultCard(q, attempt, L, opts = {}) {
   return card;
 }
 
+/* L'envoi d'un formulaire quitté entre-temps vient d'aboutir. Les événements `storage` ne se déclenchent pas dans le même
+   onglet : si la même partie a été rouverte, son formulaire est abandonné ici (sinon il réécrirait le brouillon envoyé). */
+async function submittedAway(quiz, k, mine, keys) {
+  const again = takeState && takeState !== mine && takeState.quiz.id === quiz.id && takeState.part === k;
+  if (again) takeState.discard();
+  for (const key of keys) store.del(key);
+  toast(`${partName(k)} submitted: ${shortTitle(quiz.title)}.`);
+  await refreshNav();
+  // les pages qui listent des quiz et le formulaire rouvert montrent encore l'ancien état ; les autres restent en place
+  if (!leaving() && (again || ["index", "course", "themes"].includes(CQ.page && CQ.page.name))) await route();
+}
+
+
 // ------------------------------------------------------------------ tentative précise (/a/<attempt_id>)
 
-async function viewAttempt(app, attemptId) {
+async function viewAttempt(app, attemptId, commit) {
   const data = await api("GET", `/api/attempts/${aid(attemptId)}`);
+  if (!commit()) return;
   const quiz = data.quiz;
   const [c, sq] = NAV.byQuiz.get(quiz.id) || [];
   setCur({ slug: c?.slug, quiz_id: quiz.id });
@@ -1772,6 +1798,7 @@ CQ.nav = {
   setCur,                                                   // met un cours / quiz en avant : {slug, quiz_id}
   async reload() { await loadNav(true); renderSide(CUR); CQ.emit("nav:reload", NAV); return NAV; },   // « nav:reload » : une page qui garde son état (cheat sheet) remet son en-tête à jour
   reroute: () => route(),                                   // réaffiche la page courante
+  go: (url, opts) => go(url, opts),                         // change de page sans recharger : go(url, {replace})
 };
 Object.assign(CQ.h, { partUrl, courseUrl, ptsLabel, shortTitle, rubricOf, isAnswered });
 
@@ -1786,8 +1813,98 @@ function customRoute(parts) {
   return null;
 }
 
-async function route() {
-  const app = $("#app");
+/* Changer de page ne recharge rien : go() change l'adresse, route() remplace le contenu de #app. Ordre d'une page :
+   données → commit() → dessin. L'ancienne page reste affichée et utilisable jusqu'à commit(), qui la quitte (brouillon et
+   temps écrits, minuteries arrêtées) juste avant le dessin de la nouvelle, ou refuse (false) si une navigation plus
+   récente a pris le relais : la vue s'arrête alors sans rien dessiner. */
+let routeSeq = 0;                                // numéro de la dernière navigation demandée
+let shownSeq = 0;                                // … et de celle affichée
+let routed = null;                               // chemin + query de la dernière navigation demandée
+let shownKey = null;                             // clé (history.state.cq) de l'entrée d'historique affichée
+const addr = () => location.pathname + location.search;
+const leaving = () => routeSeq !== shownSeq;     // une page est demandée, pas encore affichée
+
+const SCROLL_KEY = "course-quiz:scroll";         // sessionStorage : {clé d'entrée: défilement}, pour Précédent / Suivant et F5
+const SCROLL_MAX = 60;
+let scrolls = {};
+let keyN = 0;
+/** Clé de l'entrée d'historique courante, posée si elle n'en a pas (première page, ancre #A15 suivie par le navigateur). */
+function entryKey() {
+  const st = history.state && typeof history.state === "object" ? history.state : {};
+  if (typeof st.cq === "string") return st.cq;
+  const cq = `${Date.now().toString(36)}-${++keyN}`;
+  history.replaceState({ ...st, cq }, "", location.href);
+  return cq;
+}
+function keepScroll() {                          // sous la clé de la page AFFICHÉE (pas celle, déjà changée, de l'adresse)
+  if (!shownKey) return;
+  delete scrolls[shownKey];                      // remis en dernier : les plus anciens partent d'abord
+  scrolls[shownKey] = window.scrollY;
+  for (const k of Object.keys(scrolls).slice(0, -SCROLL_MAX)) delete scrolls[k];
+}
+
+/** Adresse interne à ouvrir sans recharger pour un clic sur `a` (chemin + query + ancre), ou null : laisser faire le
+ *  navigateur (autre onglet, téléchargement, autre site, fichier, ancre de la même page). Pur. */
+const PAGE_PATH = /^\/(?:$|[cqa]\/[^/])/;
+function pageLink(e, a, loc) {
+  if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return null;
+  const href = a.getAttribute("href");
+  const target = a.getAttribute("target");
+  if (href === null || a.hasAttribute("download") || (target && target !== "_self")) return null;
+  let url;
+  try { url = new URL(href, loc.href); } catch (_) { return null; }
+  if (url.origin !== loc.origin || !PAGE_PATH.test(url.pathname)) return null;
+  if (url.hash && url.pathname === loc.pathname && url.search === loc.search) return null;
+  return url.pathname + url.search + url.hash;
+}
+
+/** Ouvre une page de l'application. Même adresse (résultats après un envoi…) : la page est relue, sans nouvelle entrée. */
+function go(url, { replace = false } = {}) {
+  const u = new URL(url, location.href);
+  keepScroll();
+  const same = u.pathname + u.search === addr();
+  if (replace || same) history.replaceState(history.state, "", u.href);
+  else history.pushState(null, "", u.href);
+  return route({ nav: "go" });
+}
+
+function onLinkClick(e) {
+  const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+  const url = a && pageLink(e, a, location);
+  if (!url) return;
+  e.preventDefault();
+  go(url);
+}
+
+/* Précédent / Suivant. « popstate » part aussi pour une simple ancre : même page, rien à redessiner. */
+function onPopState() {
+  keepScroll();
+  if (addr() !== routed) { route({ nav: "pop" }); return; }
+  if (leaving()) return;
+  shownKey = entryKey();
+  if (!location.hash && typeof scrolls[shownKey] === "number") window.scrollTo(0, scrolls[shownKey]);
+}
+
+/* La page est dessinée : défilement et focus. `nav` : "go" (lien), "pop" (Précédent / Suivant), "load" (chargement),
+   null (même page redessinée : on ne bouge que vers l'ancre, comme avant). */
+function settle(app, nav) {
+  shownKey = entryKey();
+  const y = nav === "pop" || nav === "load" ? scrolls[shownKey] : undefined;
+  if (typeof y === "number") window.scrollTo(0, y);
+  else {
+    if (nav && nav !== "load") window.scrollTo(0, 0);
+    jumpToHash();
+  }
+  if (nav !== "go" && nav !== "pop") return;
+  const active = document.activeElement;
+  if (active && active.closest && active.closest("#drawer")) return;      // on écrit dans le chat : le focus y reste
+  app.setAttribute("tabindex", "-1");
+  app.focus({ preventScroll: true });
+}
+
+/* Quitte la page affichée. */
+function leavePage(nav) {
+  if (nav && CQ.ui && CQ.ui.closeAll) CQ.ui.closeAll();
   clearInterval(route._iv);
   clearTimeout(renderAttempt._poll);
   takeState?.leave?.();                                 // formulaire quitté : dernier temps actif écrit, écouteurs retirés
@@ -1795,12 +1912,28 @@ async function route() {
   window.onbeforeunload = null;
   window.onpagehide = null;
   viewThemes.close = null;
+}
+
+async function route({ nav = null } = {}) {
+  const app = $("#app");
+  const seq = ++routeSeq;
+  routed = addr();
+  let left = false;
+  const commit = () => {
+    if (seq !== routeSeq) return false;
+    if (!left) { left = true; leavePage(nav); }
+    return true;
+  };
   let page = { name: "unknown", ctx: {} };
   const dec = (s) => { try { return decodeURIComponent(s); } catch (_) { return s; } };
   const parts = location.pathname.split("/").filter(Boolean).map(dec);
   const params = new URLSearchParams(location.search);
   try {
-    await loadNav();
+    // Notes, tentatives et quiz ont pu changer depuis la dernière page : relus à chaque navigation (c'est d'eux que dépend
+    // formulaire ou résultats). Serveur momentanément muet : on garde ceux qu'on a.
+    if (nav === "go" || nav === "pop") await loadNav(true).catch((err) => { if (!NAV) throw err; });
+    else await loadNav();
+    if (seq !== routeSeq) return;
     const custom = customRoute(parts);
     if (custom) {
       // un module peut désigner le cours / quiz à mettre en avant dans la barre latérale : ctx.cur = {slug, quiz_id}
@@ -1808,19 +1941,22 @@ async function route() {
       if (cur && typeof cur === "object") setCur(cur);
       else { CUR = {}; renderSide(CUR); }
       page = { name: custom.route.name, ctx: custom.ctx };
-      await custom.route.view(app, custom.ctx);
+      if (custom.route.view.length < 3) commit();          // module sans commit : page quittée avant qu'il ne dessine
+      await custom.route.view(app, custom.ctx, commit);
     } else if (parts.length === 3 && parts[0] === "c" && parts[2] === "cheatsheet") {
       // repli : cheatsheet.js enregistre normalement cette page (CQ.register) ; sans lui, pas de « Page not found »
       setCur({ slug: parts[1] });
       page = { name: "cheatsheet", ctx: { slug: parts[1] } };
+      commit();
       viewCheatsheetFallback(app, parts[1]);
     } else if (parts.length === 0) {
       CUR = { home: true };
       renderSide(CUR);
       page = { name: "index", ctx: {} };
-      await viewHome(app);
+      await viewHome(app, commit);
     } else if (parts[0] === "c" && parts[1] && (parts.length === 2 || ((parts[2] === "themes" || parts[2] === "thematiques") && parts.length <= 4))) {
       const slug = parts[1];
+      commit();
       setCur({ slug });
       if (parts.length === 2) {
         page = { name: "course", ctx: { slug } };
@@ -1834,30 +1970,34 @@ async function route() {
       const [c, sq] = NAV.byQuiz.get(id) || [];
       const k = parts.length === 3 ? CQ.partKey(parts[2]) : null;
       if (k !== "core" && k !== "deep") {               // /q/<id>, /q/<id>/complet… : la partie où on en est
-        location.replace(partUrl(id, nextPart(sq), { from: backParam(params) }) + location.hash);
-        return;
+        history.replaceState(history.state, "", partUrl(id, nextPart(sq), { from: backParam(params) }) + location.hash);
+        return route({ nav });
       }
       setCur({ slug: c?.slug, quiz_id: id });
-      page = await viewQuiz(app, id, k, { fresh: params.has("retake") || params.has("nouveau"), retour: backParam(params) });
+      page = await viewQuiz(app, id, k, { fresh: params.has("retake") || params.has("nouveau"), retour: backParam(params), commit });
     } else if (parts[0] === "a" && parts.length === 2) {
       page = { name: "results", ctx: { attempt_id: parts[1] } };
-      await viewAttempt(app, parts[1]);
+      await viewAttempt(app, parts[1], commit);
     } else if (parts[0] === "dashboard") {
-      location.replace("/");                            // l'ancien tableau de bord : remplacé par les pages de cours
-      return;
+      history.replaceState(history.state, "", "/");     // l'ancien tableau de bord : remplacé par les pages de cours
+      return route({ nav });
     } else {
+      commit();
       CUR = {};
       renderSide(CUR);
       document.title = "Page not found — course-quiz";
       app.replaceChildren(pageEl(back("/", "Home"), el("div", { class: "empty" }, "Page not found.")));
     }
   } catch (err) {
+    if (!commit()) return;
     if (NAV) renderSide(CUR);
     app.replaceChildren(pageEl(back("/", "Home"), el("div", { class: "empty error" }, `Error: ${err.message}`)));
   }
   // Les vues sont asynchrones : le navigateur a résolu l'ancre avant que le DOM n'existe (#A15 depuis le panneau
   // d'une thématique…). On rejoue le saut une fois la page rendue.
-  jumpToHash();
+  if (seq !== routeSeq) return;
+  shownSeq = seq;
+  settle(app, nav);
   CQ.page = page;
   CQ.emit("page", CQ.page);
 }
@@ -1867,8 +2007,19 @@ async function route() {
 
 if (typeof window !== "undefined" && typeof document !== "undefined") {
   window.addEventListener("DOMContentLoaded", () => { if (CQ.ui && CQ.ui.contextMenu) CQ.ui.contextMenu.register(quizMenuItems); });
-  window.addEventListener("DOMContentLoaded", route);
-  window.addEventListener("hashchange", jumpToHash);   // ancres d'une même page (#A15…)
+  window.addEventListener("DOMContentLoaded", () => {
+    try { scrolls = JSON.parse(sessionStorage.getItem(SCROLL_KEY)) || {}; } catch (_) { scrolls = {}; }
+    try { history.scrollRestoration = "manual"; } catch (_) { /* le navigateur garde la main */ }
+    route({ nav: "load" });
+  });
+  window.addEventListener("popstate", onPopState);
+  window.addEventListener("pagehide", () => {
+    keepScroll();
+    try { sessionStorage.setItem(SCROLL_KEY, JSON.stringify(scrolls)); } catch (_) { /* stockage refusé : retour en haut de page */ }
+  });
+  document.addEventListener("click", onLinkClick);
+  // ancres d'une même page (#A15…) ; en partance (Précédent vers q1#A3), l'ancre est celle de la page qui arrive : settle() s'en charge
+  window.addEventListener("hashchange", () => { if (!leaving()) jumpToHash(); });
   document.addEventListener("click", toggleDrawer);
   document.addEventListener("keydown", (e) => {        // Échap ferme le panneau d'une thématique (pas le chat ouvert)
     if (e.key !== "Escape" || !viewThemes.close) return;
@@ -1881,5 +2032,5 @@ if (typeof module !== "undefined") {
     nextPart, weekNum, safeRetour, query, answeredIds, isAnswered,
     gradeSig, optionRows, optionSrText, rubricCredits, rubricRows, correctionMode, resultCard,
     createActiveClock, storageRemoved, timeKey, attemptTimeSeconds, totalTimeSeconds, minutes, spentLabel, SPENT_MIN_S, pageIsQuiz, TICK_CAP_MS,
-    courseHead, isLastQuiz, LAST_QUIZ_NOTE };
+    courseHead, isLastQuiz, LAST_QUIZ_NOTE, pageLink };
 }
