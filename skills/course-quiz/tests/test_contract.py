@@ -530,16 +530,6 @@ class TestServerV2(unittest.TestCase):
             serve.main()
         self.assertNotIn("ancienne version", out.getvalue())
 
-    @unittest.skipUnless(getattr(serve.chat_store, "STUB", False), "chat_store implémenté (W3)")
-    def test_chats_stub_503(self):
-        """Stub W0 de chat_store : ignoré dès que W3 retire chat_store.STUB."""
-        self.assertEqual(self.req("GET", "/api/chats")[0], 503)
-
-    @unittest.skipUnless(getattr(serve.claude_local, "STUB", False), "claude_local implémenté (W2)")
-    def test_claude_status_stub_503(self):
-        """Stub W0 de claude_local : ignoré dès que W2 retire claude_local.STUB."""
-        self.assertEqual(self.req("GET", "/api/claude/status")[0], 503)
-
     def test_attempt_parts_flow(self):
         st, res = self.req("POST", "/api/quizzes/ma1-test-w01/attempts",
                            {"answers": ANSWERS, "part": "concept", "hints": {"A1": 1, "B1": 4}})
