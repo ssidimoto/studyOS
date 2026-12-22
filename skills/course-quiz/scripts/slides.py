@@ -956,8 +956,8 @@ def deck_rev(path):
 
 
 def cross_site(h):
-    """Vrai (après avoir répondu 403) si la requête GET vient d'une autre origine que l'appli. Un <img src> ou un <embed> d'une
-    page quelconque peut demander ces URL : sans Origin (un GET d'image n'en envoie pas) mais avec Sec-Fetch-Site: cross-site, que
+    """Vrai (après avoir répondu 403) si la requête GET vient d'une autre origine que l'appli. Réservé au RENDU des pages en PNG
+    (pdftoppm + cache disque) : un <img src> d'une page quelconque peut demander ces URL : sans Origin (un GET d'image n'en envoie pas) mais avec Sec-Fetch-Site: cross-site, que
     seul le navigateur écrit. Autorisés : same-origin (l'appli), none (barre d'adresse, favori), un client sans cet en-tête ;
     refusés : tout autre Sec-Fetch-Site (cross-site, same-site, vide) et un Origin que serve.origin_ok() refuse."""
     site = h.headers.get("Sec-Fetch-Site")
@@ -968,8 +968,8 @@ def cross_site(h):
 
 
 def serve_pdf(h, entry, deck_id):
-    if cross_site(h):
-        return None
+    # Pas de cross_site() ici : servir un fichier ne coûte presque rien (contrairement au rendu PNG) et le lecteur PDF intégré du
+    # navigateur recharge le document par ses propres requêtes (Range) dont l'en-tête Sec-Fetch-Site n'est pas garanti.
     deck, path = _find_deck(h, entry, deck_id)
     if deck is None:
         return None

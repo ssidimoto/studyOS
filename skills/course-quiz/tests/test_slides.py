@@ -1291,19 +1291,12 @@ class TestSlidesPdfEndpoint(SlidesServerCase):
             self.assertEqual((st, body, r.getheader("Content-Range")), (206, self.pdf1, f"bytes 0-{n - 1}/{n}"), header[:12])
         self.assertEqual(self.get(self.URL, parse=False)[0], 200)                 # le serveur répond toujours
 
-    def test_cross_site_requests_are_refused_and_the_apps_own_are_not(self):
-        """<embed src="http://127.0.0.1:8765/api/quizzes/…/slides/<deck>.pdf"> sur une page quelconque : requête inter-site
-        (Sec-Fetch-Site: cross-site, ou un Origin étranger). Refusée en 403 ; les requêtes de l'appli (même origine, barre
-        d'adresse, client sans ces en-têtes) restent servies, Range compris."""
-        own = f"http://127.0.0.1:{self.port}"
-        for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}, {"Origin": "http://evil.example"},
-                        {"Origin": "null"}, {"Sec-Fetch-Site": "cross-site", "Origin": own}, {"Sec-Fetch-Site": ""},
-                        {"Sec-Fetch-Site": "cross-site", "Range": "bytes=0-9"}, {"Sec-Fetch-Site": "same-origin", "Origin": "http://evil.example"}):
-            st, body, _ = self.get(self.URL, headers=headers)
-            self.assertEqual((st, body), (403, {"error": "cross-site requests are not allowed here"}), headers)
-        self.assertEqual(self.req("HEAD", self.URL, headers={"Sec-Fetch-Site": "cross-site"}, parse=False)[0], 403)
-        for headers in ({}, {"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {"Origin": own},
-                        {"Sec-Fetch-Site": "same-origin", "Origin": own}, {"Sec-Fetch-Site": "same-origin", "Range": "bytes=0-9"}):
+    def test_the_pdf_is_served_whatever_sec_fetch_site_says(self):
+        """Le PDF n'est PAS protégé contre les requêtes inter-site (seul le rendu PNG l'est) : le lecteur PDF du navigateur
+        recharge le document par ses propres requêtes (Range) dont Sec-Fetch-Site n'est pas garanti ; le refuser casserait
+        « Open PDF at page N ». Un Origin étranger sur un GET de fichier n'y change rien non plus."""
+        for headers in ({}, {"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {"Sec-Fetch-Site": "cross-site"},
+                        {"Sec-Fetch-Site": "same-site", "Range": "bytes=0-9"}, {"Sec-Fetch-Site": "same-origin", "Range": "bytes=0-9"}):
             st, body, _ = self.get(self.URL, headers=headers, parse=False)
             self.assertIn(st, (200, 206), headers)
             self.assertEqual(body, self.pdf1[:10] if "Range" in headers else self.pdf1, headers)
