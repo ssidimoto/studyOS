@@ -293,6 +293,16 @@ const g = (score, max, pending = 0) => ({ result: { score, max, pending } });
   assert.deepStrictEqual(reviewState(p).items.map((r) => r.id), ["A2", "B2"]);
 }
 
+// ---- un vrai/faux à justifier est une question rédigée : il entre dans « To review » (le n° 1 ne disparaît plus)
+{
+  const just = navState("results", [
+    { ...Q("B1", "tf", 4), answer: { value: true, justify: { rubric: [] } } },
+    { ...Q("B2", "tf", 4), justify: true },
+    Q("B3", "tf", 1),
+  ], { attempt: { grading: { B1: { result: { score: 2, max: 4 } }, B2: { result: { score: 0, max: 4 } }, B3: { result: { score: 0, max: 1 } } } } });
+  assert.deepStrictEqual(reviewState(just).items.map((x) => x.id), ["B1", "B2"]);
+}
+
 // ---- « To review » : états vides (jamais une fausse bonne nouvelle)
 {
   const mk = (specs) => navState("results", specs.map(([id, type]) => Q(id, type, 2)), {

@@ -111,7 +111,9 @@ function navState(mode, questions, data = {}) {
     const h = hintMap && hintMap[q.id];
     const hints = Number.isInteger(h) && h > 0 ? h : 0;          // même critère que resultCard et le formulaire : un nombre entier d'indices > 0
     const source = results ? sourceOf(q.source_ref) : null;
-    const pill = { id: q.id, n, part, type: q.type, source, hints, tone: "todo", glyph: "", label: "", score: 0, max: num(q.points), pending: 0,
+    // question rédigée : ouverte, ou vrai/faux avec justification écrite (même critère que la carte)
+    const written = q.type === "open" || (q.type === "tf" && !!(q.justify || (q.answer && q.answer.justify)));
+    const pill = { id: q.id, n, part, type: q.type, written, source, hints, tone: "todo", glyph: "", label: "", score: 0, max: num(q.points), pending: 0,
       answered: false, live: false, now: false };
     let what = "";
     if (!results) {
@@ -155,11 +157,11 @@ function navLegend(pills) {
   return LEGEND_ORDER.filter((t) => count[t]).map((t) => ({ tone: t, glyph: GLYPH[t], count: count[t], text: `${count[t]} ${TONE_WORD[t]}` }));
 }
 
-/** « To review » : les questions OUVERTES déjà corrigées qui n'ont pas la note maximale (partiel ou 0, sans réponse comprise),
- *  dans l'ordre du quiz, avec l'endroit à relire. Une QCM, un numérique ou un vrai/faux raté n'y figure pas, ni une question
+/** « To review » : les questions RÉDIGÉES (ouvertes, ou vrai/faux à justifier) déjà corrigées qui n'ont pas la note maximale (partiel ou 0, sans réponse comprise),
+ *  dans l'ordre du quiz, avec l'endroit à relire. Une QCM, un numérique ou un vrai/faux sans justification raté n'y figure pas, ni une question
  *  encore en attente de correction. {id, n, part, tone, glyph, points, heading (raccourci), pages, source, label}. */
 function reviewItems(pills) {
-  return pills.filter((p) => p.type === "open" && (p.tone === "partial" || p.tone === "zero")).map((p) => ({
+  return pills.filter((p) => p.written && (p.tone === "partial" || p.tone === "zero")).map((p) => ({
     id: p.id, n: p.n, part: p.part, tone: p.tone, glyph: p.glyph, source: p.source, label: p.label,
     points: `${fmt(p.score)} / ${pts(p.max)}`,
     heading: p.source ? p.source.short : "", pages: p.source ? p.source.pages : "",
@@ -171,7 +173,7 @@ function reviewItems(pills) {
  *  ou des corrections encore en attente et rien à relire pour l'instant (pas de fausse bonne nouvelle : la section reste masquée). */
 function reviewState(pills) {
   const items = reviewItems(pills);
-  const open = pills.filter((p) => p.type === "open");
+  const open = pills.filter((p) => p.written);
   const waiting = open.some((p) => p.tone === "pending");
   return { items, state: items.length ? "list" : open.length && !waiting ? "clear" : "hidden" };
 }
