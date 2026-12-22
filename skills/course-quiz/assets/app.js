@@ -512,16 +512,40 @@ function setCur(cur) {
   renderSide(CUR);
 }
 
+/* Repli/dépli explicite par cours ({slug: bool}) ; sans choix : seul le cours affiché est ouvert. */
+function sideChoice() {
+  const saved = store.get(OPEN_KEY);
+  return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+}
+const sideOpen = (slug, choice = sideChoice()) => (typeof choice[slug] === "boolean" ? choice[slug] : slug === CUR.slug);
+function toggleSide(slug) {
+  const choice = sideChoice();
+  store.set(OPEN_KEY, { ...choice, [slug]: !sideOpen(slug, choice) });
+  renderSide(CUR);
+}
+
+/* Bloc d'un cours (.crs), gardé d'un dessin à l'autre avec sa flèche et sa liste : un nœud recréé ou déplacé perdrait
+   l'animation d'ouverture en cours (le menu est redessiné au clic, puis encore quand la page arrive). */
+function courseBlock(side, slug) {
+  const old = Array.from(side.children).find((n) => n.getAttribute("data-slug") === slug);
+  if (old) return old;
+  return el("div", { class: "crs", "data-slug": slug },
+    el("div", { class: "crs-row" }, el("button", { class: "tw", type: "button", onclick: () => toggleSide(slug) }, "▸")),
+    el("div", { class: "qwrap" }, el("div", { class: "qlist" })));
+}
+
+/* Remplace le contenu de `side` par `nodes` sans détacher ceux qui y sont déjà, dans le même ordre. */
+function placeNodes(side, nodes) {
+  for (const n of Array.from(side.childNodes)) if (!nodes.includes(n)) n.remove();
+  nodes.forEach((n, i) => { if (side.childNodes[i] !== n) side.insertBefore(n, side.childNodes[i] || null); });
+}
+
 function renderSide(cur = CUR) {
   const side = $("#side");
   if (!side || !NAV) return;
-  // repli/dépli explicite par cours ({slug: bool}) ; sans choix : seul le cours affiché est ouvert.
   // Flèche ▸ : ouvre ou ferme ce cours seulement. Clic sur le nom d'un cours : tous les autres se replient,
   // celui-ci s'ouvre. Un repli du cours affiché est oublié à l'arrivée sur une de ses pages (setCur).
-  const saved = store.get(OPEN_KEY);
-  const choice = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
-  const isOpen = (slug) => (typeof choice[slug] === "boolean" ? choice[slug] : slug === cur.slug);
-  const toggle = (slug) => { store.set(OPEN_KEY, { ...choice, [slug]: !isOpen(slug) }); renderSide(cur); };
+  const choice = sideChoice();
   const only = (slug, e) => {              // clic simple sur le nom (pas ctrl/⌘/maj-clic vers un autre onglet)
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     store.set(OPEN_KEY, { [slug]: true });
@@ -535,23 +559,28 @@ function renderSide(cur = CUR) {
   const active = activeCourses();
   for (const c of active) {
     if (c.semesterLabel !== sem) { sem = c.semesterLabel; nodes.push(el("div", { class: "sem" }, sem || "Courses")); }
-    const open = isOpen(c.slug);
+    const open = sideOpen(c.slug, choice);
     const p = c.mastery?.percent;
-    nodes.push(el("div", { class: `crs${open ? " open" : ""}${cur.slug === c.slug ? " on" : ""}` },
-      el("div", { class: "crs-row" },
-        el("button", { class: "tw", type: "button", "aria-expanded": String(open),
-          "aria-label": `${open ? "Collapse" : "Expand"} ${c.name}`, onclick: () => toggle(c.slug) }, "▸"),
+    const block = courseBlock(side, c.slug);
+    const [row, wrap] = block.children;
+    const tw = row.children[0];
+    block.className = `crs${open ? " open" : ""}${cur.slug === c.slug ? " on" : ""}`;
+    tw.setAttribute("aria-expanded", String(open));
+    tw.setAttribute("aria-label", `${open ? "Collapse" : "Expand"} ${c.name}`);
+    for (const n of Array.from(row.children).slice(1)) n.remove();
+    row.append(...[
         el("a", { class: "nm", href: courseUrl(c.slug), title: c.name, onclick: (e) => only(c.slug, e) }, c.name),
         typeof p === "number" ? el("span", { class: "pc", title: "course mastery" }, `${Math.round(p)}%`) : null,
         el("button", { class: "arch", type: "button", title: "Archive this course", "aria-label": `Archive ${c.name}`,
-          onclick: () => setArchived(c.slug, true) }, "⤓")),
-      el("div", { class: "qlist" }, (c.quizzes || []).map((q) => {
+          onclick: () => setArchived(c.slug, true) }, "⤓")].filter(Boolean));
+    wrap.children[0].replaceChildren(...(c.quizzes || []).map((q) => {
         const n = partsDone(q);
         return el("a", { class: `qitem${cur.quiz_id === q.id ? " cur" : ""}`, "data-quiz-id": q.id, href: partUrl(q.id, nextPart(q)), title: q.title || q.label,
           "aria-current": cur.quiz_id === q.id ? "page" : null },
           el("b", {}, q.label), el("span", {}, shortTitle(q.title) || q.label),
           el("i", { class: n === 2 ? "full" : n === 1 ? "half" : "", title: ["no part done", "one part done", "both parts done"][n] }));
-      }))));
+      }));
+    nodes.push(block);
   }
   if (!active.length) nodes.push(el("p", { class: "side-empty" }, NAV.courses.length ? "All courses are archived." : "No courses yet."));
   const arch = NAV.courses.filter((c) => NAV.archived.has(c.slug));
@@ -562,7 +591,7 @@ function renderSide(cur = CUR) {
       ? arch.map((c) => el("div", { class: "arow" }, el("a", { href: courseUrl(c.slug), title: c.name }, c.name),
         el("button", { type: "button", onclick: () => setArchived(c.slug, false) }, "Restore")))
       : el("div", { class: "arow" }, el("span", {}, "No archived courses."))) : null));
-  side.replaceChildren(...nodes);
+  placeNodes(side, nodes);
 }
 
 /* Archivage côté serveur (PUT /api/prefs) : le cours disparaît du menu et de l'accueil, sa page reste accessible. */

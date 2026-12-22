@@ -37,7 +37,7 @@ const errors = [];
 
 // ---- DOM minimal
 class Node {}
-class Txt extends Node { constructor(t) { super(); this.text = String(t); this.parentElement = null; } get textContent() { return this.text; } }
+class Txt extends Node { constructor(t) { super(); this.text = String(t); this.parentElement = null; } remove() { El.prototype.remove.call(this); } get textContent() { return this.text; } }
 const cls = (e) => (e.attrs.class || "").split(/\s+/).filter(Boolean);
 const simple = (e, sel) => {
   if (sel === ":hover") return false;
@@ -79,6 +79,7 @@ class El extends Node {
   removeAttribute(k) { delete this.attrs[k]; if (k === "hidden") this.hidden = false; }
   remove() { if (this.parentElement) { this.parentElement.kids = this.parentElement.kids.filter((k) => k !== this); this.parentElement = null; } }
   append(...ns) { for (let n of ns) { if (!(n instanceof Node)) n = new Txt(n); if (n.remove) n.remove(); n.parentElement = this; this.kids.push(n); } }
+  insertBefore(n, ref) { win.moves = (win.moves || 0) + 1; n.remove(); n.parentElement = this; this.kids.splice(ref ? this.kids.indexOf(ref) : this.kids.length, 0, n); }
   prepend(...ns) { const old = this.kids; this.kids = []; this.append(...ns); this.kids.push(...old); }
   replaceChildren(...ns) { this.kids.forEach((k) => { k.parentElement = null; }); this.kids = []; this.append(...ns); }
   replaceWith(n) { const p = this.parentElement; if (!p) return; n.parentElement = p; p.kids[p.kids.indexOf(this)] = n; this.parentElement = null; }
@@ -353,6 +354,33 @@ assert.strictEqual(h1(), "Quiz q1");
 winHub.fire("hashchange");                                        // ancre de la page affichée : elle défile
 assert.strictEqual(win.jumped, "A3");
 """, "/q/q1/concept#A3")
+
+    def test_course_menu_keeps_its_nodes_so_the_animation_survives(self):
+        self.run_js(r"""
+await boot();
+const block = (slug) => side.querySelector(`.crs[data-slug=${slug}]`);
+const c1 = block("c1"), c2 = block("c2"), tw = c1.querySelector(".tw"), wrap = c1.querySelector(".qwrap");
+const detached = []; for (const n of [c1, c2, tw, wrap]) { const r = n.remove; n.remove = function () { detached.push(this); r.call(this); }; }
+assert.ok(!c1.classList.contains("open"));
+click(tw);
+assert.ok(c1.classList.contains("open"));
+assert.strictEqual(tw.getAttribute("aria-expanded"), "true");
+assert.strictEqual(wrap.querySelectorAll(".qitem").length, 2);
+click(tw); assert.ok(!c1.classList.contains("open"));
+click(tw); assert.ok(c1.classList.contains("open"));              // la flèche gardée relit l'état du moment
+// nom d'un autre cours : il s'ouvre, c1 se replie, puis la page arrive et redessine le menu
+click(link(c2, "/c/c2")); await settle();
+assert.ok(c2.classList.contains("open") && c2.classList.contains("on") && !c1.classList.contains("open"));
+assert.strictEqual(block("c1"), c1); assert.strictEqual(block("c2"), c2);
+assert.strictEqual(c1.querySelector(".tw"), tw); assert.strictEqual(c1.querySelector(".qwrap"), wrap);
+assert.deepStrictEqual(detached, []);
+assert.strictEqual(c1.querySelectorAll(".nm").length, 1);
+// archivé : le bloc part
+vm.runInContext("NAV.archived.add('c1'); renderSide()", win);
+assert.strictEqual(block("c1"), null);
+vm.runInContext("NAV.archived.clear(); renderSide()", win);
+assert.deepStrictEqual(side.querySelectorAll(".crs").map((n) => n.getAttribute("data-slug")), ["c1", "c2"]);
+""")
 
     def test_failed_submit_after_leaving_keeps_draft(self):
         self.run_js(r"""

@@ -60,15 +60,23 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .crs-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 4px; border-radius: 9px; font-size: 14px; font-weight: 600; }
 .crs-row:hover { background: var(--side-hi); }
 .crs.on > .crs-row { background: var(--side-hi); box-shadow: inset 3px 0 0 var(--side-accent); }
-.crs-row .tw { width: 20px; border: 0; background: transparent; padding: 2px 0; font-size: 10px; color: var(--side-mut); transition: transform .15s; }
+.crs-row .tw { width: 20px; border: 0; background: transparent; padding: 2px 0; font-size: 10px; color: var(--side-mut); transition: transform .28s cubic-bezier(.3, 0, .1, 1); }
 .crs.open .tw { transform: rotate(90deg); }
 .crs-row .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crs-row .pc { font-size: 12px; font-weight: 700; color: var(--side-mut); font-variant-numeric: tabular-nums; }
 .crs-row .arch { display: none; border: 0; background: transparent; color: var(--side-mut); font-size: 13px; padding: 0 2px; line-height: 1; }
 .crs-row:hover .arch, .crs-row .arch:focus-visible { display: inline; }
 .crs-row:hover .pc { display: none; }
-.qlist { padding: 2px 0 8px 22px; display: none; }
-.crs.open .qlist { display: block; }
+/* La liste se déploie : hauteur 0fr → 1fr (la vraie hauteur, sans la mesurer), fondu et léger glissement. Fermée, elle est
+   `visibility: hidden` (hors du clavier et des lecteurs d'écran), mais seulement une fois repliée. */
+.qwrap { display: grid; grid-template-rows: 0fr; visibility: hidden;
+  transition: grid-template-rows .28s cubic-bezier(.3, 0, .1, 1), visibility 0s .28s; }
+.crs.open > .qwrap { grid-template-rows: 1fr; visibility: visible; transition-delay: 0s; }
+.qlist { min-height: 0; overflow: hidden; padding-left: 22px; opacity: 0; transform: translateY(-6px);
+  transition: opacity .22s ease, transform .28s cubic-bezier(.3, 0, .1, 1); }
+.crs.open > .qwrap > .qlist { opacity: 1; transform: none; }
+.qlist > :first-child { margin-top: 2px; }        /* marges et non padding : la liste fermée fait bien 0 px */
+.qlist > :last-child { margin-bottom: 8px; }
 .qitem { display: grid; grid-template-columns: 54px 1fr 8px; gap: 6px; align-items: center; padding: 5px 8px; border-radius: 7px; font-size: 13px; color: var(--side-dim); }
 .qitem:hover, .qitem.cur { background: var(--side-hi); color: #fff; }
 .qitem b { font-size: 11.5px; color: var(--side-mut); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -453,7 +461,7 @@ code.tex { white-space: pre-wrap; }
   h1.t { font-size: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tk, .panel, .pulse, .anchor-hit, .anchor-hit:is(.qq, .ann) > .md:is(.ctx, .q), .tk-num, .crs-row .tw, .gradebar, .gb-fill, .gb-fill::after, .wait.now, .sg-claude::before, .chev, .dw-b { animation: none; transition: none; }
+  .tk, .panel, .pulse, .anchor-hit, .anchor-hit:is(.qq, .ann) > .md:is(.ctx, .q), .tk-num, .crs-row .tw, .qwrap, .qlist, .gradebar, .gb-fill, .gb-fill::after, .wait.now, .sg-claude::before, .chev, .dw-b { animation: none; transition: none; }
 }
 @media print {
   .side, .submitbar, .gradebar, .back, .pills, .tabbar, .toast, .chev-w { display: none !important; }
