@@ -813,7 +813,8 @@ function courseHead(c, tab) {
   const m = c.mastery || {};
   const tabLink = (key, href, label) => el("a", { class: tab === key ? "on" : "", href, "aria-current": tab === key ? "page" : null }, label);
   return [
-    titleRow(back("/", "Home"), el("h1", { class: "t" }, c.name),
+    // la cheat sheet est une sous-page du cours : sa flèche revient à la page du cours ; Quizzes et Themes (onglets) reviennent à l'accueil
+    titleRow(tab === "cheatsheet" ? back(courseUrl(c.slug), c.name) : back("/", "Home"), el("h1", { class: "t" }, c.name),
       el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · "))),
     // sous le titre : la flèche reste le premier élément focusable de la page (le bouton « Restore » vient après)
     archived ? el("div", { class: "blank" }, "🗄 This course is archived: it no longer shows in the menu or on the home page.",

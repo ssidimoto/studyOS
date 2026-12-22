@@ -597,7 +597,7 @@ const backLink = (href, label) => (typeof CQ.h.back === "function" ? CQ.h.back(h
 function courseHeader(c) {
   if (typeof CQ.h.courseHead === "function") return compact(CQ.h.courseHead(c, "cheatsheet"));
   return [
-    backLink("/", "Home"),
+    backLink(CQ.nav.courseUrl(c.slug), c.name),
     el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · ")),
     el("h1", { class: "t" }, c.name),
     el("div", { class: "tabbar" },

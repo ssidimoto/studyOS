@@ -89,9 +89,11 @@ for (const tab of ["quiz", "themes", "cheatsheet", undefined]) {
   assert.deepStrictEqual(kids(row).map((n) => n.tag), ["a", "div", "h1"]);
   const [arrow, over, h1] = kids(row);
   assert.deepStrictEqual(cls(arrow), ["back"]);
-  assert.strictEqual(arrow.attrs["aria-label"], "Back to Home");
-  assert.strictEqual(arrow.attrs.title, "Home");
-  assert.strictEqual(arrow.attrs.href, "/");
+  // la cheat sheet est une sous-page du cours : sa flèche revient à la page du cours, pas à l'accueil
+  const [backLabel, backTitle, backHref] = tab === "cheatsheet" ? ["Back to X <b>", "X <b>", "/c/ma1-x"] : ["Back to Home", "Home", "/"];
+  assert.strictEqual(arrow.attrs["aria-label"], backLabel, String(tab));
+  assert.strictEqual(arrow.attrs.title, backTitle, String(tab));
+  assert.strictEqual(arrow.attrs.href, backHref, String(tab));
   assert.deepStrictEqual(cls(over), ["over"]);
   assert.strictEqual(textOf(over), "Ma1 · course");
   assert.deepStrictEqual(cls(h1), ["t"]);
@@ -140,10 +142,10 @@ class TestPageHeadSource(unittest.TestCase):
         # courseHead, quizHead et l'en-tête d'une tentative passent par titleRow ; la flèche n'est plus un nœud à part
         head = APP[APP.index("function courseHead("):]
         head = head[:head.index("\n}\n")]
-        self.assertIn('titleRow(back("/", "Home"), el("h1", { class: "t" }, c.name),', head)
+        self.assertIn('titleRow(tab === "cheatsheet" ? back(courseUrl(c.slug), c.name) : back("/", "Home"), el("h1", { class: "t" }, c.name),', head)
         # la bannière « archivé » (bouton Restore) vient après : la flèche reste le premier élément focusable (les tests node
         # tournent sans index chargé, donc sans bannière : seul le texte source le garantit)
-        self.assertLess(head.index('titleRow(back("/", "Home")'), head.index('class: "blank"'))
+        self.assertLess(head.index('titleRow(tab === "cheatsheet"'), head.index('class: "blank"'))
         qh = APP[APP.index("function quizHead("):]
         self.assertIn("return [titleRow(backNode, el(\"h1\"", qh[:qh.index("\n}\n")])
         va = APP[APP.index("async function viewAttempt("):]
@@ -176,6 +178,7 @@ class TestPageHeadSource(unittest.TestCase):
         self.assertIn('compact(CQ.h.courseHead(c, "cheatsheet"))', CHEAT)
         fallback = CHEAT[CHEAT.index("function courseHeader("):CHEAT.index("async function viewSheet(")]
         self.assertIn("backLink(", fallback)
+        self.assertIn("backLink(CQ.nav.courseUrl(c.slug), c.name)", fallback, "retour à la page du cours, pas à l'accueil")
         self.assertNotIn('"Cheat sheet")', fallback.replace('title: "Cheat sheet"', "").replace('"aria-label": "Cheat sheet"', ""),
                          "plus d'onglet « Cheat sheet » : seulement l'icône")
         self.assertIn('class: "sheet-ico on"', fallback)
