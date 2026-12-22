@@ -10,6 +10,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -1854,6 +1855,8 @@ class N {
   replaceChildren(...c) { for (const k of [...this.kids]) this._drop(k); this.append(...c); }
   remove() { if (this.parent) this.parent._drop(this); }
   addEventListener(t, f) { (this.on[t] = this.on[t] || []).push(f); }
+  removeEventListener(t, f) { this.on[t] = (this.on[t] || []).filter((g) => g !== f); }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
   focus() {} scrollIntoView() {} getBoundingClientRect() { return { top: 0 }; }
   matches(sel) {
     const m = /^([a-z]*)((?:\.[\w-]+)*)(?:\[([\w-]+)\])?$/.exec(sel);
@@ -1869,6 +1872,7 @@ const el = (tag, attrs, ...kids) => {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (k === "class") String(v).split(/\s+/).filter(Boolean).forEach((c) => n.cls.add(c));
     else if (k.startsWith("data-")) n.dataset[camel(k.slice(5))] = String(v);
+    else if (k.startsWith("aria-")) n.attrs[k] = String(v);
     else if (/^on[a-z]+$/.test(k)) n.addEventListener(k.slice(2), v);
     else n[k] = v;
   }
@@ -2118,7 +2122,8 @@ class TestSlidesJs(unittest.TestCase):
         self.assertEqual(got[0], ["/api/quizzes/z0/slides/d.pdf?v=abc#page=3", "/api/quizzes/z0/slides/d/pages/6.png?dpi=110&v=abc"])
         self.assertEqual(got[1][0], "/api/quizzes/z1/slides/d.pdf#page=3")
 
-    def test_chips_show_a_short_heading_and_each_one_is_judged_on_its_own_pages(self):
+    def test_source_links_show_the_heading_once_and_each_one_is_judged_on_its_own_pages(self):
+        """La ligne « Reread » est du texte cliquable (<a role=button>, pas une pastille) : « Titre › Sous-titre (p6–8) ; loss p40 »."""
         got = run_node(FAKE_DOM_JS + """
           info = {available: true, decks: [{id: 'a', title: 'A', kind: 'slides', pages: 30, weeks: [1], page_offset: 0},
                                            {id: 'b', title: 'B', kind: 'slides', pages: 10, weeks: [1], page_offset: 0, page_prefix: 'loss'}],
@@ -2133,23 +2138,121 @@ class TestSlidesJs(unittest.TestCase):
               await tick();
               return holder;
             };
-            const view = (holder) => holder.kids.filter((k) => k.tag === 'button').map((b) => ({ off: b.cls.has('sl-off'), title: b.title,
-              head: (b.querySelector('.sl-t') || { text: () => null }).text(), pages: b.querySelector('.sl-p').text() }));
+            const view = (holder) => holder.querySelectorAll('.sl-link').map((b) => ({ tag: b.tag, off: b.cls.has('sl-off'), title: b.title, role: b.role,
+              tabindex: b.tabindex, sr: !!b.querySelector('.sr-only'), text: b.text().replace(' (slides not available)', '') }));
             const one = await decorate({ id: 'A1', source_ref: { heading: long, pages: 'p6–8; loss p40' } });
             const two = await decorate({ id: 'A2', source_ref: { heading: ['A', 'B'], pages: 'p6–8; loss p2–3' } });
             const none = await decorate({ id: 'A3', source_ref: { heading: 'x', pages: 'p6–8' } });
             const bare = await decorate({ id: 'A2', source_ref: { pages: 'p6–8' } });                                  // pages sans titre
-            console.log(JSON.stringify({ one: view(one), two: view(two), none: view(none), bare: view(bare), oneText: one.text(), bareText: bare.text() }));
+            const loose = await decorate({ id: 'A2', source_ref: { heading: 'Only a title' } });                       // titre sans pages : texte tel quel
+            console.log(JSON.stringify({ one: view(one), two: view(two), none: view(none), bare: view(bare), loose: view(loose),
+              oneText: one.text(), looseText: loose.text(), buttons: [one, two, none].map((h) => h.querySelectorAll('button').length) }));
           })();""")
         full = "Industry attractiveness › Profitability differs across industries"
-        self.assertEqual([(c["off"], c["head"], c["pages"]) for c in got["one"]],
-                         [(False, "Profitability differs across…", "p6–8"), (True, None, "loss p40")])   # titre court, une fois ; loss p40 pointillée
-        self.assertTrue(all(full in c["title"] for c in got["one"]), got["one"])                         # le chemin complet, en infobulle
-        self.assertEqual([(c["off"], c["pages"]) for c in got["two"]], [(False, "p6–8"), (False, "loss p2–3")])
-        self.assertEqual(got["two"][0]["head"], "A; B")
+        self.assertEqual([(c["tag"], c["off"], c["text"]) for c in got["one"]],
+                         [("a", False, f"{full} (p6–8)"), ("span", True, "loss p40")])        # titre, une fois ; loss p40 inactif
+        first, second = got["one"]
+        self.assertEqual((first["role"], first["tabindex"], first["sr"]), ("button", "0", False))      # focusable, sans href
+        self.assertIn("open the slides", first["title"])
+        self.assertTrue(all(full in c["title"] for c in got["one"]), got["one"])                        # chemin complet en infobulle
+        self.assertIn("slides not available", second["title"])
+        self.assertIn("The cited pages (loss p40) are not in the slide deck.", second["title"])         # la raison, dans l'infobulle
+        self.assertTrue(second["sr"])                                                                   # mention pour lecteurs d'écran
+        self.assertIsNone(second.get("role"))                                                           # inactif : ni bouton ni focusable
+        self.assertIsNone(second.get("tabindex"))
+        self.assertEqual([(c["off"], c["text"]) for c in got["two"]], [(False, "A; B (p6–8)"), (False, "loss p2–3")])
         self.assertEqual([c["off"] for c in got["none"]], [True])
-        self.assertEqual([(c["off"], c["head"], c["pages"]) for c in got["bare"]], [(False, None, "p6–8")])
-        self.assertTrue(got["oneText"].startswith("Reread: Profitability differs across…"))
+        self.assertIn("no deck", got["none"][0]["title"])
+        self.assertEqual([(c["off"], c["text"]) for c in got["bare"]], [(False, "p6–8")])
+        self.assertEqual(got["loose"], [])                                                              # pas de pages : pas de lien
+        self.assertEqual(got["looseText"], "Reread: Only a title")
+        self.assertTrue(got["oneText"].startswith(f"Reread: {full} (p6–8); loss p40"), got["oneText"])   # séparateur « ; »
+        self.assertEqual(got["buttons"], [0, 0, 0])                                                     # plus aucun <button> : voir cheatsheet.js
+
+    def test_source_link_text(self):
+        got = run_node("""const m=require('./assets/slides.js');
+          const q = (heading, pages) => ({source_ref: {heading, pages}});
+          const text = (heading, pages, i = 0, showHead = true) => { const c = m.chipsFor(q(heading, pages)); return m.sourceLinkText(c[i], [].concat(heading || []), showHead); };
+          console.log(JSON.stringify([
+            text('Strategy development › Strategic tensions', 'p35'),
+            text('The Five Forces of Competition › (1/5) Bargaining power of buyers', 'p10–11'),
+            text('A', 'p12, p13'),
+            text('A', 'p6–8, p38–39; loss p11–13'),
+            text('A', 'p6–8, p38–39; loss p11–13', 1),
+            text('A', 'p6–8, p38–39; loss p11–13', 1, true),
+            text('A', 'p6–8; loss p11–13', 0, false),
+            text(['Globalisation', 'Sustainability'], 'p6–9'),
+            text('Corporate strategy › Strategy development › Strategic tensions', 'p1'),
+            text(undefined, 'p3–4'),
+            text('Only a title'),
+            text('x', 'unreadable'),
+            text('A', 'p20, p10–13, p12'),
+            text('Short › ' + 'long '.repeat(20), 'p2'),
+            m.sourceLinkText(null, ['x']), m.sourceLinkText({clickable: true, pages: 'p2'}), m.sourceLinkText({clickable: true, pages: 'p2'}, null)]))""")
+        self.assertEqual(got[0], "Strategy development › Strategic tensions (p35)")
+        self.assertEqual(got[1], "Five Forces of Competition › Bargaining power of buyers (p10–11)")   # sans article ni « (1/5) »
+        self.assertEqual(got[2], "A (p12–13)")                                                          # pages jointes
+        self.assertEqual(got[3], "A (p6–8, p38–39)")
+        self.assertEqual(got[4], "A (loss p11–13)")                                                     # le titre est écrit sur chaque lien…
+        self.assertEqual(got[5], got[4])
+        self.assertEqual(got[6], "p6–8")                                                                # …sauf quand showHead est faux
+        self.assertEqual(got[7], "Globalisation; Sustainability (p6–9)")
+        self.assertEqual(got[8], "Strategy development › Strategic tensions (p1)")                      # deux derniers niveaux
+        self.assertEqual(got[9], "p3–4")                                                                # pages seules : sans parenthèses
+        self.assertEqual(got[10], "Only a title")
+        self.assertEqual(got[11], "x (unreadable)")                                                     # pages illisibles : texte d'origine
+        self.assertEqual(got[12], "A (p10–13, p20)")
+        self.assertTrue(got[13].startswith("Short › long long") and "…" in got[13] and got[13].endswith(" (p2)"), got[13])
+        self.assertEqual(got[14:], ["", "p2", "p2"])
+
+    def test_source_link_text_of_a_heading_with_tex_is_text(self):
+        got = run_node("""const app=require('./assets/app.js');
+          global.window={CQ:{h:{plainTeX:app.plainTeX}}};
+          const m=require('./assets/slides.js');
+          const h='Measure theory › Conditions for a $\\\\sigma$-algebra';
+          console.log(JSON.stringify(m.sourceLinkText(m.chipsFor({source_ref:{heading:h,pages:'p34'}})[0], [h])))""")
+        self.assertEqual(got, "Measure theory › Conditions for a σ-algebra (p34)")
+
+    def test_a_source_link_opens_with_click_enter_and_space_only(self):
+        got = run_node(FAKE_DOM_JS + """
+          info = {available: true, decks: [{id: 'd', title: 'D', kind: 'slides', pages: 37, weeks: [1], page_offset: 0}],
+            questions: {A2: {decks: ['d'], ranges: [[5, 7]], groups: [{decks: ['d'], prefix: null, ranges: [[5, 7]]}]}}};
+          (async () => {
+            const holder = new N('span');
+            handlers['results:card']({ card: { querySelector: () => holder }, q: { id: 'A2', source_ref: { heading: 'H', pages: 'p5–7' } }, quiz: { id: 'z' } });
+            await tick();
+            const link = holder.querySelector('.sl-link');
+            const key = (k) => { const e = { key: k, prevented: false, preventDefault() { this.prevented = true; } }; link.on.keydown.forEach((f) => f(e)); return e.prevented; };
+            const opened = () => ROOT.kids.length;
+            const out = { before: opened(), other: [key('a'), key('Tab'), key('Escape')], afterOther: opened() };
+            out.enter = key('Enter'); await tick(); out.afterEnter = opened();
+            out.space = key(' '); await tick(); out.afterSpace = opened();
+            link.on.click.forEach((f) => f({})); await tick(); out.afterClick = opened();
+            console.log(JSON.stringify(out));
+          })();""")
+        self.assertEqual((got["before"], got["other"], got["afterOther"]), (0, [False, False, False], 0))
+        self.assertEqual((got["enter"], got["afterEnter"]), (True, 1))                      # preventDefault : Espace ne fait pas défiler la page
+        self.assertEqual((got["space"], got["afterSpace"], got["afterClick"]), (True, 2, 3))
+
+    def test_the_link_text_survives_the_cheat_sheet_export(self):
+        """cheatsheet.js ignore les <button> : la ligne « Reread » rendue par slides.js doit rester du texte dans l'extrait Markdown
+        (un <a> sans href, texte pour lecteurs d'écran du lien inactif exclu)."""
+        got = run_node(FAKE_DOM_JS + """
+          info = {available: true, decks: [{id: 'a', title: 'A', kind: 'slides', pages: 30, weeks: [1], page_offset: 0}],
+            questions: {A1: {decks: ['a'], ranges: [[6, 8]], groups: [{decks: ['a'], prefix: null, ranges: [[6, 8]]}]}}};
+          (async () => {
+            const holder = new N('span'); holder.cls.add('reread');
+            handlers['results:card']({ card: { querySelector: () => holder }, q: { id: 'A1', source_ref: { heading: 'Five Forces › Buyers', pages: 'p6–8; loss p40' } }, quiz: { id: 'z' } });
+            await tick();
+            const conv = (n) => (n.tag === '#text' ? { nodeType: 3, nodeValue: n.text }
+              : { nodeType: 1, nodeName: n.tag.toUpperCase(), childNodes: n.kids.map(conv), getAttribute: (a) => (a === 'class' ? [...n.cls].join(' ') : null) });
+            const theme = { nodeType: 1, nodeName: 'SPAN', childNodes: [{ nodeType: 3, nodeValue: 'Theme: ' }, { nodeType: 1, nodeName: 'A', childNodes: [{ nodeType: 3, nodeValue: 'Strategy' }], getAttribute: () => null }], getAttribute: () => null };
+            const src = { nodeType: 1, nodeName: 'P', childNodes: [theme, conv(holder)], getAttribute: (a) => (a === 'class' ? 'src' : null) };
+            delete global.window; delete global.document;
+            const cs = require('./assets/cheatsheet.js');
+            console.log(JSON.stringify(cs.selectionToMarkdown({ nodeType: 11, nodeName: '#document-fragment', childNodes: [src] })));
+          })();""")
+        self.assertEqual(got, "Theme: Strategy\nReread: Five Forces › Buyers (p6–8); loss p40")
 
     def test_tab_for_hint_follows_the_group_of_the_chip_not_only_the_page_numbers(self):
         """ML : la numérotation recommence à chaque deck. `loss p7–8` ne doit pas ouvrir l'onglet `p6–8` d'un autre deck."""
@@ -2285,10 +2388,10 @@ class TestSlidesJs(unittest.TestCase):
                                   "/api/quizzes/y/slides"])
         self.assertEqual(got[1:], [True, True])
 
-    def test_chips_of_a_library_without_deck_for_this_lecture_are_shown_dotted(self):
-        """available:false / no_deck : la bibliothèque existe mais pas pour ces semaines : aucune pastille et « Reread » inerte ;
-        désormais des pastilles pointillées, dont le clic explique. Sans bibliothèque (no_manifest), erreur réseau ou réponse
-        sans détail (aucune tentative) : le texte d'origine reste tel quel."""
+    def test_links_of_a_library_without_deck_for_this_lecture_are_inactive_with_the_reason(self):
+        """available:false / no_deck : la bibliothèque existe mais pas pour ces semaines : le lien est inactif (tirets, non cliquable) et son
+        infobulle dit pourquoi. Sans bibliothèque (no_manifest), erreur réseau ou réponse sans détail (aucune tentative) : le texte
+        d'origine reste tel quel. `open({explain: true})` ouvre toujours la fenêtre qui dit pourquoi."""
         got = run_node(FAKE_DOM_JS + """
           (async () => {
             const q = { id: 'A1', source_ref: { heading: 'Five Forces › Buyers', pages: 'p10–13' } };
@@ -2297,7 +2400,7 @@ class TestSlidesJs(unittest.TestCase):
               const holder = new N('span');
               handlers['results:card']({ card: { querySelector: () => holder }, q, quiz: { id } });
               await tick();
-              return { buttons: holder.kids.filter((k) => k.tag === 'button').map((b) => [b.cls.has('sl-off'), b.title]), text: holder.text() };
+              return { links: holder.querySelectorAll('.sl-link').map((b) => [b.cls.has('sl-off'), b.title, b.tag]), text: holder.text() };
             };
             const out = {};
             out.no_deck = await run({ available: false, detail: true, reason: 'no_deck', message: 'No slides for week 2 of this quiz in the course library.', decks: [], questions: { A1: { decks: [], groups: [], reason: 'no_deck', weeks: [2] } } }, 'a');
@@ -2305,18 +2408,24 @@ class TestSlidesJs(unittest.TestCase):
             out.no_manifest = await run({ available: false, detail: true, reason: 'no_manifest', message: 'none', decks: [], questions: {} }, 'c');
             out.error = await run({ available: false, reason: 'error', message: 'boom', decks: [], questions: {} }, 'd');
             out.no_detail = await run({ available: true, detail: false, decks: [{ id: 'a', title: 'A', pages: 5, weeks: [2], page_offset: 0 }], questions: {} }, 'e');
-            // le clic sur une pastille pointillée ouvre la fenêtre qui dit pourquoi
+            out.missing = await run({ available: true, detail: true, decks: [{ id: 'a', title: 'A', pages: 5, weeks: [2], page_offset: 0 }],
+              questions: { A1: { decks: [], groups: [], reason: 'deck_missing', missing: [{ prefix: null, label: 'p10–13' }] } } }, 'f');
+            // la fenêtre ouverte avec explain dit pourquoi
             info = { available: false, detail: true, reason: 'no_deck', message: 'No slides for week 2 of this quiz in the course library.', decks: [], questions: {} };
             const modal = CQ.slides.open({ quiz: { id: 'a' }, question: q, explain: true });
             await tick();
             out.window = ROOT.text();
             console.log(JSON.stringify(out));
           })();""")
-        self.assertEqual([b[0] for b in got["no_deck"]["buttons"]], [True])                  # pastille pointillée
-        self.assertIn("slides not available", got["no_deck"]["buttons"][0][1])
-        self.assertEqual([b[0] for b in got["invalid"]["buttons"]], [True])
+        self.assertEqual([b[0] for b in got["no_deck"]["links"]], [True])                    # lien inactif
+        self.assertEqual(got["no_deck"]["links"][0][2], "span")                                # pas un <a> : rien à activer
+        self.assertIn("slides not available", got["no_deck"]["links"][0][1])
+        self.assertIn("No slides for week 2", got["no_deck"]["links"][0][1])                   # la raison du serveur
+        self.assertIn("manifest.json is not valid", got["invalid"]["links"][0][1])
+        self.assertEqual([b[0] for b in got["invalid"]["links"]], [True])
+        self.assertIn("The cited deck (p10–13) is not in this course's slide library.", got["missing"]["links"][0][1])
         for name in ("no_manifest", "error", "no_detail"):
-            self.assertEqual(got[name]["buttons"], [], name)
+            self.assertEqual(got[name]["links"], [], name)
             self.assertEqual(got[name]["text"], "", name)                                      # texte « Reread » d'origine intact
         self.assertIn("Slides are not available for this lecture.", got["window"])
         self.assertIn("No slides for week 2", got["window"])
@@ -2332,6 +2441,159 @@ class TestSlidesJs(unittest.TestCase):
         self.assertIn("no deck", got[3])
         self.assertIn("p40", got[4])
         self.assertIn("no slide pages", got[5])
+
+
+@unittest.skipUnless(NODE, "node absent : slides.js non testé")
+class TestDarkPages(unittest.TestCase):
+    def test_decision_is_pure(self):
+        got = run_node("""const m=require('./assets/slides.js');
+          const prefs=[null,undefined,true,false];
+          console.log(JSON.stringify([prefs.map(p=>[true,false].map(os=>m.darkPagesOn(p,os))),
+            m.darkPagesOn(), m.darkPagesOn(undefined,true), m.darkPagesOn(0,1), m.darkPagesOn('',true),
+            ['1','0',null,undefined,'','x','true',1,true,false].map(m.parseDarkPref), m.DARK_KEY]))""")
+        # sans préférence : sombre par défaut, mais seulement quand l'OS est en sombre ; « false » = pages d'origine
+        self.assertEqual(got[0], [[True, False], [True, False], [True, False], [False, False]])
+        self.assertEqual(got[1:5], [False, True, True, True])
+        self.assertEqual(got[5], [True, False, None, None, None, None, None, None, True, False])
+        self.assertEqual(got[6], "course-quiz:slides:dark")
+
+    SCENE = FAKE_DOM_JS + """
+      info = {available: true, decks: [{id: 'd', title: 'D', kind: 'slides', pages: 37, weeks: [1], page_offset: 0}],
+        questions: {A2: {decks: ['d'], ranges: [[5, 7]], groups: [{decks: ['d'], prefix: null, ranges: [[5, 7]]}]}}};
+      const q = { id: 'A2', source_ref: { heading: 'H', pages: 'p5–7' } };
+      const store = {}; let storeBroken = false, listeners = [];
+      const mq = { matches: false, addEventListener: (t, f) => { if (t === 'change') listeners.push(f); }, removeEventListener: (t, f) => { listeners = listeners.filter((g) => g !== f); } };
+      const flip = (dark) => { mq.matches = dark; [...listeners].forEach((f) => f({ matches: dark })); };
+      const setup = ({ os, saved, matchMedia = true, broken = false }) => {
+        mq.matches = os; listeners = []; storeBroken = broken;
+        for (const k of Object.keys(store)) delete store[k];
+        if (saved !== undefined) store['course-quiz:slides:dark'] = saved;
+        window.matchMedia = matchMedia ? (query) => { mq.query = query; return mq; } : undefined;
+        window.localStorage = { getItem: (k) => { if (storeBroken) throw new Error('denied'); return k in store ? store[k] : null; },
+                                setItem: (k, v) => { if (storeBroken) throw new Error('quota'); store[k] = v; } };
+      };
+      const view = async (quiz) => {
+        const modal = CQ.slides.open({ quiz: { id: quiz }, question: q, explain: true });
+        await tick();
+        const btn = ROOT.querySelectorAll('.sl-dark-btn').pop();
+        return { modal, btn, dark: () => modal.dialog.cls.has('sl-dark'), pressed: () => btn.attrs['aria-pressed'], visible: () => !btn.hidden,
+                 click: () => btn.on.click.forEach((f) => f({})) };
+      };
+    """
+
+    def test_the_button_and_the_class_follow_the_os_the_pref_and_the_clicks(self):
+        got = run_node(self.SCENE + """
+          (async () => {
+            const out = {};
+            setup({ os: true });                                                  // OS sombre, rien de mémorisé : pages sombres
+            let v = await view('z');
+            out.query = mq.query;
+            out.initial = [v.dark(), v.visible(), v.pressed(), v.btn.cls.has('sl-dark-btn'), v.btn.tag, v.btn.type, !!v.btn.title, v.btn.text()];
+            v.click(); out.off = [v.dark(), v.pressed(), store['course-quiz:slides:dark']];          // pages d'origine, mémorisé
+            v.click(); out.on = [v.dark(), v.pressed(), store['course-quiz:slides:dark']];
+            v.click(); v.modal.close();                                                               // la fenêtre fermée ne garde pas d'écouteur
+            out.listenersAfterClose = listeners.length;
+            setup({ os: true, saved: '0' });                                       // choix gardé : pages d'origine à la réouverture
+            v = await view('z');
+            out.saved = [v.dark(), v.visible(), v.pressed()];
+            flip(false); out.osLight = [v.dark(), v.visible(), v.pressed()];       // l'OS passe au clair en direct : bouton caché, pas de filtre
+            flip(true); out.osDarkAgain = [v.dark(), v.visible()];                  // et revient : le choix « d'origine » est respecté
+            setup({ os: false });                                                  // OS clair : ni filtre ni bouton
+            v = await view('z');
+            out.light = [v.dark(), v.visible()];
+            flip(true); out.lightThenDark = [v.dark(), v.visible(), v.pressed()];   // sombre sans préférence : défaut = sombre
+            setup({ os: true, matchMedia: false });                                 // pas de matchMedia : jamais de filtre
+            v = await view('z');
+            out.noMatchMedia = [v.dark(), v.visible()];
+            setup({ os: true, broken: true });                                      // localStorage qui lève : le défaut et le bouton marchent
+            v = await view('z');
+            out.broken = [v.dark()]; v.click(); out.broken.push(v.dark(), v.pressed());
+            delete window.localStorage; setup({ os: true }); delete window.localStorage;   // localStorage absent
+            v = await view('z'); out.noStorage = [v.dark()]; v.click(); out.noStorage.push(v.dark());
+            console.log(JSON.stringify(out));
+          })();""")
+        self.assertEqual(got["query"], "(prefers-color-scheme: dark)")
+        self.assertEqual(got["initial"], [True, True, "true", True, "button", "button", True, "Dark pages"])
+        self.assertEqual(got["off"], [False, "false", "0"])
+        self.assertEqual(got["on"], [True, "true", "1"])
+        self.assertEqual(got["listenersAfterClose"], 0)
+        self.assertEqual(got["saved"], [False, True, "false"])
+        self.assertEqual(got["osLight"], [False, False, "false"])
+        self.assertEqual(got["osDarkAgain"], [False, True])
+        self.assertEqual(got["light"], [False, False])
+        self.assertEqual(got["lightThenDark"], [True, True, "true"])
+        self.assertEqual(got["noMatchMedia"], [False, False])
+        self.assertEqual(got["broken"], [True, False, "false"])
+        self.assertEqual(got["noStorage"], [True, False])
+
+
+class TestDarkPagesCss(unittest.TestCase):
+    CSS = (SKILL / "assets" / "slides.css").read_text(encoding="utf-8")
+
+    @staticmethod
+    def rules(css):
+        """[(sélecteur, déclarations)] des règles à plat ; une règle @media est lue à travers son contenu."""
+        return [(" ".join(m.group(1).split()), m.group(2)) for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", css, flags=re.S))
+                if not m.group(1).strip().startswith("@keyframes")]
+
+    def test_the_filter_is_set_by_a_class_on_the_pages_only(self):
+        with_filter = [(sel, d) for sel, d in self.rules(self.CSS) if re.search(r"(?<![-\w])filter\s*:", d)]
+        # deux règles seulement : le filtre sous la classe, et son annulation à l'impression (rules() lit à travers @media)
+        self.assertEqual([sel for sel, _ in with_filter], [".slides-modal.sl-dark .sl-page img"] * 2)
+        dark = with_filter[0][1]
+        self.assertRegex(dark, r"filter:\s*invert\(")
+        self.assertIn("hue-rotate(180deg)", dark)
+        self.assertIn("drop-shadow(", dark)                                   # l'ombre est dessinée APRÈS l'inversion : elle reste sombre
+        self.assertLess(dark.index("invert("), dark.index("drop-shadow("))
+        self.assertIn("box-shadow: none", dark)                                # l'ombre d'origine serait inversée en halo clair
+        self.assertRegex(with_filter[1][1], r"filter:\s*none")
+        self.assertNotIn("prefers-color-scheme", self.CSS)                     # une classe, pas un @media : le bouton peut l'annuler
+        for sel, _ in self.rules(self.CSS):
+            if re.search(r"\.sl-dark(?![-\w])", sel):                          # la classe de la fenêtre (pas .sl-dark-btn / .sl-dark-ic)
+                self.assertTrue(sel.endswith(".sl-page img"), sel)             # ni .sl-ph (chargement) ni .sl-err (erreur) ni le cadre
+
+    def test_nothing_is_inverted_in_print(self):
+        self.assertRegex(self.CSS, r"@media print\s*\{\s*\.slides-modal\.sl-dark \.sl-page img\s*\{[^}]*filter:\s*none")
+        self.assertGreater(self.CSS.rindex("@media print"), self.CSS.index(".slides-modal.sl-dark .sl-page img {"))
+
+    def test_the_dark_button_is_in_the_tool_row_and_keeps_its_icon_inline(self):
+        js = (SKILL / "assets" / "slides.js").read_text(encoding="utf-8")
+        self.assertIn("sl-dark-btn", js)
+        self.assertRegex(js, r'class: "sl-row" \}, tabBar, el\("span", \{ class: "grow" \}\), darkBtn')   # ligne d'outils : onglets, zoom
+        self.assertIn('"aria-pressed"', js)
+        self.assertIn("Dark pages", js)
+        self.assertIn("course-quiz:slides:dark", js)
+        self.assertIn(".sl-dark-btn[aria-pressed=\"true\"]", self.CSS)
+
+
+class TestSourceLinkCss(unittest.TestCase):
+    CSS = TestDarkPagesCss.CSS
+    JS = (SKILL / "assets" / "slides.js").read_text(encoding="utf-8")
+
+    def test_no_chip_is_left(self):
+        self.assertNotIn("sl-chip", self.CSS)
+        self.assertNotIn("sl-chip", self.JS)
+        self.assertNotIn(".sl-ic", self.CSS)
+        self.assertNotIn(".sl-sep", self.CSS)
+
+    def test_a_link_looks_like_the_theme_link_because_it_adds_no_colour_nor_underline(self):
+        """`.src a` (style.css) donne au lien « Theme » sa couleur, son soulignement et son survol : le lien de slides est un <a> dans
+        `.src` et ne redéfinit rien de cela (seul l'état inactif, en tirets, a son propre style)."""
+        rules = dict(TestDarkPagesCss.rules(self.CSS))
+        for sel in (".sl-link", ".sl-link:focus-visible", ".src .reread"):
+            decl = rules[sel]
+            for prop in ("color", "text-decoration", "font", "border", "background", "padding"):
+                self.assertNotRegex(decl, rf"(?<![-\w]){prop}\s*:", f"{sel} {prop}")
+        self.assertIn("underline dashed", rules[".sl-link.sl-off"])
+        self.assertIn("cursor: default", rules[".sl-link.sl-off"])
+        self.assertIn('el("a", { class: "sl-link", role: "button", tabindex: "0"', self.JS)
+        style = (SKILL / "assets" / "style.css").read_text(encoding="utf-8")
+        self.assertRegex(style, r"\.src a \{[^}]*text-decoration: underline")                     # la règle que le lien hérite
+
+    def test_the_old_flex_row_of_chips_is_gone(self):
+        """`display: inline-flex` sur `.reread` retirait/espaçait les « ; » entre les liens : le texte coule maintenant et peut passer à la ligne."""
+        decl = dict(TestDarkPagesCss.rules(self.CSS))[".src .reread"]
+        self.assertNotIn("flex", decl)
 
 
 class TestStaticWiring(unittest.TestCase):
