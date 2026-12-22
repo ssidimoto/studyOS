@@ -299,7 +299,7 @@ const g = (score, max, pending = 0) => ({ result: { score, max, pending } });
     attempt: att(Object.fromEntries(specs.map(([id, , s, pend]) => [id, g(s, 2, pend || 0)])), Object.fromEntries(specs.map(([id]) => [id, { text: "x", choice: "a" }]))) });
   const st = (specs) => reviewState(mk(specs)).state;
   assert.strictEqual(st([]), "hidden");                                                              // aucune question
-  assert.strictEqual(st([["A1", "single", 0], ["A2", "numeric", 0], ["A3", "tf", 1]]), "hidden");  // aucune question ouverte : rien à relire, pas de « full marks »
+  assert.strictEqual(st([["A1", "single", 0], ["A2", "numeric", 0], ["A3", "tf", 1]]), "hidden");  // aucune question ouverte : rien à relire, pas de « full marks » (la légende compte aussi les QCM)
   assert.strictEqual(st([["A1", "open", 0, 2], ["A2", "open", 0, 2]]), "hidden");                  // toutes en attente
   assert.strictEqual(st([["A1", "open", 2], ["A2", "open", 2]]), "clear");                         // ouvertes corrigées, toutes pleines
   assert.strictEqual(st([["A1", "single", 0], ["A2", "open", 2]]), "clear");                       // la QCM ratée ne compte pas
@@ -774,7 +774,7 @@ if (mode === "take") {
   dispatch(rows()[0], "focusin");
   assert.strictEqual(list1.scrollTop, 40 + 118 - 40);
 
-  // états vides : aucune question ouverte → section masquée ; ouvertes toutes pleines → « Nothing to review: full marks. »
+  // états vides : aucune question ouverte → section masquée ; ouvertes toutes pleines → « Open questions: full marks. »
   const asTypes = (f) => questions.map((q) => ({ ...q, type: f(q) }));
   CQ.emit("results:update", resultsPayload(asTypes(() => "single")));
   runFrames();
@@ -783,7 +783,7 @@ if (mode === "take") {
   CQ.emit("results:update", resultsPayload(questions, full));
   runFrames();
   assert.strictEqual(review.hidden, false);
-  assert.strictEqual(review.querySelector(".qn-ok").textContent, "Nothing to review: full marks.");
+  assert.strictEqual(review.querySelector(".qn-ok").textContent, "Open questions: full marks.");
   assert.strictEqual(review.querySelector(".qn-cnt"), null);
   assert.strictEqual(review.querySelector(".qn-rlist"), null);
   // tout en attente : ni légende vide ni « To review »

@@ -57,23 +57,20 @@ assert.strictEqual(md(E("section", { class: "qq type-single", id: "A2" }, head, 
   "Tech question about momentum.");
 assert.strictEqual(md(E("div", { class: "q-head" }, E("b", {}, "B3"), E("small", {}, "open · 2 pts")), "kept"), "kept");   // sélection partielle : en-tête coupé
 
-// ---- carte de correction d'un QCM : le texte réservé aux lecteurs d'écran et la légende des pastilles Vrai / Faux (aria-hidden,
-// donc absentes) ne sont pas du contenu : ils partaient à Claude (« not chosen, incorrect. », « True = a correct option … »)
-const optRow = (id, text, sr, truth) => E("div", { class: "opt-row opt-ok", role: "listitem" }, E("span", { class: "sr-only" }, `${sr}. `),
-  E("span", { class: "opt-box", "aria-hidden": "true" }), E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, `${id}) `), E("span", { class: "md" }, text))),
-  E("span", { class: "opt-side", "aria-hidden": "true" }, E("span", { class: `opt-truth ${truth === "True" ? "t" : "f"}` }, truth)));
-assert.strictEqual(md(E("div", { class: "a a-opts" }, E("div", { class: "l" }, "Your answer"),
-  E("div", { class: "opt-list check", role: "list" }, optRow("a", "Alpha", "not chosen, incorrect", "False"), optRow("b", "Beta", "chosen, correct", "True")),
-  E("p", { class: "opt-legend" }, E("b", {}, "True"), " = a correct option · ", E("b", {}, "False"), " = not a correct option"))),
-  "Your answer\n\n**a)** Alpha\n\n**b)** Beta *(correct option)*");      // la pastille True est aria-hidden : l'option juste le dit en clair
+// ---- carte de correction d'un QCM : le texte réservé aux lecteurs d'écran (« correct. » / « incorrect. ») n'est pas du contenu ;
+// la coche ✓ est aria-hidden (absente de l'extrait) : une option juste le dit en clair. Balisage RÉEL de app.js (optionList).
+const optRow = (id, text, ok) => E("div", { class: `opt-row ${ok ? "opt-yes" : "opt-no"}`, role: "listitem" }, E("span", { class: "sr-only" }, `${ok ? "correct" : "incorrect"}. `),
+  E("span", { class: "opt-ic", "aria-hidden": "true" }), E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, `${id}) `), E("span", { class: "md" }, text))));
+assert.strictEqual(md(E("div", { class: "a" }, E("div", { class: "l" }, "Your answer"),
+  E("div", { class: "opt-list", role: "list" }, optRow("a", "Alpha", false), optRow("b", "Beta", true)))),
+  "Your answer\n\n**a)** Alpha\n\n**b)** Beta *(correct option)*");
 // option juste avec son retour : le marqueur est sur la ligne de l'option, pas sur celle du retour
-assert.strictEqual(md(E("div", { class: "opt-row opt-miss" }, E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, "c) "), "Gamma"),
-  E("div", { class: "opt-fb md" }, "Because it is a ratio.")), E("span", { class: "opt-side", "aria-hidden": "true" }, E("span", { class: "opt-truth t" }, "True")))),
+assert.strictEqual(md(E("div", { class: "opt-row opt-yes" }, E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, "c) "), "Gamma"),
+  E("div", { class: "opt-fb md" }, "Because it is a ratio.")))),
   "**c)** Gamma *(correct option)*\n\nBecause it is a ratio.");
-// sélection partielle qui ne couvre pas la pastille : aucun marqueur (jamais une option fausse présentée comme juste)
-assert.strictEqual(md(E("div", { class: "opt-row opt-miss" }, E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, "c) "), "Gamma")))), "**c)** Gamma");
-assert.strictEqual(md(E("div", { class: "opt-row opt-ok" }, E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, "d) "), "Delta")),
-  E("span", { class: "opt-side", "aria-hidden": "true" }, E("span", { class: "opt-truth f" }, "False")))), "**d)** Delta");
+// sélection partielle qui ne couvre pas la ligne : aucun marqueur (jamais une option fausse présentée comme juste)
+assert.strictEqual(md(E("div", { class: "opt-body" }, E("div", { class: "opt-text" }, E("b", {}, "c) "), "Gamma"))), "**c)** Gamma");
+assert.strictEqual(md(optRow("d", "Delta", false)), "**d)** Delta");
 assert.strictEqual(md(E("span", { class: "sr-only" }, "screen reader only"), "kept"), "kept");
 
 // ---- carte entière d'une question ouverte : le compteur de mots du champ de réponse (« 0 / 130 words ») est de l'interface, pas du contenu
@@ -144,15 +141,15 @@ assert.strictEqual(md(E("p", {}, "Is ", E("code", { class: "tex" }, "$\\beta$"),
 assert.strictEqual(md(E("p", { class: "src" }, E("span", {}, "Theme: ", E("a", {}, "Introduction to machine learning")), E("span", { class: "reread" }, "Reread: What machine learning is (p12)"))),
   "Theme: Introduction to machine learning\nReread: What machine learning is (p12)");
 assert.strictEqual(md(E("p", { class: "src" }, E("span", { class: "reread" }, "Reread: p3"))), "Reread: p3");                  // une seule ligne
-// Balisage RÉEL de slides.js (chipNode / decorate) : « Reread: » + des <button class="sl-chip"> (ignorés comme tout bouton avant : la
-// ligne partait en « Reread: » tout court dès que la bibliothèque de slides était là). Texte visible conservé, séparateur « · » compris.
-const chip = (head, pages, off) => E("button", { type: "button", class: `sl-chip${off ? " sl-off" : ""}`, title: "Lecture 1 › Optimization (p6–8) — open the slides" },
-  E("span", { class: "sl-ic", "aria-hidden": "true" }), head ? E("span", { class: "sl-t" }, head) : "",
-  head && pages ? E("span", { class: "sl-sep", "aria-hidden": "true" }, "·") : "", pages ? E("span", { class: "sl-p" }, pages) : "");
-const reread = E("span", { class: "reread", "data-slides": "1" }, "Reread: ", chip("Optimization", "p6–8"), " ", chip("", "p10–13", true), " ", E("span", { class: "sl-chip plain" }, "loss p14"));
-assert.strictEqual(md(reread), "Reread: Optimization · p6–8 p10–13 loss p14");
+// Balisage RÉEL de slides.js (sourceLink / decorate) : « Reread: » + des <a class="sl-link" role="button"> (texte visible conservé)
+// et, quand le deck manque, un <span class="sl-link sl-off"> suivi d'une mention sr-only (ignorée de l'extrait).
+const link = (text, off) => off
+  ? E("span", { class: "sl-link sl-off", title: "slides not available" }, text, E("span", { class: "sr-only" }, " (slides not available. The cited pages are not in the slide deck.)"))
+  : E("a", { class: "sl-link", role: "button", tabindex: "0", title: "open the slides" }, text);
+const reread = E("span", { class: "reread", "data-slides": "1" }, "Reread: ", link("Optimization (p6–8)"), "; ", link("loss p14", true));
+assert.strictEqual(md(reread), "Reread: Optimization (p6–8); loss p14");
 assert.strictEqual(md(E("p", { class: "src" }, E("span", {}, "Theme: ", E("a", {}, "Gradient descent")), reread)),
-  "Theme: Gradient descent\nReread: Optimization · p6–8 p10–13 loss p14");
+  "Theme: Gradient descent\nReread: Optimization (p6–8); loss p14");
 assert.strictEqual(md(E("p", {}, "answer text"), E("p", { class: "src" }, E("span", {}, "Theme: T"), E("span", {}, "Reread: x (p1)"))),
   "answer text\n\nTheme: T\nReread: x (p1)");
 

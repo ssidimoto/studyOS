@@ -340,7 +340,8 @@ function canOpen(quiz, attempt) {
 
 // ---------------------------------------------------------------- liens de source dans la correction
 
-const SR_OFF = " (slides not available)";
+/** Mention pour lecteurs d'écran d'un lien inactif : porte le sens (et la raison) que les tirets et l'infobulle seuls ne donnent pas. */
+const srOff = (reason) => ` (slides not available${reason ? `. ${reason}` : ""})`;
 
 /** Un lien de la ligne « Reread ». Disponible : <a role="button" tabindex="0"> SANS href — dans `.src`, la règle `.src a` de
  *  style.css le rend identique au lien « Theme: … » voisin ; Entrée et Espace l'activent (un <a> sans href ne le fait pas seul).
@@ -351,7 +352,7 @@ const SR_OFF = " (slides not available)";
 function sourceLink(chip, headings, ok, reason, onOpen, showHead = true) {
   const text = sourceLinkText(chip, headings, showHead);
   if (!chip.clickable) return el("span", {}, text);
-  if (!ok) return el("span", { class: "sl-link sl-off", title: `${chip.title} — slides not available. ${reason}` }, text, el("span", { class: "sr-only" }, SR_OFF));
+  if (!ok) return el("span", { class: "sl-link sl-off", title: `${chip.title} — slides not available. ${reason}` }, text, el("span", { class: "sr-only" }, srOff(reason)));
   const go = () => onOpen(chip);
   return el("a", { class: "sl-link", role: "button", tabindex: "0", title: `${chip.title} — open the slides`, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } } }, text);

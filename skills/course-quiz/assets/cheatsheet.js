@@ -106,12 +106,6 @@ function tableMarkdown(n) {
   return lines.join("\n");
 }
 
-/** La ligne d'option contient-elle la pastille « vraie » (`.opt-truth.t`) ? */
-const hasCorrectBadge = (n) => kidsOf(n).some((k) => {
-  const c = classesOf(k);
-  return (c.has("opt-truth") && c.has("t")) || hasCorrectBadge(k);
-});
-
 function element(n) {
   const tag = nameOf(n);
   const cls = classesOf(n);
@@ -124,22 +118,18 @@ function element(n) {
     return tex ? `$${tex}$` : katexText(n);
   }
   if (cls.has("katex-mathml")) return "";                    // MathML caché d'une formule coupée : la partie HTML suffit
-  // Pastilles de slides (slides.js remplace le texte « Reread: … » par des <button class="sl-chip"> : ignorés comme tout bouton,
-  // la ligne partait en « Reread: » tout court). Le texte visible de la pastille reste ; son séparateur aria-hidden aussi.
-  if (cls.has("sl-sep")) return " · ";
-  if (cls.has("sl-chip")) return joinKids(kidsOf(n));
   if (tag === "CODE" && cls.has("tex")) return textOf(n);   // repli sans KaTeX : le texte contient déjà ses $…$
   if (cls.has("q-head")) return "";                          // en-tête de carte (id, type, points, note) : du repérage, pas du contenu
-  // Texte réservé aux lecteurs d'écran (« chosen, incorrect. » devant chaque option d'un QCM corrigé) et légende des pastilles
-  // Vrai / Faux (aria-hidden, donc absentes de l'extrait : la légende n'expliquerait plus rien) : du bruit pour la feuille.
-  if (cls.has("sr-only") || cls.has("opt-legend")) return "";
+  // Texte réservé aux lecteurs d'écran (« correct. » / « incorrect. » devant chaque option d'un QCM corrigé, « (slides not
+  // available…) » après un lien de slides inactif) : du bruit pour la feuille.
+  if (cls.has("sr-only")) return "";
   // Compteur de mots du champ de réponse d'une question ouverte (« 0 / 130 words ») : de l'interface, pas du contenu
   if (cls.has("counter")) return "";
-  // Ligne d'option d'un QCM corrigé : la coche ✓ (ou l'ancienne pastille Vrai) est aria-hidden, absente de l'extrait, donc ce qui dit
+  // Ligne d'option d'un QCM corrigé : la coche ✓ est aria-hidden, absente de l'extrait, donc ce qui dit
   // qu'une option est une bonne réponse serait perdu ; une option juste le dit en clair. Sélection partielle sans la ligne : rien.
   if (cls.has("opt-row")) {
     const text = joinKids(kidsOf(n)).trim();
-    if (!cls.has("opt-yes") && !hasCorrectBadge(n)) return `\n\n${text}\n\n`;
+    if (!cls.has("opt-yes")) return `\n\n${text}\n\n`;
     const cut = text.indexOf("\n");                                // sur la première ligne (l'option), avant son retour éventuel
     const mark = " *(correct option)*";
     return `\n\n${cut < 0 ? text + mark : text.slice(0, cut) + mark + text.slice(cut)}\n\n`;

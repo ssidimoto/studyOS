@@ -8,7 +8,7 @@
 .sl-link { cursor: pointer; }
 .sl-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
 /* deck absent : atténué, soulignement en tirets, non cliquable (l'infobulle dit pourquoi, la mention sr-only aussi) */
-.sl-link.sl-off { color: var(--mut); opacity: .8; text-decoration: underline dashed; text-decoration-color: var(--faint); cursor: default; }
+.sl-link.sl-off { color: var(--mut); text-decoration: underline dashed; text-decoration-color: var(--faint); cursor: default; }
 
 /* ---------------------------------------------------------------- fenêtre */
 .cq-modal.slides-modal { width: min(1180px, 100%); height: calc(100vh - 48px); }

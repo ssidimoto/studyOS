@@ -167,7 +167,7 @@ function reviewItems(pills) {
 }
 
 /** Ce que la section « To review » montre : {items, state}. "list" : au moins une question à relire ; "clear" : il y a des questions
- *  ouvertes, toutes corrigées et toutes pleines (« Nothing to review: full marks. ») ; "hidden" : aucune question ouverte dans le quiz,
+ *  ouvertes, toutes corrigées et toutes pleines (« Open questions: full marks. ») ; "hidden" : aucune question ouverte dans le quiz,
  *  ou des corrections encore en attente et rien à relire pour l'instant (pas de fausse bonne nouvelle : la section reste masquée). */
 function reviewState(pills) {
   const items = reviewItems(pills);
@@ -447,7 +447,7 @@ function paintReview(rs, pills) {
     // titre + petit compteur (le nombre de questions à relire), lu « To review 6 questions » par les lecteurs d'écran
     nodes.push(el("h3", { class: "qn-h3" }, "To review", items.length ? " " : null, items.length
       ? el("span", { class: "qn-cnt" }, String(items.length), el("span", { class: "qn-sr" }, items.length === 1 ? " question" : " questions")) : null));
-    if (!items.length) nodes.push(el("p", { class: "qn-ok" }, "Nothing to review: full marks."));
+    if (!items.length) nodes.push(el("p", { class: "qn-ok" }, "Open questions: full marks."));
     else {
       const multi = new Set(pills.map((p) => p.part)).size > 1;
       nodes.push(el("ul", { class: "qn-rlist" }, ...items.map((r) => el("li", {},

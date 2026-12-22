@@ -89,7 +89,7 @@ function tex(src, display) {
   return `<code class="tex">${esc(display ? `$$${src}$$` : `$${src}$`)}</code>`;
 }
 
-/* Texte brut d'un titre de section qui contient du TeX (« Conditions for a $\sigma$-algebra ») : pastilles de slides, infobulles,
+/* Texte brut d'un titre de section qui contient du TeX (« Conditions for a $\sigma$-algebra ») : liens de slides, infobulles,
    liste « To review » et repli « Reread: … » sont du texte (coupé par une ellipse, mis dans un attribut title) où le TeX
    s'afficherait tel quel. Mêmes délimiteurs que md() (`\$` échappé, `$$…$$`, `$…$` sur une ligne) ; hors des délimiteurs, le texte
    n'est pas touché. Lettres grecques et symboles courants en Unicode, \frac{a}{b} → a/b, exposants et indices chiffrés, le reste
@@ -1602,13 +1602,14 @@ const TICK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4
 const CROSS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
 /** Bloc « Your answer » d'un QCM : seulement les options cochées, une par ligne (lettre en gras + texte), sans couleur.
-    Rien de coché : « No answer. » (compté comme faux, 0 point). */
-function pickedBlock(rows) {
+    Rien de coché : « No answer. » (compté comme faux, 0 point). `answered` = la réponse enregistrée n'est pas vide : un choix
+    qui n'existe plus dans le quiz révisé (ancienne tentative) n'est pas « sans réponse », il le dit. */
+function pickedBlock(rows, answered = false) {
   const mine = rows.filter((r) => r.chosen);
   return el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"),
     mine.length
       ? mine.map((r) => el("div", { class: "pick" }, el("b", {}, `${r.id}) `), el("span", { class: "md", html: mdInline(r.text) })))
-      : el("div", { class: "muted" }, "No answer."));
+      : el("div", { class: "muted" }, answered ? "Your choice is no longer in this quiz." : "No answer."));
 }
 
 /** Correction d'un QCM : TOUTES les options, dans l'ordre du quiz, avec ✓ (bonne réponse : texte normal) ou ✗ (fausse : texte
@@ -1658,7 +1659,7 @@ function resultCard(q, attempt, L, opts = {}) {
   // ta réponse (QCM : les options cochées seulement, la correction de toutes les options vient plus bas)
   const mcq = q.type === "single" || q.type === "multi";
   const rows = mcq ? optionRows(q, a) : [];
-  if (mcq) card.append(pickedBlock(rows));
+  if (mcq) card.append(pickedBlock(rows, q.type === "single" ? !!a.choice : Array.isArray(a.choices) && a.choices.length > 0));
   else {
     const yours = el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"));
     if (q.type === "tf") {
@@ -1730,7 +1731,7 @@ function resultCard(q, attempt, L, opts = {}) {
   if (heads.length || ref.pages || opts.themeLink) {
     card.append(el("p", { class: "src" },
       opts.themeLink ? el("span", {}, "Theme: ", opts.themeLink) : null,
-      // .reread : repli texte, remplacé par des pastilles cliquables vers les slides par slides.js (hook results:card) ;
+      // .reread : repli texte, remplacé par des liens cliquables vers les slides par slides.js (hook results:card) ;
       // des pages sans titre (« Reread: p3–4 ») s'affichent aussi
       heads.length || ref.pages ? el("span", { class: "reread" }, `Reread: ${heads.map(plainTeX).join("; ")}${ref.pages ? (heads.length ? ` (${ref.pages})` : ref.pages) : ""}`) : null));
   }

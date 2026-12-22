@@ -2138,8 +2138,10 @@ class TestSlidesJs(unittest.TestCase):
               await tick();
               return holder;
             };
-            const view = (holder) => holder.querySelectorAll('.sl-link').map((b) => ({ tag: b.tag, off: b.cls.has('sl-off'), title: b.title, role: b.role,
-              tabindex: b.tabindex, sr: !!b.querySelector('.sr-only'), text: b.text().replace(' (slides not available)', '') }));
+            const view = (holder) => holder.querySelectorAll('.sl-link').map((b) => {
+              const sr = b.querySelector('.sr-only'); const srText = sr ? sr.text() : '';
+              return { tag: b.tag, off: b.cls.has('sl-off'), title: b.title, role: b.role, tabindex: b.tabindex, sr: !!sr, srText, text: b.text().replace(srText, '') };
+            });
             const one = await decorate({ id: 'A1', source_ref: { heading: long, pages: 'p6–8; loss p40' } });
             const two = await decorate({ id: 'A2', source_ref: { heading: ['A', 'B'], pages: 'p6–8; loss p2–3' } });
             const none = await decorate({ id: 'A3', source_ref: { heading: 'x', pages: 'p6–8' } });
@@ -2158,6 +2160,7 @@ class TestSlidesJs(unittest.TestCase):
         self.assertIn("slides not available", second["title"])
         self.assertIn("The cited pages (loss p40) are not in the slide deck.", second["title"])         # la raison, dans l'infobulle
         self.assertTrue(second["sr"])                                                                   # mention pour lecteurs d'écran
+        self.assertIn("The cited pages (loss p40) are not in the slide deck.", second["srText"])       # … qui porte aussi la raison (pas seulement le survol)
         self.assertIsNone(second.get("role"))                                                           # inactif : ni bouton ni focusable
         self.assertIsNone(second.get("tabindex"))
         self.assertEqual([(c["off"], c["text"]) for c in got["two"]], [(False, "A; B (p6–8)"), (False, "loss p2–3")])
