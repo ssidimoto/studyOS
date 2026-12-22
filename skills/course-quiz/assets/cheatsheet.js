@@ -598,17 +598,22 @@ if (CQ.ui && CQ.ui.contextMenu) CQ.ui.contextMenu.register(provide);       // ui
 
 const when = (iso) => (iso ? CQ.h.dateFr(iso) : "—");
 
-/** En-tête de cours : celui de la page du cours si app.js l'expose (CQ.h.courseHead), sinon un en-tête équivalent. */
+/** Flèche de retour (icône seule) : celle d'app.js (CQ.h.back) si elle existe, sinon une flèche de texte de même classe. */
+const backLink = (href, label) => (typeof CQ.h.back === "function" ? CQ.h.back(href, label)
+  : el("a", { class: "back", href, "aria-label": `Back to ${label}`, title: label }, "←"));
+
+/** En-tête de cours : celui de la page du cours si app.js l'expose (CQ.h.courseHead), sinon un en-tête équivalent
+    (flèche de retour, deux onglets Quizzes / Themes, la feuille est l'icône « active » à droite). */
 function courseHeader(c) {
   if (typeof CQ.h.courseHead === "function") return compact(CQ.h.courseHead(c, "cheatsheet"));
-  const pill = (href, label, on) => el("a", { class: on ? "on" : "", href, "aria-current": on ? "page" : null }, label);
   return [
-    el("a", { class: "back", href: "/" }, "← Home"),
+    backLink("/", "Home"),
     el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · ")),
     el("h1", { class: "t" }, c.name),
-    el("nav", { class: "pills", "aria-label": "Course sections" },
-      pill(CQ.nav.courseUrl(c.slug), "Quizzes", false), pill(CQ.nav.themesUrl(c.slug), "Themes", false),
-      pill(CQ.nav.cheatsheetUrl(c.slug), "Cheat sheet", true)),
+    el("div", { class: "tabbar" },
+      el("nav", { class: "pills", "aria-label": "Course sections" },
+        el("a", { href: CQ.nav.courseUrl(c.slug) }, "Quizzes"), el("a", { href: CQ.nav.themesUrl(c.slug) }, "Themes")),
+      el("a", { class: "sheet-ico on", href: CQ.nav.cheatsheetUrl(c.slug), title: "Cheat sheet", "aria-label": "Cheat sheet", "aria-current": "page" }, "▤")),
   ];
 }
 
@@ -617,7 +622,7 @@ async function viewSheet(app, ctx) {
   const c = CQ.nav.findCourse(slug);
   if (!c) {
     document.title = "Course not found — course-quiz";
-    app.replaceChildren(el("div", { class: "page" }, el("a", { class: "back", href: "/" }, "← Home"),
+    app.replaceChildren(el("div", { class: "page" }, backLink("/", "Home"),
       el("div", { class: "empty" }, `Course not found: "${slug}".`)));
     return;
   }

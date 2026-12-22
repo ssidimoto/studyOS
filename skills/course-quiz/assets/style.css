@@ -101,9 +101,30 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .qnav:empty { display: none; }
 @media (min-width: 1101px) { body:not(.chat-open) .page.has-qnav:has(.qnav:not(:empty)) { max-width: 1260px; } }
 .qlayout:has(> .qnav:not(:empty)) { display: grid; grid-template-columns: minmax(0, 1fr) 232px; gap: 28px; align-items: start; }
-.back { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--mut);
-  border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 4px 12px 4px 10px; margin-bottom: 16px; }
-.back:hover { color: var(--ink); border-color: var(--ink); }
+/* Retour : une flèche seule, discrète (le libellé est dans l'infobulle et l'aria-label, voir back() d'app.js). Le contour de
+   focus est celui, global, de :focus-visible. */
+.back { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; margin: -4px 0 12px -8px; border-radius: 50%;
+  color: var(--faint); background: transparent; border: 0; transition: color .12s, background .12s; }
+.back svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.back:hover, .back:focus-visible { color: var(--ink); background: var(--soft); }
+/* Titre de page (titleRow d'app.js) : div.titlerow > [flèche, .over, h1.t]. Étroit : sur-titre, puis flèche, puis titre.
+   Large : la flèche est dans la marge à gauche, sur la première ligne du titre (grille : colonne de gouttière de 0 px, la
+   flèche y déborde de 38 px ; sa rangée est celle du titre, quelle que soit la hauteur du sur-titre). La marge existe quand
+   .page garde ses 40 px de remplissage : écran > 1100 px (style.css), et, tiroir de chat ouvert, > 1240 px (chat.css le
+   réduit à 22 px entre 641 et 1240 px : la flèche repasse alors au-dessus du titre). La marge basse de h1.t est portée par
+   le bloc, pour que l'espacement avec la suite reste celui d'avant (le bloc isole les marges de son contenu). */
+.titlerow { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "over" "back" "title"; margin-bottom: 12px; }
+.titlerow > .over { grid-area: over; }
+.titlerow > .back { grid-area: back; justify-self: start; margin: 0 0 4px -8px; }
+.titlerow > h1.t { grid-area: title; margin-bottom: 0; }
+@media (min-width: 1101px) {
+  body:not(.chat-open) .titlerow { grid-template-columns: 0 minmax(0, 1fr); grid-template-areas: ". over" "back title"; }
+  body:not(.chat-open) .titlerow > .back { align-self: start; margin: 14px 0 0 -38px; }
+}
+@media (min-width: 1241px) {
+  body.chat-open .titlerow { grid-template-columns: 0 minmax(0, 1fr); grid-template-areas: ". over" "back title"; }
+  body.chat-open .titlerow > .back { align-self: start; margin: 14px 0 0 -38px; }
+}
 .over { font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--mut); }
 .over a:hover { text-decoration: underline; }
 h1.t { font: 700 42px/1.08 var(--serif); margin: 6px 0 12px; letter-spacing: -.01em; }
@@ -128,6 +149,16 @@ h1.t { font: 700 42px/1.08 var(--serif); margin: 6px 0 12px; letter-spacing: -.0
 .pills a.on { background: var(--ink); color: var(--on-ink); }
 .pills a:not(.on):hover { background: var(--soft); }
 .pills a small { font-weight: 700; opacity: .65; }
+/* Page de cours : onglets à gauche, cheat sheet = icône de feuille à droite (courseHead d'app.js). Les .pills du quiz
+   (Concept / Deep dive) ne sont pas dans une .tabbar : rien ne change pour eux. */
+.tabbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 22px; }
+.tabbar .pills { margin-bottom: 0; }
+.sheet-ico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 38px; height: 38px; border-radius: 10px; color: var(--mut);
+  border: 1.5px solid var(--line); background: transparent; transition: color .12s, border-color .12s, background .12s; }
+.sheet-ico svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.sheet-ico:hover, .sheet-ico:focus-visible { color: var(--ink); border-color: var(--ink); }
+.sheet-ico.on { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+@media (prefers-reduced-motion: reduce) { .back, .sheet-ico { transition: none; } }
 .sec-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 34px 0 14px; border-bottom: 1px solid var(--line); padding-bottom: 7px; }
 .sec-h h2 { font: 700 22px var(--serif); margin: 0; }
 .sec-h small { font-size: 13px; color: var(--mut); font-weight: 600; }
@@ -429,7 +460,7 @@ code.tex { white-space: pre-wrap; }
   .tk, .panel, .pulse, .anchor-hit, .tk-num, .crs-row .tw, .gradebar, .gb-fill, .gb-fill::after, .wait.now, .sg-claude::before, .chev, .dw-b { animation: none; transition: none; }
 }
 @media print {
-  .side, .submitbar, .gradebar, .back, .pills, .toast, .chev-w { display: none !important; }
+  .side, .submitbar, .gradebar, .back, .pills, .tabbar, .toast, .chev-w { display: none !important; }
   .dw-b { grid-template-rows: 1fr !important; }
   .layout { display: block; }
 }
