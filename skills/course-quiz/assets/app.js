@@ -219,8 +219,10 @@ const ql = (quiz) => QL[quiz.language] || QL.en;
    idempotent) · "results:update" {attempt, quiz, questions, job} (affichage de la correction, après chaque carte
    rafraîchie et chaque relevé de la correction par Claude). Pages `take` et `attempt` : div.qlayout > div.qmain +
    aside#qnav.qnav (vide, pour navigator.js). CQ.nav / CQ.h : accès aux données de navigation et aux aides ;
-   CQ.h.courseHead(c, tab) = l'en-tête d'une page de cours (retour, bannière d'archivage, titre, statistiques, onglets) :
-   les pages de modules (cheat sheet) l'utilisent pour ressembler aux pages Quizzes et Themes. */
+   CQ.h.courseHead(c, tab) = l'en-tête d'une page de cours (retour + titre, bannière d'archivage, statistiques, onglets
+   Quizzes / Themes + icône de la cheat sheet) : les pages de modules (cheat sheet) l'utilisent pour ressembler aux pages
+   Quizzes et Themes. CQ.h.back(href, label) = la flèche de retour (icône seule) ; CQ.h.titleRow(back, h1, over?) = le
+   bloc « flèche + titre » qui la place dans la marge à gauche du titre. */
 
 const PART_KEYS = { core: "core", concept: "core", deep: "deep", "deep-dive": "deep", approfondir: "deep", complet: "all", tout: "all", all: "all" };
 
@@ -467,7 +469,23 @@ function themeOfRetour(retour) {
 
 // ------------------------------------------------------------------ petits blocs communs
 
-const back = (href, label) => el("a", { class: "back", href }, `← ${label}`);
+/* Flèche de retour : une icône seule (SVG, trait fin), sans texte visible. Le libellé (« Home », nom du cours, titre du quiz…)
+   devient l'infobulle et le nom accessible ; il passe en attribut, jamais dans le HTML de l'icône (titres = données). */
+const ARROW = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>';
+function back(href, label) {
+  return el("a", { class: "back", href, "aria-label": `Back to ${label}`, title: label, html: ARROW });
+}
+
+const SHEET = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M10 13h6M10 17h6"/></svg>';
+
+/* Bloc « flèche + titre » d'une page : div.titlerow > [flèche, sur-titre (.over, facultatif), h1.t]. La flèche est placée en
+   premier dans le DOM (premier élément focusable de la page) ; style.css la dessine dans la marge à gauche de la première
+   ligne du titre sur un écran assez large, et au-dessus du titre sinon. Les pages sans titre (erreurs) gardent la flèche seule. */
+function titleRow(backNode, h1, over = null) {
+  return el("div", { class: "titlerow" }, backNode, over, h1);
+}
+Object.assign(CQ.h, { back, titleRow });          // pour les modules (cheat sheet : page « cours introuvable »)
+
 const stat = (value, label) => el("div", {}, el("b", {}, String(value)), label);
 const section = (title, sub, body) => [el("div", { class: "sec-h" }, el("h2", {}, title), sub ? el("small", {}, sub) : null), body];
 const pageEl = (...children) => el("div", { class: "page" }, ...children);
@@ -759,12 +777,13 @@ function courseHead(c, tab) {
   const done = (c.quizzes || []).reduce((s, q) => s + partsDone(q), 0);
   const archived = !!NAV && NAV.archived.has(c.slug);
   const m = c.mastery || {};
+  const tabLink = (key, href, label) => el("a", { class: tab === key ? "on" : "", href, "aria-current": tab === key ? "page" : null }, label);
   return [
-    back("/", "Home"),
+    titleRow(back("/", "Home"), el("h1", { class: "t" }, c.name),
+      el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · "))),
+    // sous le titre : la flèche reste le premier élément focusable de la page (le bouton « Restore » vient après)
     archived ? el("div", { class: "blank" }, "🗄 This course is archived: it no longer shows in the menu or on the home page.",
       el("span", { class: "grow" }), el("button", { class: "btn small", type: "button", onclick: () => setArchived(c.slug, false) }, "Restore")) : null,
-    el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · ")),
-    el("h1", { class: "t" }, c.name),
     el("div", { class: "lede" },
       stat((c.quizzes || []).length, (c.quizzes || []).length === 1 ? "quiz" : "quizzes"),
       stat(`${done} / ${2 * (c.quizzes || []).length}`, "parts done"),
@@ -773,10 +792,12 @@ function courseHead(c, tab) {
       stat(themesOf(c).length, themesOf(c).length === 1 ? "theme" : "themes"),
       el("span", { class: "grow" }),
       archived ? null : el("button", { class: "btn ghost", type: "button", onclick: () => setArchived(c.slug, true) }, "⤓ Archive course")),
-    el("nav", { class: "pills", "aria-label": "Course sections" },
-      el("a", { class: tab === "quiz" ? "on" : "", href: courseUrl(c.slug), "aria-current": tab === "quiz" ? "page" : null }, "Quizzes"),
-      el("a", { class: tab === "themes" ? "on" : "", href: themesUrl(c.slug), "aria-current": tab === "themes" ? "page" : null }, "Themes"),
-      el("a", { class: tab === "cheatsheet" ? "on" : "", href: cheatsheetUrl(c.slug), "aria-current": tab === "cheatsheet" ? "page" : null }, "Cheat sheet")),
+    // deux onglets à gauche ; la cheat sheet est une icône de feuille à droite (« active » sur sa page : aucun onglet ne l'est alors)
+    el("div", { class: "tabbar" },
+      el("nav", { class: "pills", "aria-label": "Course sections" },
+        tabLink("quiz", courseUrl(c.slug), "Quizzes"), tabLink("themes", themesUrl(c.slug), "Themes")),
+      el("a", { class: `sheet-ico${tab === "cheatsheet" ? " on" : ""}`, href: cheatsheetUrl(c.slug), title: "Cheat sheet", "aria-label": "Cheat sheet",
+        "aria-current": tab === "cheatsheet" ? "page" : null, html: SHEET })),
   ].filter(Boolean);
 }
 
@@ -997,10 +1018,9 @@ function quizHead(quiz, k, keep, retour, grading = null) {
       done ? el("small", {}, kk === grading ? "grading…" : `✓ ${typeof p.last_percent === "number" ? pctText(p.last_percent) : "pending"}`)
         : hasDraft(quiz.id, kk) ? el("small", {}, "draft") : null);
   };
-  return [backNode,
-    el("div", { class: "over" }, c ? el("a", { href: courseUrl(c.slug) }, c.name) : quiz.course?.name || "",
-      quiz.scope?.label ? ` · ${quiz.scope.label}` : ""),
-    el("h1", { class: "t", title: quiz.title }, shortTitle(quiz.title)),
+  return [titleRow(backNode, el("h1", { class: "t", title: quiz.title }, shortTitle(quiz.title)),
+      el("div", { class: "over" }, c ? el("a", { href: courseUrl(c.slug) }, c.name) : quiz.course?.name || "",
+        quiz.scope?.label ? ` · ${quiz.scope.label}` : "")),
     el("nav", { class: "pills", "aria-label": "Quiz parts" }, pill("core"), pill("deep"))];
 }
 
@@ -1720,10 +1740,10 @@ async function viewAttempt(app, attemptId) {
   const latest = parts.every((k) => sq?.parts?.[k]?.last_attempt_id === attemptId);
   renderAttempt(app, data, {
     parts,
-    head: () => [back(partUrl(quiz.id, parts[0] || "core"), shortTitle(quiz.title)),
-      el("div", { class: "over" }, c ? el("a", { href: courseUrl(c.slug) }, c.name) : quiz.course?.name || "",
-        quiz.scope?.label ? ` · ${quiz.scope.label}` : ""),
+    head: () => [titleRow(back(partUrl(quiz.id, parts[0] || "core"), shortTitle(quiz.title)),
       el("h1", { class: "t", title: quiz.title }, shortTitle(quiz.title)),
+      el("div", { class: "over" }, c ? el("a", { href: courseUrl(c.slug) }, c.name) : quiz.course?.name || "",
+        quiz.scope?.label ? ` · ${quiz.scope.label}` : "")),
       el("p", { class: "instr" }, `Attempt from ${dateFr(data.attempt.submitted_at)} · ${parts.map(partName).join(" + ") || "no part"}`)],
     note: latest ? null : el("p", { class: "notice" }, "This isn't your latest attempt: the quiz page shows the most recent one. ",
       el("a", { href: partUrl(quiz.id, parts[0] || "core") }, "See the quiz page")),

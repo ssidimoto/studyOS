@@ -641,7 +641,7 @@ class TestPageRegressionsFoundAtIntegration(unittest.TestCase):
     @unittest.skipUnless(NODE, "node absent")
     def test_course_head_has_no_empty_entry_for_any_state(self):
         """courseHead (app.js) est étalé par cheatsheet.js dans replaceChildren(...) : un null y devient le texte « null » à droite
-        du bouton « Home ». Cours non archivé (bannière et bouton d'archivage absents ou présents), cours vide, onglets."""
+        de la flèche de retour. Cours non archivé (bannière et bouton d'archivage absents ou présents), cours vide, onglets."""
         script = r"""
         const assert = require("assert");
         const app = require(process.argv[1]);
@@ -660,7 +660,7 @@ class TestPageRegressionsFoundAtIntegration(unittest.TestCase):
           const head = app.courseHead(course, tab);
           assert.ok(Array.isArray(head));
           assert.ok(head.every((n) => n instanceof FNode), JSON.stringify(head.map((n) => typeof n)));
-          assert.deepStrictEqual(head.map((n) => n.tag), ["a", "div", "h1", "div", "nav"]);   // Home, sur-titre, titre, chiffres, onglets
+          assert.deepStrictEqual(head.map((n) => n.tag), ["div", "div", "div"]);   // flèche + sur-titre + titre, chiffres, onglets + icône de feuille
         }
         process.stdout.write("ok");
         """
