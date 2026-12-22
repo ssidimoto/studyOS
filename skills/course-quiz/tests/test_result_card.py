@@ -1,4 +1,5 @@
-"""Carte de correction (resultCard) : QCM complets, explication unique (content_style 2), demi-points.
+"""Carte de correction (resultCard) : QCM (bloc « Your answer » + barre de correction ✓ / ✗), explication unique
+(content_style 2), demi-points.
 
 Les fonctions pures d'app.js (optionRows, rubricRows, correctionMode, gradeSig…) sont exécutées sous node ; la carte
 elle-même est rendue avec un faux DOM minimal (pas de navigateur) puis sérialisée en HTML pour y chercher ce qui doit
@@ -15,13 +16,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
 APP_JS = SKILL / "assets" / "app.js"
+CHEATSHEET_JS = SKILL / "assets" / "cheatsheet.js"
 STYLE_CSS = SKILL / "assets" / "style.css"
 NODE = shutil.which("node")
 APP_SRC = APP_JS.read_text(encoding="utf-8")
 
 
 def run_node(script):
-    return subprocess.run([NODE, "-e", script, str(APP_JS)], capture_output=True, text=True, timeout=60)
+    return subprocess.run([NODE, "-e", script, str(APP_JS), str(CHEATSHEET_JS)], capture_output=True, text=True, timeout=60)
 
 
 PURE = r"""
@@ -29,36 +31,36 @@ const assert = require("assert");
 const app = require(process.argv[1]);
 const { optionRows, optionSrText, rubricCredits, rubricRows, correctionMode, gradeSig } = app;
 
-// ---- optionRows : toutes les options, dans l'ordre, avec le verdict de chacune
+// ---- optionRows : toutes les options, dans l'ordre ; « chosen » (bloc Your answer) et « correct » (✓ / ✗) sont indépendants
 const single = { type: "single", options: [{ id: "a", text: "A" }, { id: "b", text: "B" }, { id: "c", text: "C" }, { id: "d", text: "D" }],
   answer: { correct: "c" } };
 let rows = optionRows(single, { choice: "b" });
 assert.deepStrictEqual(rows.map((r) => r.id), ["a", "b", "c", "d"]);
-assert.deepStrictEqual(rows.map((r) => r.verdict), ["ok", "wrong", "miss", "ok"]);
 assert.deepStrictEqual(rows.map((r) => r.chosen), [false, true, false, false]);
 assert.deepStrictEqual(rows.map((r) => r.correct), [false, false, true, false]);
-assert.deepStrictEqual(rows[2], { id: "c", text: "C", chosen: false, correct: true, verdict: "miss" });
-assert.deepStrictEqual(optionRows(single, { choice: "c" }).map((r) => r.verdict), ["ok", "ok", "hit", "ok"]);   // juste : toutes les options quand même
-assert.deepStrictEqual(optionRows(single, null).map((r) => r.verdict), ["ok", "ok", "miss", "ok"]);            // sans réponse
-assert.deepStrictEqual(optionRows(single, {}).map((r) => r.chosen), [false, false, false, false]);
+assert.deepStrictEqual(rows[2], { id: "c", text: "C", chosen: false, correct: true });   // plus de verdict : la couleur ne dépend pas du choix
+assert.deepStrictEqual(optionRows(single, { choice: "c" }).map((r) => r.chosen), [false, false, true, false]);   // juste : toutes les options quand même
+assert.deepStrictEqual(optionRows(single, { choice: "c" }).map((r) => r.correct), [false, false, true, false]);
+assert.deepStrictEqual(optionRows(single, null).map((r) => r.chosen), [false, false, false, false]);            // sans réponse
+assert.deepStrictEqual(optionRows(single, {}).map((r) => r.correct), [false, false, true, false]);
 
 const multi = { type: "multi", options: ["a", "b", "c", "d", "e"].map((id) => ({ id, text: id.toUpperCase() })), answer: { correct: ["b", "d"] } };
 rows = optionRows(multi, { choices: ["a", "b"] });
-assert.deepStrictEqual(rows.map((r) => r.verdict), ["wrong", "hit", "ok", "miss", "ok"]);
+assert.deepStrictEqual(rows.map((r) => r.chosen), [true, true, false, false, false]);
 assert.deepStrictEqual(rows.filter((r) => r.correct).map((r) => r.id), ["b", "d"]);
-assert.deepStrictEqual(optionRows(multi, { choices: [] }).map((r) => r.verdict), ["ok", "miss", "ok", "miss", "ok"]);
+assert.deepStrictEqual(optionRows(multi, { choices: [] }).map((r) => r.chosen), [false, false, false, false, false]);
 assert.deepStrictEqual(optionRows(multi, { choice: "a" }).map((r) => r.chosen), [false, false, false, false, false]);  // champ d'un autre type
 assert.deepStrictEqual(optionRows(multi, { choices: "b" }).map((r) => r.chosen), [false, false, false, false, false]); // choices mal formé
-assert.deepStrictEqual(optionRows({ type: "multi", options: [{ id: "a", text: "A" }], answer: {} }, { choices: ["a"] }).map((r) => r.verdict), ["wrong"]);
+assert.deepStrictEqual(optionRows({ type: "multi", options: [{ id: "a", text: "A" }], answer: {} }, { choices: ["a"] }).map((r) => [r.chosen, r.correct]), [[true, false]]);
 assert.deepStrictEqual(optionRows({ type: "numeric" }, {}), []);
 assert.deepStrictEqual(optionRows(null, {}), []);
 assert.deepStrictEqual(optionRows({ type: "single" }, {}), []);
 
-// ---- lecture d'écran : l'état ne tient pas qu'à la couleur
-assert.strictEqual(optionSrText({ chosen: true, correct: true, verdict: "hit" }), "chosen, correct");
-assert.strictEqual(optionSrText({ chosen: true, correct: false, verdict: "wrong" }), "chosen, incorrect");
-assert.strictEqual(optionSrText({ chosen: false, correct: true, verdict: "miss" }), "not chosen, correct (missed)");
-assert.strictEqual(optionSrText({ chosen: false, correct: false, verdict: "ok" }), "not chosen, incorrect");
+// ---- lecture d'écran : la coche ✓ / ✗ est décorative ; ce qui a été coché vit dans le bloc « Your answer »
+assert.strictEqual(optionSrText({ chosen: true, correct: true }), "correct");
+assert.strictEqual(optionSrText({ chosen: false, correct: true }), "correct");
+assert.strictEqual(optionSrText({ chosen: true, correct: false }), "incorrect");
+assert.strictEqual(optionSrText({ chosen: false, correct: false }), "incorrect");
 
 // ---- critères : ✓ plein, ½ partiel, ✗ zéro
 const rubric = [{ id: "r1", points: 1, criterion: "one" }, { id: "r2", points: 2, criterion: "two" }, { id: "r3", points: 1.5, criterion: "three" }];
@@ -146,48 +148,92 @@ const mcq = (type, correct, fb) => ({ id: "A1", type, points: 2, prompt: "Which?
   options: [{ id: "a", text: "Alpha" }, { id: "b", text: "Beta" }, { id: "c", text: "Gamma" }, { id: "d", text: "Delta" }],
   answer: { correct }, option_feedback: fb });
 
-// ---- QCM single : les 4 options, même quand la réponse est juste ; Vrai / Faux sur chaque ligne
+// ---- QCM single : bloc neutre « Your answer » (options cochées), puis toutes les options en ✓ / ✗ avec leur retour
+const rowsOf = (h) => [...h.matchAll(/class="opt-row (opt-\w+)"/g)].map((m) => m[1]);
+const yourAnswer = (h) => (h.match(/<div class="a"><div class="l">Your answer<\/div>(.*?)<\/div>(?=<div class="corr">)/) || [])[1];
 let q = mcq("single", "c", { a: "Why a is wrong", b: "Why b is wrong", d: "Why d is wrong" });
 let h = render(q, { choice: "b" }, { result: { score: 0, max: 2, pending: 0 } });
-assert.deepStrictEqual([...h.matchAll(/class="opt-row (opt-\w+)"/g)].map((m) => m[1]), ["opt-ok", "opt-wrong", "opt-miss", "opt-ok"]);
-assert.strictEqual((h.match(/class="opt-truth t"/g) || []).length, 1);
-assert.strictEqual((h.match(/class="opt-truth f"/g) || []).length, 3);
-assert.ok(h.includes('<span class="opt-truth t">True</span>'));
-assert.strictEqual((h.match(/<span class="opt-truth f">False<\/span>/g) || []).length, 3);
-assert.ok(h.includes('class="opt-list radio"'));
-assert.ok(h.includes("chosen, incorrect. "), "texte lecteur d'écran de la ligne cochée fausse");
-assert.ok(h.includes("not chosen, correct (missed). "));
-assert.ok(h.includes('class="opt-tag">missed</span>'));
-assert.ok(h.includes("Why a is wrong") && h.includes("Why b is wrong") && h.includes("Why d is wrong"), "retour de chaque option, sans tiroir");
+assert.deepStrictEqual(rowsOf(h), ["opt-no", "opt-no", "opt-yes", "opt-no"], "✓ / ✗ selon la clé, pas selon la réponse");
+assert.strictEqual(yourAnswer(h), '<div class="pick"><b>b) </b><span class="md">Beta</span></div>', "seule l'option cochée, sans couleur");
+assert.ok(h.indexOf("Your answer") < h.indexOf('class="opt-list"') && h.indexOf('class="opt-list"') < h.indexOf("General explanation."), "ordre : ta réponse, options, explication");
+assert.ok(h.includes('<div class="sg sg-opts"><div class="opt-list" role="list" aria-label="Options and correction">'), "une seule barre, qui contient la liste");
+assert.ok(h.indexOf("General explanation.") > h.indexOf('class="sg sg-opts"') && h.indexOf("General explanation.") < h.indexOf("</section>") && !h.includes('class="sg sg-fix"'), "explication dans la même barre");
+assert.ok(h.includes('<div class="md expl"><p>General explanation.</p></div></div></div></section>'), "l'explication ferme la barre");
+assert.ok(h.includes('class="mark ko"') && h.includes('class="ann res-ko"'), "0 / 2 : barre rouge (res-ko)");
+// plus de surbrillance, de pastille, de case, de balise ni de légende
+for (const gone of ["opt-truth", "opt-tag", "opt-box", "opt-legend", "opt-hit", "opt-miss", "opt-wrong", "opt-side", "a-opts", "radio", "check", ">True<", ">False<", "missed", "your pick", "chosen", ">Missed<"]) {
+  assert.ok(!h.includes(gone), gone);
+}
+// accessibilité : glyphe décoratif, texte sr-only « correct » / « incorrect » sur chaque ligne
+assert.strictEqual((h.match(/<span class="opt-ic" aria-hidden="true">/g) || []).length, 4);
+assert.strictEqual((h.match(/<span class="sr-only">correct\. <\/span>/g) || []).length, 1);
+assert.strictEqual((h.match(/<span class="sr-only">incorrect\. <\/span>/g) || []).length, 3);
+assert.strictEqual((h.match(/M5 12\.5l4\.5 4\.5L19 7/g) || []).length, 1, "une coche");
+assert.strictEqual((h.match(/M6 6l12 12M18 6L6 18/g) || []).length, 3, "trois croix");
+// le texte de chaque option reste affiché (la maquette ne le remplace pas par le retour), lettre en gras
+for (const t of ["Alpha", "Beta", "Gamma", "Delta"]) assert.ok(h.includes(`<span class="md">${t}</span>`), t);
+assert.ok(h.includes('<div class="opt-text"><b>a) </b><span class="md">Alpha</span></div><div class="opt-fb md">Why a is wrong</div>'), "retour sous le texte de l'option");
+assert.ok(h.includes("Why a is wrong") && h.includes("Why b is wrong") && h.includes("Why d is wrong"), "retour de chaque option fausse, sans tiroir");
+assert.strictEqual((h.match(/class="opt-fb md"/g) || []).length, 3, "l'option juste sans retour n'a pas de bloc vide");
 assert.ok(!h.includes("Why the other options are wrong"));
 assert.ok(!h.includes('class="dw"'), "plus aucun tiroir sur un QCM");
-assert.ok(h.includes("General explanation."), "l'explication générale reste");
-assert.ok(!h.includes('class="a"') && h.includes('class="a a-opts"'));
-assert.ok(h.includes("opt-legend"));
 assert.ok(!h.includes("No answer."));
-// la ligne de l'option juste manquée n'a pas de retour : pas de bloc vide
-assert.strictEqual((h.match(/class="opt-fb md"/g) || []).length, 3);
-// juste du premier coup : toutes les options restent listées, une seule en vert plein
+// juste du premier coup : barre verte, mêmes options ✓ / ✗
 h = render(q, { choice: "c" }, { result: { score: 2, max: 2, pending: 0 } });
-assert.deepStrictEqual([...h.matchAll(/class="opt-row (opt-\w+)"/g)].map((m) => m[1]), ["opt-ok", "opt-ok", "opt-hit", "opt-ok"]);
-assert.ok(h.includes("chosen, correct. "));
-assert.ok(h.includes('class="mark ok"'));
-// sans réponse
+assert.deepStrictEqual(rowsOf(h), ["opt-no", "opt-no", "opt-yes", "opt-no"]);
+assert.strictEqual(yourAnswer(h), '<div class="pick"><b>c) </b><span class="md">Gamma</span></div>');
+assert.ok(h.includes('class="mark ok"') && h.includes('class="ann res-ok"'));
+// sans réponse : « No answer. » atténué, options toutes affichées, barre rouge (0 point)
 h = render(q, {}, { result: { score: 0, max: 2, pending: 0 } });
-assert.ok(h.includes('class="muted">No answer.</div>'));
-assert.deepStrictEqual([...h.matchAll(/class="opt-row (opt-\w+)"/g)].map((m) => m[1]), ["opt-ok", "opt-ok", "opt-miss", "opt-ok"]);
-// libellés de la langue du quiz
+assert.strictEqual(yourAnswer(h), '<div class="muted">No answer.</div>');
+assert.deepStrictEqual(rowsOf(h), ["opt-no", "opt-no", "opt-yes", "opt-no"]);
+assert.ok(h.includes('class="ann res-ko"') && !h.includes("pick"));
+// le quiz en français ne change rien aux options (plus d'étiquette Vrai / Faux)
 h = render(q, { choice: "c" }, { result: { score: 2, max: 2, pending: 0 } }, {}, { t: "Vrai", f: "Faux" });
-assert.ok(h.includes(">Vrai</span>") && h.includes(">Faux</span>") && !h.includes(">True</span>"));
+assert.ok(!h.includes("Vrai") && !h.includes("Faux"));
+// ancien quiz : pas d'option_feedback, pas de content_style → mêmes blocs, aucun retour, aucune erreur
+h = render({ ...q, option_feedback: undefined, explanation: undefined }, { choice: "a" }, { result: { score: 0, max: 2, pending: 0 } });
+assert.deepStrictEqual(rowsOf(h), ["opt-no", "opt-no", "opt-yes", "opt-no"]);
+assert.ok(!h.includes("opt-fb") && !h.includes("expl"));
+assert.ok(h.includes('<span class="md">Delta</span></div></div></div></div></div></div>'), "la barre se ferme sur la dernière option");
+// un retour posé sur une option juste (anciens quiz) reste affiché : aucune perte d'information
+h = render(mcq("single", "c", { c: "Why c is right", a: "Why a is wrong" }), { choice: "c" }, { result: { score: 2, max: 2, pending: 0 } });
+assert.ok(h.includes("Why c is right") && h.includes("Why a is wrong"));
+// un texte d'option markdown reste du markdown, dans les deux blocs
+h = render({ ...mcq("single", "a", {}), options: [{ id: "a", text: "Use **momentum**" }, { id: "b", text: "B" }] }, { choice: "a" }, { result: { score: 2, max: 2, pending: 0 } });
+assert.strictEqual((h.match(/<strong>momentum<\/strong>/g) || []).length, 2);
 
-// ---- QCM multi : cases ; bonnes cochées, fausse cochée, bonne manquée
+// ---- QCM multi : toutes les options cochées dans « Your answer », ✓ / ✗ de la clé dans la barre, ambre si partiel
 q = mcq("multi", ["b", "d"], { a: "no a", c: "no c" });
 h = render(q, { choices: ["a", "b"] }, { result: { score: 0.5, max: 2, pending: 0 } });
-assert.ok(h.includes('class="opt-list check"'));
-assert.deepStrictEqual([...h.matchAll(/class="opt-row (opt-\w+)"/g)].map((m) => m[1]), ["opt-wrong", "opt-hit", "opt-ok", "opt-miss"]);
-assert.strictEqual((h.match(/class="opt-truth t"/g) || []).length, 2);
-assert.ok(h.includes('class="mark mid"'));
+assert.deepStrictEqual(rowsOf(h), ["opt-no", "opt-yes", "opt-no", "opt-yes"]);
+assert.strictEqual(yourAnswer(h), '<div class="pick"><b>a) </b><span class="md">Alpha</span></div><div class="pick"><b>b) </b><span class="md">Beta</span></div>');
+assert.ok(h.includes('class="mark mid"') && h.includes('class="ann res-mid"'), "partiel : barre ambre (res-mid)");
 assert.ok(h.includes("no a") && h.includes("no c"));
+assert.strictEqual((h.match(/class="opt-fb md"/g) || []).length, 2);
+// toutes cochées, rien de coché : « No answer. » seulement sans coche ; une réponse hors liste ne crée pas de ligne
+assert.strictEqual(yourAnswer(render(q, { choices: ["a", "b", "c", "d"] }, { result: { score: 0, max: 2, pending: 0 } })).match(/class="pick"/g).length, 4);
+assert.strictEqual(yourAnswer(render(q, { choices: [] }, { result: { score: 0, max: 2, pending: 0 } })), '<div class="muted">No answer.</div>');
+h = render(q, { choices: ["b", "d"] }, { result: { score: 2, max: 2, pending: 0 } });
+assert.ok(h.includes('class="ann res-ok"'));
+
+// ---- sélection → Markdown (cheat sheet) : la carte entière rendue, passée à selectionToMarkdown, garde « Your answer »,
+// toutes les options et l'indication « correct option » (la coche est aria-hidden, le texte sr-only est ignoré)
+function toDom(n) {
+  if (n instanceof FText) return { nodeType: 3, nodeValue: n.t };
+  const kids = n.innerHTML !== null ? [{ nodeType: 3, nodeValue: n.innerHTML.replace(/<[^>]+>/g, "") }] : n.childNodes.map(toDom);
+  const attrs = { ...n.attrs, ...(n.className ? { class: n.className } : {}) };
+  return { nodeType: 1, nodeName: n.tag.toUpperCase(), childNodes: kids, getAttribute: (k) => (Object.hasOwn(attrs, k) ? attrs[k] : null) };
+}
+const cs = require(process.argv[2]);
+q = mcq("single", "c", { a: "Why a is wrong", b: "Why b is wrong", d: "Why d is wrong" });
+const md = cs.selectionToMarkdown({ nodeType: 11, nodeName: "#document-fragment",
+  childNodes: [toDom(app.resultCard(q, { answers: { A1: { choice: "b" } }, grading: { A1: { result: { score: 0, max: 2, pending: 0 } } } }, { t: "True", f: "False" }, {}))] });
+assert.ok(md.includes("Your answer\n\n**b)** Beta\n\n"), md);
+assert.ok(md.includes("**a)** Alpha\n\nWhy a is wrong\n\n**b)** Beta\n\nWhy b is wrong\n\n**c)** Gamma *(correct option)*\n\n**d)** Delta\n\nWhy d is wrong"), md);
+assert.ok(!md.includes("incorrect") && !md.includes("correct.") && !md.includes("(correct option)*\n\n**d)** Delta *("), md);
+assert.strictEqual((md.match(/\(correct option\)/g) || []).length, 1, md);
+assert.ok(md.endsWith("General explanation."), md);
 
 // ---- questions à barème : ancien quiz = tiroir, content_style 2 = explication directe
 const oq = { id: "B1", type: "open", points: 3, prompt: "Explain.", explanation: "FULL EXPLANATION", answer: { model_answer: "MODEL ANSWER",
@@ -241,6 +287,7 @@ assert.ok(h.includes("TF MODEL") && h.includes(">Model answer<"));
 const nq = { id: "A4", type: "numeric", points: 1, prompt: "n?", explanation: "NUM EXPL", answer: { value: 0.25, tolerance: 0.01 } };
 h = render(nq, { raw: "0,3" }, { auto: { correct: false }, result: { score: 0, max: 1, pending: 0 } });
 assert.ok(h.includes("Expected: ") && h.includes("NUM EXPL") && h.includes('class="a"') && h.includes("0,3"));
+assert.ok(h.includes('class="sg sg-fix"') && !h.includes("sg-opts") && !h.includes("opt-row"), "les autres types gardent la barre sauge");
 process.stdout.write("ok");
 """
 
@@ -275,12 +322,31 @@ class TestResultCardSource(unittest.TestCase):
         self.assertNotIn("Why the other options are wrong", APP_SRC)
         self.assertNotIn("ratio < 0.999", APP_SRC)
 
+    def test_old_mcq_decorations_are_gone(self):
+        """Plus de surbrillance rouge / verte selon « coché », de pastille True / False, de case dessinée, de « missed » ni de légende."""
+        for gone in ("opt-truth", "opt-tag", "opt-box", "opt-legend", "opt-hit", "opt-miss", "opt-wrong", "opt-side", "a-opts", '"missed"'):
+            self.assertNotIn(gone, APP_SRC, gone)
+        # le tiroir n'est pas appelé pour un QCM : seules les questions à barème en ont un
+        self.assertEqual(APP_SRC.count("drawer("), 2)      # définition + tiroir « Model answer »
+
     def test_css_rules_exist(self):
         css = STYLE_CSS.read_text(encoding="utf-8")
-        for sel in (".tick.half", ".opt-row", ".opt-hit", ".opt-wrong", ".opt-miss", ".opt-truth", ".opt-fb", ".sr-only", ".sg-label"):
+        for sel in (".tick.half", ".sg-opts", ".opt-row", ".opt-yes", ".opt-no", ".opt-ic", ".opt-fb", ".pick", ".sr-only", ".sg-label"):
             self.assertIn(sel, css, sel)
+        # la barre prend la couleur du résultat de la question (les classes res-* de la carte), clair et sombre par les variables
+        for res, var in (("ok", "--good"), ("ko", "--bad"), ("pend", "--pending")):
+            self.assertIn(f".res-{res} .sg-opts {{ --vc: var({var}); }}", css)
+        self.assertRegex(css, r"\.sg-opts \{ --vc: var\(--mid\); \}")
+        self.assertIn(".sg-opts::before { background: var(--vc); }", css)
+        # les anciens états (surbrillance selon « coché », pastilles, cases, légende) ne sont plus stylés : rien ne les émet
+        for dead in (".opt-truth", ".opt-tag", ".opt-box", ".opt-legend", ".opt-hit", ".opt-miss", ".opt-wrong", ".opt-side", ".a-opts"):
+            self.assertNotIn(dead, css, dead)
         # le verdict d'une option ne passe jamais par les classes globales .ok / .ko / .mid (couleur de texte)
         self.assertNotRegex(APP_SRC, r'class: `opt-row (ok|ko|mid)')
+        # la coche / croix n'est qu'une couleur de variable (pas de couleur en dur), l'option fausse est atténuée
+        row_css = "\n".join(l for l in css.splitlines() if l.startswith((".opt-", ".sg-opts")))
+        self.assertNotRegex(row_css, r"#[0-9a-fA-F]{3,8}\b")
+        self.assertIn(".opt-no .opt-text { color: var(--mut); }", css)
 
     def test_src_block_keeps_text_fallback(self):
         """Le bloc .src garde la structure de la fondation et son repli texte « Reread ».

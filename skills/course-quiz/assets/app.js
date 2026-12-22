@@ -1510,23 +1510,20 @@ function toggleDrawer(e) {
 // ------------------------------------------------------------------ carte de correction : fonctions pures
 
 /** QCM corrigé : une ligne par option, dans l'ordre du quiz. Pur.
-    verdict : "hit" cochée et juste · "wrong" cochée et fausse · "miss" juste mais non cochée · "ok" fausse et non cochée
-    (bien laissée vide : neutre). `correct` = l'option est une bonne réponse (l'étiquette Vrai / Faux de la carte). */
+    chosen = l'élève a coché l'option (elle va dans le bloc « Your answer ») ; correct = l'option est une bonne réponse
+    (✓ ou ✗ dans le bloc de correction). Les deux sont indépendants : la couleur ne dépend plus de ce qui était coché. */
 function optionRows(q, answer) {
   if (!q || (q.type !== "single" && q.type !== "multi")) return [];
   const a = answer || {};
   const picked = new Set(q.type === "single" ? (a.choice ? [a.choice] : []) : Array.isArray(a.choices) ? a.choices : []);
   const key = new Set([].concat(q.answer?.correct ?? []));
-  return (q.options || []).map((o) => {
-    const chosen = picked.has(o.id);
-    const correct = key.has(o.id);
-    return { id: o.id, text: o.text, chosen, correct, verdict: chosen ? (correct ? "hit" : "wrong") : correct ? "miss" : "ok" };
-  });
+  return (q.options || []).map((o) => ({ id: o.id, text: o.text, chosen: picked.has(o.id), correct: key.has(o.id) }));
 }
 
-/** Texte lu par un lecteur d'écran pour une ligne de QCM (la couleur ne suffit pas). Pur. */
+/** Texte lu par un lecteur d'écran pour une ligne de la correction : la coche ✓ / ✗ est décorative. Pur.
+    Ce que l'élève a coché est dit par le bloc « Your answer », pas ici. */
 function optionSrText(row) {
-  return `${row.chosen ? "chosen" : "not chosen"}, ${row.correct ? "correct" : "incorrect"}${row.verdict === "miss" ? " (missed)" : ""}`;
+  return row.correct ? "correct" : "incorrect";
 }
 
 /** Crédit partiel valide : un nombre dans ]0,1[, sinon null. */
@@ -1580,31 +1577,39 @@ function correctionMode(q, contentStyle) {
 /** Lecture d'écran des marques ✓ ½ ✗ ○ (les glyphes seuls ne sont pas fiables). */
 const TICK_LABEL = { ok: "correct", half: "half credit", ko: "incorrect", na: "not graded yet" };
 
-/** QCM en correction : TOUTES les options avec ta réponse (case ou radio en lecture seule), l'étiquette Vrai / Faux
-    (= l'option est une bonne réponse ou non), la couleur du résultat et le retour de l'option, sans tiroir. */
-function optionList(q, a, L) {
+/* Coche et croix de la correction d'un QCM (décoratives : le texte sr-only de la ligne dit « correct » / « incorrect »). */
+const TICK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+const CROSS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+/** Bloc « Your answer » d'un QCM : seulement les options cochées, une par ligne (lettre en gras + texte), sans couleur.
+    Rien de coché : « No answer. » (compté comme faux, 0 point). */
+function pickedBlock(rows) {
+  const mine = rows.filter((r) => r.chosen);
+  return el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"),
+    mine.length
+      ? mine.map((r) => el("div", { class: "pick" }, el("b", {}, `${r.id}) `), el("span", { class: "md", html: mdInline(r.text) })))
+      : el("div", { class: "muted" }, "No answer."));
+}
+
+/** Correction d'un QCM : TOUTES les options, dans l'ordre du quiz, avec ✓ (bonne réponse : texte normal) ou ✗ (fausse : texte
+    atténué), et le retour `option_feedback` de l'option sous elle quand il existe (sans tiroir, anciens quiz compris).
+    rows = optionRows(q, réponse). */
+function optionList(q, rows) {
   const fb = q.option_feedback || {};
-  const rows = optionRows(q, a);
-  const mine = q.type === "single" ? (a.choice ? 1 : 0) : (a.choices || []).length;
-  const list = el("div", { class: `opt-list ${q.type === "single" ? "radio" : "check"}`, role: "list", "aria-label": "Options and correction" },
-    rows.map((r) => el("div", { class: `opt-row opt-${r.verdict}`, role: "listitem" },
+  return el("div", { class: "opt-list", role: "list", "aria-label": "Options and correction" },
+    rows.map((r) => el("div", { class: `opt-row ${r.correct ? "opt-yes" : "opt-no"}`, role: "listitem" },
       el("span", { class: "sr-only" }, `${optionSrText(r)}. `),
-      el("span", { class: "opt-box", "aria-hidden": "true" }),
+      el("span", { class: "opt-ic", "aria-hidden": "true", html: r.correct ? TICK_SVG : CROSS_SVG }),
       el("div", { class: "opt-body" },
         el("div", { class: "opt-text" }, el("b", {}, `${r.id}) `), el("span", { class: "md", html: mdInline(r.text) })),
-        fb[r.id] ? el("div", { class: "opt-fb md", html: mdInline(fb[r.id]) }) : null),
-      el("span", { class: "opt-side", "aria-hidden": "true" },
-        r.verdict === "miss" ? el("span", { class: "opt-tag" }, "missed") : null,
-        el("span", { class: `opt-truth ${r.correct ? "t" : "f"}` }, r.correct ? L.t : L.f)))));
-  return el("div", { class: "a a-opts" }, el("div", { class: "l" }, "Your answer"),
-    mine ? null : el("div", { class: "muted" }, "No answer."), list,
-    el("p", { class: "opt-legend" }, el("b", {}, L.t), " = a correct option · ", el("b", {}, L.f), " = not a correct option"));
+        fb[r.id] ? el("div", { class: "opt-fb md", html: mdInline(fb[r.id]) }) : null))));
 }
 
 /* Carte d'une question corrigée : ta réponse, puis la correction en deux segments. Barre violette : le texte écrit
    par Claude (retour, ou attente pendant la correction). Barre sauge : la correction fixe (verdict attendu, barème
-   ✓ / ½ / ✗, explication ; réponse modèle repliée sur les anciens quiz). QCM : toutes les options, avec ta réponse,
-   Vrai / Faux et le retour de chaque option (optionList). Les points sont en haut à droite.
+   ✓ / ½ / ✗, explication ; réponse modèle repliée sur les anciens quiz). QCM : bloc neutre « Your answer » (les options
+   cochées), puis une seule barre, de la couleur du résultat, avec toutes les options ✓ / ✗, leur retour et l'explication
+   (optionList). Les points sont en haut à droite.
    opts : {hints, themeLink, job, contentStyle} ; contentStyle = quiz.content_style (2 : l'explication est la correction complète). */
 function resultCard(q, attempt, L, opts = {}) {
   const a = attempt.answers[q.id] || {};
@@ -1630,8 +1635,10 @@ function resultCard(q, attempt, L, opts = {}) {
 
   const none = (txt = "No answer.") => el("div", { class: "muted" }, txt);
 
-  // ta réponse (QCM : la liste complète des options tient lieu de réponse)
-  if (q.type === "single" || q.type === "multi") card.append(optionList(q, a, L));
+  // ta réponse (QCM : les options cochées seulement, la correction de toutes les options vient plus bas)
+  const mcq = q.type === "single" || q.type === "multi";
+  const rows = mcq ? optionRows(q, a) : [];
+  if (mcq) card.append(pickedBlock(rows));
   else {
     const yours = el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"));
     if (q.type === "tf") {
@@ -1657,7 +1664,8 @@ function resultCard(q, attempt, L, opts = {}) {
   }
 
   // barre sauge : la correction fixe
-  const fix = el("div", { class: "sg sg-fix" });
+  const fix = el("div", { class: mcq ? "sg sg-opts" : "sg sg-fix" });   // QCM : la barre prend la couleur du résultat (style.css : .res-ok .sg-opts…)
+  if (mcq) fix.append(optionList(q, rows));
   const line = (mark, content, pts = null, glyph = null) => el("div", { class: `k${mark === "ko" ? " miss" : ""}${mark === "na" ? " todo" : ""}${mark === "half" ? " half" : ""}` },
     el("span", { class: `tick ${mark}`, role: "img", "aria-label": TICK_LABEL[mark] }, glyph || { ok: "✓", ko: "✗", na: "○" }[mark]),
     content, pts ? el("span", { class: "cp" }, pts) : null);

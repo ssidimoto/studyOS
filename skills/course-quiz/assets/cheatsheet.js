@@ -135,11 +135,11 @@ function element(n) {
   if (cls.has("sr-only") || cls.has("opt-legend")) return "";
   // Compteur de mots du champ de réponse d'une question ouverte (« 0 / 130 words ») : de l'interface, pas du contenu
   if (cls.has("counter")) return "";
-  // Ligne d'option d'un QCM corrigé : l'étiquette Vrai / Faux est une pastille aria-hidden (absente de l'extrait), donc ce qui dit
-  // qu'une option est une bonne réponse serait perdu ; une option juste le dit en clair. Sélection partielle sans la pastille : rien.
+  // Ligne d'option d'un QCM corrigé : la coche ✓ (ou l'ancienne pastille Vrai) est aria-hidden, absente de l'extrait, donc ce qui dit
+  // qu'une option est une bonne réponse serait perdu ; une option juste le dit en clair. Sélection partielle sans la ligne : rien.
   if (cls.has("opt-row")) {
     const text = joinKids(kidsOf(n)).trim();
-    if (!hasCorrectBadge(n)) return `\n\n${text}\n\n`;
+    if (!cls.has("opt-yes") && !hasCorrectBadge(n)) return `\n\n${text}\n\n`;
     const cut = text.indexOf("\n");                                // sur la première ligne (l'option), avant son retour éventuel
     const mark = " *(correct option)*";
     return `\n\n${cut < 0 ? text + mark : text.slice(0, cut) + mark + text.slice(cut)}\n\n`;
