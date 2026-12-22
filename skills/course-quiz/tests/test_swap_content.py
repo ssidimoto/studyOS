@@ -301,6 +301,7 @@ assert.strictEqual(h1(), "Quiz q2");                              // pas ramené
 assert.strictEqual(loc.pathname, "/q/q2/concept");
 assert.strictEqual(intervals.size, 1);                            // le chrono de l'autre quiz tourne toujours
 assert.match(toastEl.textContent, /submitted/);
+assert.strictEqual(typeof win.onpagehide, "function");            // l'autre quiz s'enregistre toujours à la fermeture de l'onglet
 assert.strictEqual(draft("q1", "core"), null);
 runTimers();
 assert.match(draft("q2", "core"), /other quiz/);
@@ -316,6 +317,42 @@ await release(); runTimers(); await settle();
 assert.ok(app.querySelector(".page.attempt"));
 assert.strictEqual(draft("q3", "core"), null);
 """, "/q/q1/concept")
+
+    def test_submit_while_another_quiz_is_loading(self):
+        self.run_js(r"""
+await boot();
+type("sent answer");
+hold = /quizzes\/q2$|POST/;
+click(submit());
+click(link(side, "/q/q2/concept")); await settle();               // q2 se charge, q1 est encore à l'écran
+click(submit()); await settle();
+assert.strictEqual(held.length, 2);
+const post = held.find((x) => /attempts/.test(x.url));
+held.find((x) => x !== post).go(); await settle();
+assert.strictEqual(h1(), "Quiz q2");
+type("second quiz");
+hold = null; post.go(); await settle();
+assert.strictEqual(h1(), "Quiz q2");
+assert.strictEqual(loc.pathname, "/q/q2/concept");
+assert.strictEqual(intervals.size, 1);
+click(link(side, "/c/c1")); await settle();
+assert.match(draft("q2", "core"), /second quiz/);
+assert.strictEqual(draft("q1", "core"), null);
+""", "/q/q1/concept")
+
+    def test_hash_of_the_next_page_does_not_scroll_the_old_one(self):
+        self.run_js(r"""
+await boot();
+click(link(side, "/q/q2/concept")); await settle();
+hold = /quizzes\/q1$/;
+win.jumped = null;
+travel(-1); winHub.fire("hashchange"); await settle();
+assert.strictEqual(win.jumped, null);
+await release();
+assert.strictEqual(h1(), "Quiz q1");
+winHub.fire("hashchange");                                        // ancre de la page affichée : elle défile
+assert.strictEqual(win.jumped, "A3");
+""", "/q/q1/concept#A3")
 
     def test_failed_submit_after_leaving_keeps_draft(self):
         self.run_js(r"""

@@ -1116,7 +1116,7 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     window.removeEventListener("storage", onStorage);
   };
   // avant d'effacer le brouillon ou le temps : plus aucune écriture différée (brouillon, onpagehide, chrono)
-  const stopSaving = () => { gone = true; clearTimeout(saveT); saveT = null; window.onpagehide = null; clock.discard(); unhook(); };
+  const stopSaving = () => { gone = true; clearTimeout(saveT); saveT = null; if (window.onpagehide === flush) window.onpagehide = null; clock.discard(); unhook(); };
   const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { saveT = null; persist(); }, 250); disarm(); updateProgress(); };
   const setAns = (qid, patch) => {
     draft.answers[qid] = { ...(draft.answers[qid] || {}), ...patch };
@@ -1211,7 +1211,6 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
     armed = null;
     submit.disabled = true;
     submit.textContent = "Sending…";
-    const sentFrom = routeSeq;
     const ids = new Set(questions.map((q) => q.id));
     const answers = Object.fromEntries(Object.entries(draft.answers).filter(([qid]) => ids.has(qid)));
     const hints = Object.fromEntries(Object.entries(draft.hints || {}).filter(([qid, n]) => ids.has(qid) && Number.isInteger(n) && n > 0));
@@ -1222,7 +1221,7 @@ function renderForm(app, quiz, k, { fresh, keep, retour }) {
           answers, parts: [k], hints });
       stopSaving();
       // Parti ailleurs pendant l'envoi : l'envoi compte, mais ne ramène pas ici et ne touche pas à la page affichée.
-      if (routeSeq !== sentFrom) { await submittedAway(quiz, k, mine, [key, tkey]); return; }
+      if (takeState !== mine || leaving()) { await submittedAway(quiz, k, mine, [key, tkey]); return; }
       store.del(key);
       store.del(tkey);
       clearInterval(route._iv);
@@ -2019,7 +2018,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     try { sessionStorage.setItem(SCROLL_KEY, JSON.stringify(scrolls)); } catch (_) { /* stockage refusé : retour en haut de page */ }
   });
   document.addEventListener("click", onLinkClick);
-  window.addEventListener("hashchange", jumpToHash);   // ancres d'une même page (#A15…)
+  // ancres d'une même page (#A15…) ; en partance (Précédent vers q1#A3), l'ancre est celle de la page qui arrive : settle() s'en charge
+  window.addEventListener("hashchange", () => { if (!leaving()) jumpToHash(); });
   document.addEventListener("click", toggleDrawer);
   document.addEventListener("keydown", (e) => {        // Échap ferme le panneau d'une thématique (pas le chat ouvert)
     if (e.key !== "Escape" || !viewThemes.close) return;
