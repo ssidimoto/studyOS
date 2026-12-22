@@ -361,7 +361,7 @@ assert.strictEqual(pills.B3.tone, "partial");
 assert.strictEqual(pills.B3.glyph, "½");
 assert.ok(/2\.5 \/ 4/.test(pills.B3.label), pills.B3.label);
 assert.strictEqual(pills.A4.tone, "full");
-assert.strictEqual(pills.B2.tone, "none");                                                 // sans réponse
+assert.strictEqual(pills.B2.tone, "zero");                                                 // sans réponse = faux (plus de teinte « none »)
 console.log("ok");
 """
 
