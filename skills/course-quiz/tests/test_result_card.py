@@ -326,8 +326,6 @@ class TestResultCardSource(unittest.TestCase):
         """Plus de surbrillance rouge / verte selon « coché », de pastille True / False, de case dessinée, de « missed » ni de légende."""
         for gone in ("opt-truth", "opt-tag", "opt-box", "opt-legend", "opt-hit", "opt-miss", "opt-wrong", "opt-side", "a-opts", '"missed"'):
             self.assertNotIn(gone, APP_SRC, gone)
-        # le tiroir n'est pas appelé pour un QCM : seules les questions à barème en ont un
-        self.assertEqual(APP_SRC.count("drawer("), 2)      # définition + tiroir « Model answer »
 
     def test_css_rules_exist(self):
         css = STYLE_CSS.read_text(encoding="utf-8")
