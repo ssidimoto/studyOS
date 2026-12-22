@@ -89,7 +89,7 @@ function tex(src, display) {
   return `<code class="tex">${esc(display ? `$$${src}$$` : `$${src}$`)}</code>`;
 }
 
-/* Texte brut d'un titre de section qui contient du TeX (« Conditions for a $\sigma$-algebra ») : pastilles de slides, infobulles,
+/* Texte brut d'un titre de section qui contient du TeX (« Conditions for a $\sigma$-algebra ») : liens de slides, infobulles,
    liste « To review » et repli « Reread: … » sont du texte (coupé par une ellipse, mis dans un attribut title) où le TeX
    s'afficherait tel quel. Mêmes délimiteurs que md() (`\$` échappé, `$$…$$`, `$…$` sur une ligne) ; hors des délimiteurs, le texte
    n'est pas touché. Lettres grecques et symboles courants en Unicode, \frac{a}{b} → a/b, exposants et indices chiffrés, le reste
@@ -219,8 +219,10 @@ const ql = (quiz) => QL[quiz.language] || QL.en;
    idempotent) · "results:update" {attempt, quiz, questions, job} (affichage de la correction, après chaque carte
    rafraîchie et chaque relevé de la correction par Claude). Pages `take` et `attempt` : div.qlayout > div.qmain +
    aside#qnav.qnav (vide, pour navigator.js). CQ.nav / CQ.h : accès aux données de navigation et aux aides ;
-   CQ.h.courseHead(c, tab) = l'en-tête d'une page de cours (retour, bannière d'archivage, titre, statistiques, onglets) :
-   les pages de modules (cheat sheet) l'utilisent pour ressembler aux pages Quizzes et Themes. */
+   CQ.h.courseHead(c, tab) = l'en-tête d'une page de cours (retour + titre, bannière d'archivage, statistiques, onglets
+   Quizzes / Themes + icône de la cheat sheet) : les pages de modules (cheat sheet) l'utilisent pour ressembler aux pages
+   Quizzes et Themes. CQ.h.back(href, label) = la flèche de retour (icône seule) ; CQ.h.titleRow(back, h1, over?) = le
+   bloc « flèche + titre » qui la place dans la marge à gauche du titre. */
 
 const PART_KEYS = { core: "core", concept: "core", deep: "deep", "deep-dive": "deep", approfondir: "deep", complet: "all", tout: "all", all: "all" };
 
@@ -467,7 +469,23 @@ function themeOfRetour(retour) {
 
 // ------------------------------------------------------------------ petits blocs communs
 
-const back = (href, label) => el("a", { class: "back", href }, `← ${label}`);
+/* Flèche de retour : une icône seule (SVG, trait fin), sans texte visible. Le libellé (« Home », nom du cours, titre du quiz…)
+   devient l'infobulle et le nom accessible ; il passe en attribut, jamais dans le HTML de l'icône (titres = données). */
+const ARROW = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>';
+function back(href, label) {
+  return el("a", { class: "back", href, "aria-label": `Back to ${label}`, title: label, html: ARROW });
+}
+
+const SHEET = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M10 13h6M10 17h6"/></svg>';
+
+/* Bloc « flèche + titre » d'une page : div.titlerow > [flèche, sur-titre (.over, facultatif), h1.t]. La flèche est placée en
+   premier dans le DOM (premier élément focusable de la page) ; style.css la dessine dans la marge à gauche de la première
+   ligne du titre sur un écran assez large, et au-dessus du titre sinon. Les pages sans titre (erreurs) gardent la flèche seule. */
+function titleRow(backNode, h1, over = null) {
+  return el("div", { class: "titlerow" }, backNode, over, h1);
+}
+Object.assign(CQ.h, { back, titleRow });          // pour les modules (cheat sheet : page « cours introuvable »)
+
 const stat = (value, label) => el("div", {}, el("b", {}, String(value)), label);
 const section = (title, sub, body) => [el("div", { class: "sec-h" }, el("h2", {}, title), sub ? el("small", {}, sub) : null), body];
 const pageEl = (...children) => el("div", { class: "page" }, ...children);
@@ -759,12 +777,13 @@ function courseHead(c, tab) {
   const done = (c.quizzes || []).reduce((s, q) => s + partsDone(q), 0);
   const archived = !!NAV && NAV.archived.has(c.slug);
   const m = c.mastery || {};
+  const tabLink = (key, href, label) => el("a", { class: tab === key ? "on" : "", href, "aria-current": tab === key ? "page" : null }, label);
   return [
-    back("/", "Home"),
+    titleRow(back("/", "Home"), el("h1", { class: "t" }, c.name),
+      el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · "))),
+    // sous le titre : la flèche reste le premier élément focusable de la page (le bouton « Restore » vient après)
     archived ? el("div", { class: "blank" }, "🗄 This course is archived: it no longer shows in the menu or on the home page.",
       el("span", { class: "grow" }), el("button", { class: "btn small", type: "button", onclick: () => setArchived(c.slug, false) }, "Restore")) : null,
-    el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · ")),
-    el("h1", { class: "t" }, c.name),
     el("div", { class: "lede" },
       stat((c.quizzes || []).length, (c.quizzes || []).length === 1 ? "quiz" : "quizzes"),
       stat(`${done} / ${2 * (c.quizzes || []).length}`, "parts done"),
@@ -773,10 +792,12 @@ function courseHead(c, tab) {
       stat(themesOf(c).length, themesOf(c).length === 1 ? "theme" : "themes"),
       el("span", { class: "grow" }),
       archived ? null : el("button", { class: "btn ghost", type: "button", onclick: () => setArchived(c.slug, true) }, "⤓ Archive course")),
-    el("nav", { class: "pills", "aria-label": "Course sections" },
-      el("a", { class: tab === "quiz" ? "on" : "", href: courseUrl(c.slug), "aria-current": tab === "quiz" ? "page" : null }, "Quizzes"),
-      el("a", { class: tab === "themes" ? "on" : "", href: themesUrl(c.slug), "aria-current": tab === "themes" ? "page" : null }, "Themes"),
-      el("a", { class: tab === "cheatsheet" ? "on" : "", href: cheatsheetUrl(c.slug), "aria-current": tab === "cheatsheet" ? "page" : null }, "Cheat sheet")),
+    // deux onglets à gauche ; la cheat sheet est une icône de feuille à droite (« active » sur sa page : aucun onglet ne l'est alors)
+    el("div", { class: "tabbar" },
+      el("nav", { class: "pills", "aria-label": "Course sections" },
+        tabLink("quiz", courseUrl(c.slug), "Quizzes"), tabLink("themes", themesUrl(c.slug), "Themes")),
+      el("a", { class: `sheet-ico${tab === "cheatsheet" ? " on" : ""}`, href: cheatsheetUrl(c.slug), title: "Cheat sheet", "aria-label": "Cheat sheet",
+        "aria-current": tab === "cheatsheet" ? "page" : null, html: SHEET })),
   ].filter(Boolean);
 }
 
@@ -997,10 +1018,9 @@ function quizHead(quiz, k, keep, retour, grading = null) {
       done ? el("small", {}, kk === grading ? "grading…" : `✓ ${typeof p.last_percent === "number" ? pctText(p.last_percent) : "pending"}`)
         : hasDraft(quiz.id, kk) ? el("small", {}, "draft") : null);
   };
-  return [backNode,
-    el("div", { class: "over" }, c ? el("a", { href: courseUrl(c.slug) }, c.name) : quiz.course?.name || "",
-      quiz.scope?.label ? ` · ${quiz.scope.label}` : ""),
-    el("h1", { class: "t", title: quiz.title }, shortTitle(quiz.title)),
+  return [titleRow(backNode, el("h1", { class: "t", title: quiz.title }, shortTitle(quiz.title)),
+      el("div", { class: "over" }, c ? el("a", { href: courseUrl(c.slug) }, c.name) : quiz.course?.name || "",
+        quiz.scope?.label ? ` · ${quiz.scope.label}` : "")),
     el("nav", { class: "pills", "aria-label": "Quiz parts" }, pill("core"), pill("deep"))];
 }
 
@@ -1510,23 +1530,20 @@ function toggleDrawer(e) {
 // ------------------------------------------------------------------ carte de correction : fonctions pures
 
 /** QCM corrigé : une ligne par option, dans l'ordre du quiz. Pur.
-    verdict : "hit" cochée et juste · "wrong" cochée et fausse · "miss" juste mais non cochée · "ok" fausse et non cochée
-    (bien laissée vide : neutre). `correct` = l'option est une bonne réponse (l'étiquette Vrai / Faux de la carte). */
+    chosen = l'élève a coché l'option (elle va dans le bloc « Your answer ») ; correct = l'option est une bonne réponse
+    (✓ ou ✗ dans le bloc de correction). Les deux sont indépendants : la couleur ne dépend plus de ce qui était coché. */
 function optionRows(q, answer) {
   if (!q || (q.type !== "single" && q.type !== "multi")) return [];
   const a = answer || {};
   const picked = new Set(q.type === "single" ? (a.choice ? [a.choice] : []) : Array.isArray(a.choices) ? a.choices : []);
   const key = new Set([].concat(q.answer?.correct ?? []));
-  return (q.options || []).map((o) => {
-    const chosen = picked.has(o.id);
-    const correct = key.has(o.id);
-    return { id: o.id, text: o.text, chosen, correct, verdict: chosen ? (correct ? "hit" : "wrong") : correct ? "miss" : "ok" };
-  });
+  return (q.options || []).map((o) => ({ id: o.id, text: o.text, chosen: picked.has(o.id), correct: key.has(o.id) }));
 }
 
-/** Texte lu par un lecteur d'écran pour une ligne de QCM (la couleur ne suffit pas). Pur. */
+/** Texte lu par un lecteur d'écran pour une ligne de la correction : la coche ✓ / ✗ est décorative. Pur.
+    Ce que l'élève a coché est dit par le bloc « Your answer », pas ici. */
 function optionSrText(row) {
-  return `${row.chosen ? "chosen" : "not chosen"}, ${row.correct ? "correct" : "incorrect"}${row.verdict === "miss" ? " (missed)" : ""}`;
+  return row.correct ? "correct" : "incorrect";
 }
 
 /** Crédit partiel valide : un nombre dans ]0,1[, sinon null. */
@@ -1580,31 +1597,40 @@ function correctionMode(q, contentStyle) {
 /** Lecture d'écran des marques ✓ ½ ✗ ○ (les glyphes seuls ne sont pas fiables). */
 const TICK_LABEL = { ok: "correct", half: "half credit", ko: "incorrect", na: "not graded yet" };
 
-/** QCM en correction : TOUTES les options avec ta réponse (case ou radio en lecture seule), l'étiquette Vrai / Faux
-    (= l'option est une bonne réponse ou non), la couleur du résultat et le retour de l'option, sans tiroir. */
-function optionList(q, a, L) {
+/* Coche et croix de la correction d'un QCM (décoratives : le texte sr-only de la ligne dit « correct » / « incorrect »). */
+const TICK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+const CROSS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+/** Bloc « Your answer » d'un QCM : seulement les options cochées, une par ligne (lettre en gras + texte), sans couleur.
+    Rien de coché : « No answer. » (compté comme faux, 0 point). `answered` = la réponse enregistrée n'est pas vide : un choix
+    qui n'existe plus dans le quiz révisé (ancienne tentative) n'est pas « sans réponse », il le dit. */
+function pickedBlock(rows, answered = false) {
+  const mine = rows.filter((r) => r.chosen);
+  return el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"),
+    mine.length
+      ? mine.map((r) => el("div", { class: "pick" }, el("b", {}, `${r.id}) `), el("span", { class: "md", html: mdInline(r.text) })))
+      : el("div", { class: "muted" }, answered ? "Your choice is no longer in this quiz." : "No answer."));
+}
+
+/** Correction d'un QCM : TOUTES les options, dans l'ordre du quiz, avec ✓ (bonne réponse : texte normal) ou ✗ (fausse : texte
+    atténué), et le retour `option_feedback` de l'option sous elle quand il existe (sans tiroir, anciens quiz compris).
+    rows = optionRows(q, réponse). */
+function optionList(q, rows) {
   const fb = q.option_feedback || {};
-  const rows = optionRows(q, a);
-  const mine = q.type === "single" ? (a.choice ? 1 : 0) : (a.choices || []).length;
-  const list = el("div", { class: `opt-list ${q.type === "single" ? "radio" : "check"}`, role: "list", "aria-label": "Options and correction" },
-    rows.map((r) => el("div", { class: `opt-row opt-${r.verdict}`, role: "listitem" },
+  return el("div", { class: "opt-list", role: "list", "aria-label": "Options and correction" },
+    rows.map((r) => el("div", { class: `opt-row ${r.correct ? "opt-yes" : "opt-no"}`, role: "listitem" },
       el("span", { class: "sr-only" }, `${optionSrText(r)}. `),
-      el("span", { class: "opt-box", "aria-hidden": "true" }),
+      el("span", { class: "opt-ic", "aria-hidden": "true", html: r.correct ? TICK_SVG : CROSS_SVG }),
       el("div", { class: "opt-body" },
         el("div", { class: "opt-text" }, el("b", {}, `${r.id}) `), el("span", { class: "md", html: mdInline(r.text) })),
-        fb[r.id] ? el("div", { class: "opt-fb md", html: mdInline(fb[r.id]) }) : null),
-      el("span", { class: "opt-side", "aria-hidden": "true" },
-        r.verdict === "miss" ? el("span", { class: "opt-tag" }, "missed") : null,
-        el("span", { class: `opt-truth ${r.correct ? "t" : "f"}` }, r.correct ? L.t : L.f)))));
-  return el("div", { class: "a a-opts" }, el("div", { class: "l" }, "Your answer"),
-    mine ? null : el("div", { class: "muted" }, "No answer."), list,
-    el("p", { class: "opt-legend" }, el("b", {}, L.t), " = a correct option · ", el("b", {}, L.f), " = not a correct option"));
+        fb[r.id] ? el("div", { class: "opt-fb md", html: mdInline(fb[r.id]) }) : null))));
 }
 
 /* Carte d'une question corrigée : ta réponse, puis la correction en deux segments. Barre violette : le texte écrit
    par Claude (retour, ou attente pendant la correction). Barre sauge : la correction fixe (verdict attendu, barème
-   ✓ / ½ / ✗, explication ; réponse modèle repliée sur les anciens quiz). QCM : toutes les options, avec ta réponse,
-   Vrai / Faux et le retour de chaque option (optionList). Les points sont en haut à droite.
+   ✓ / ½ / ✗, explication ; réponse modèle repliée sur les anciens quiz). QCM : bloc neutre « Your answer » (les options
+   cochées), puis une seule barre, de la couleur du résultat, avec toutes les options ✓ / ✗, leur retour et l'explication
+   (optionList). Les points sont en haut à droite.
    opts : {hints, themeLink, job, contentStyle} ; contentStyle = quiz.content_style (2 : l'explication est la correction complète). */
 function resultCard(q, attempt, L, opts = {}) {
   const a = attempt.answers[q.id] || {};
@@ -1630,8 +1656,10 @@ function resultCard(q, attempt, L, opts = {}) {
 
   const none = (txt = "No answer.") => el("div", { class: "muted" }, txt);
 
-  // ta réponse (QCM : la liste complète des options tient lieu de réponse)
-  if (q.type === "single" || q.type === "multi") card.append(optionList(q, a, L));
+  // ta réponse (QCM : les options cochées seulement, la correction de toutes les options vient plus bas)
+  const mcq = q.type === "single" || q.type === "multi";
+  const rows = mcq ? optionRows(q, a) : [];
+  if (mcq) card.append(pickedBlock(rows, q.type === "single" ? !!a.choice : Array.isArray(a.choices) && a.choices.length > 0));
   else {
     const yours = el("div", { class: "a" }, el("div", { class: "l" }, "Your answer"));
     if (q.type === "tf") {
@@ -1657,7 +1685,8 @@ function resultCard(q, attempt, L, opts = {}) {
   }
 
   // barre sauge : la correction fixe
-  const fix = el("div", { class: "sg sg-fix" });
+  const fix = el("div", { class: mcq ? "sg sg-opts" : "sg sg-fix" });   // QCM : la barre prend la couleur du résultat (style.css : .res-ok .sg-opts…)
+  if (mcq) fix.append(optionList(q, rows));
   const line = (mark, content, pts = null, glyph = null) => el("div", { class: `k${mark === "ko" ? " miss" : ""}${mark === "na" ? " todo" : ""}${mark === "half" ? " half" : ""}` },
     el("span", { class: `tick ${mark}`, role: "img", "aria-label": TICK_LABEL[mark] }, glyph || { ok: "✓", ko: "✗", na: "○" }[mark]),
     content, pts ? el("span", { class: "cp" }, pts) : null);
@@ -1702,7 +1731,7 @@ function resultCard(q, attempt, L, opts = {}) {
   if (heads.length || ref.pages || opts.themeLink) {
     card.append(el("p", { class: "src" },
       opts.themeLink ? el("span", {}, "Theme: ", opts.themeLink) : null,
-      // .reread : repli texte, remplacé par des pastilles cliquables vers les slides par slides.js (hook results:card) ;
+      // .reread : repli texte, remplacé par des liens cliquables vers les slides par slides.js (hook results:card) ;
       // des pages sans titre (« Reread: p3–4 ») s'affichent aussi
       heads.length || ref.pages ? el("span", { class: "reread" }, `Reread: ${heads.map(plainTeX).join("; ")}${ref.pages ? (heads.length ? ` (${ref.pages})` : ref.pages) : ""}`) : null));
   }
@@ -1720,10 +1749,10 @@ async function viewAttempt(app, attemptId) {
   const latest = parts.every((k) => sq?.parts?.[k]?.last_attempt_id === attemptId);
   renderAttempt(app, data, {
     parts,
-    head: () => [back(partUrl(quiz.id, parts[0] || "core"), shortTitle(quiz.title)),
-      el("div", { class: "over" }, c ? el("a", { href: courseUrl(c.slug) }, c.name) : quiz.course?.name || "",
-        quiz.scope?.label ? ` · ${quiz.scope.label}` : ""),
+    head: () => [titleRow(back(partUrl(quiz.id, parts[0] || "core"), shortTitle(quiz.title)),
       el("h1", { class: "t", title: quiz.title }, shortTitle(quiz.title)),
+      el("div", { class: "over" }, c ? el("a", { href: courseUrl(c.slug) }, c.name) : quiz.course?.name || "",
+        quiz.scope?.label ? ` · ${quiz.scope.label}` : "")),
       el("p", { class: "instr" }, `Attempt from ${dateFr(data.attempt.submitted_at)} · ${parts.map(partName).join(" + ") || "no part"}`)],
     note: latest ? null : el("p", { class: "notice" }, "This isn't your latest attempt: the quiz page shows the most recent one. ",
       el("a", { href: partUrl(quiz.id, parts[0] || "core") }, "See the quiz page")),

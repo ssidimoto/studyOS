@@ -5,10 +5,12 @@
      - pendant le quiz (take:update) : répondue (pleine, couleur de la partie) / pas encore répondue (contour),
        question actuellement visible (anneau), indice utilisé (💡), compteur « 7 / 20 answered », lien
        « Jump to first unanswered » ;
-     - pendant la correction (results:update) : vert (points pleins), ambre (partiel), rouge (0), violet (en attente
-       de la correction de Claude), pointillé gris (sans réponse), mise à jour en direct à chaque note qui arrive,
-       puis « To review » : les questions non pleines avec l'endroit du cours à relire (source_ref) ; si
+     - pendant la correction (results:update) : vert (points pleins), ambre (partiel), rouge (0, sans réponse comprise :
+       une question sans réponse compte comme fausse), violet (en attente de la correction de Claude), mise à jour en
+       direct à chaque note qui arrive ; pas de score en en-tête (déjà en grand dans la page) ; puis « To review » : les
+       questions OUVERTES déjà corrigées sans la note maximale, avec l'endroit du cours à relire (source_ref) ; si
        CQ.slides.open existe (slides.js), un clic y ouvre les slides, sinon il défile jusqu'à la question.
+   La question « courante » (anneau, aria-current) suit une ligne de lecture à ~35 % de la hauteur de la fenêtre.
    N'écoute que take:update, results:update, hint:used et page ; aucun écouteur ne survit à la page (démontage au
    changement de aside#qnav). Les fonctions pures (navState…) sont exportées pour les tests node.
    Tout est dans une IIFE : app.js et chat.js déclarent des `const` globales (el, fmt, tone…) que ce script ne doit
@@ -18,10 +20,9 @@
 
 // ------------------------------------------------------------------ fonctions pures
 
-const GLYPH = { answered: "✓", todo: "○", full: "✓", partial: "½", zero: "✗", pending: "…", none: "—" };
-const TONE_WORD = { full: "full", partial: "partial", zero: "missed", pending: "pending", none: "no answer" };
-const LEGEND_ORDER = ["full", "partial", "zero", "pending", "none"];
-const REVIEW_TONES = new Set(["partial", "zero", "pending", "none"]);
+const GLYPH = { answered: "✓", todo: "○", full: "✓", partial: "½", zero: "✗", pending: "…" };
+const TONE_WORD = { full: "full", partial: "partial", zero: "missed" };      // légende : « pending » n'y figure pas (la pastille violette « … » suffit)
+const LEGEND_ORDER = ["full", "partial", "zero"];
 const SEP = " › ";
 
 const num = (x) => { const n = Number(x); return Number.isFinite(n) ? n : 0; };
@@ -89,9 +90,11 @@ function sourceOf(ref) {
 
 /** Pastilles {id, n, part, tone, glyph, label, source, …} d'une liste de questions.
  *  mode "take"    : data = {answered: Set<qid>, draft: {answers, hints}} ; tone "answered" | "todo".
- *  mode "results" : data = {attempt, job} ; tone "full" (points pleins) | "partial" (0 < score < max) | "zero" |
- *                   "pending" (une note de Claude manque : prioritaire, comme la carte) | "none" (sans réponse, 0 pt).
- *  data.isAnswered (facultatif) remplace la copie locale de isAnswered. `n` = rang dans la partie (1, 2, …). */
+ *  mode "results" : data = {attempt, job} ; tone "full" (points pleins) | "partial" (0 < score < max) | "zero" (0 pt ;
+ *                   une question SANS réponse en fait partie : elle compte comme fausse, `answered: false` et le libellé
+ *                   « no answer » gardent la distinction pour les lecteurs d'écran) |
+ *                   "pending" (une note de Claude manque : prioritaire, comme la carte).
+ *  data.isAnswered (facultatif) remplace la copie locale de isAnswered. `n` = rang dans la partie (1, 2, …). `type` = celui de la question. */
 function navState(mode, questions, data = {}) {
   data = data || {};                                         // null / undefined : charge utile malformée, jamais d'exception
   const results = mode === "results";
@@ -108,7 +111,7 @@ function navState(mode, questions, data = {}) {
     const h = hintMap && hintMap[q.id];
     const hints = Number.isInteger(h) && h > 0 ? h : 0;          // même critère que resultCard et le formulaire : un nombre entier d'indices > 0
     const source = results ? sourceOf(q.source_ref) : null;
-    const pill = { id: q.id, n, part, source, hints, tone: "todo", glyph: "", label: "", score: 0, max: num(q.points), pending: 0,
+    const pill = { id: q.id, n, part, type: q.type, source, hints, tone: "todo", glyph: "", label: "", score: 0, max: num(q.points), pending: 0,
       answered: false, live: false, now: false };
     let what = "";
     if (!results) {
@@ -123,12 +126,12 @@ function navState(mode, questions, data = {}) {
       pill.pending = num(res.pending);
       pill.answered = isAns(q, (attempt.answers || {})[q.id]);
       const ratio = pill.max > 0 ? pill.score / pill.max : 0;           // mêmes seuils que resultCard
-      pill.tone = pill.pending > 0 ? "pending" : ratio >= 0.999 ? "full" : ratio > 0 ? "partial" : pill.answered ? "zero" : "none";
+      pill.tone = pill.pending > 0 ? "pending" : ratio >= 0.999 ? "full" : ratio > 0 ? "partial" : "zero";
       pill.live = pill.tone === "pending" && active;
       pill.now = pill.live && !!data.job && data.job.current === q.id;
       what = pill.tone === "pending"
         ? (pill.score > 0 ? `${fmt(pill.score)} / ${pts(pill.max)} so far, ${pts(pill.pending)} pending` : `awaiting grading (${pts(pill.max)})`)
-        : pill.tone === "none" ? `no answer (0 / ${pts(pill.max)})` : `${fmt(pill.score)} / ${pts(pill.max)}`;
+        : pill.tone === "zero" && !pill.answered ? `no answer (0 / ${pts(pill.max)})` : `${fmt(pill.score)} / ${pts(pill.max)}`;
     }
     pill.glyph = GLYPH[pill.tone];
     pill.label = [q.id, what, source && source.text, hints ? `${hints} hint${hints === 1 ? "" : "s"} used` : ""].filter(Boolean).join(" — ");
@@ -136,56 +139,69 @@ function navState(mode, questions, data = {}) {
   });
 }
 
-/** En-tête : take → {main: "7 / 20 answered", sub: "", answered, total, left} ;
- *  results → {main: "12.5 / 27 pts" | "graded 8 / 12" (des notes manquent), sub: "46.3%" | "9.5 pts so far", score, max, graded, total, pending}. */
-function navSummary(mode, pills) {
+/** En-tête du quiz en cours : {main: "7 / 20 answered", sub: "", answered, total, left}. La correction n'a plus de compteur :
+ *  le score et le pourcentage sont déjà en grand en haut de la page. */
+function navSummary(pills) {
   const total = pills.length;
-  if (mode !== "results") {
-    const answered = pills.filter((p) => p.tone === "answered").length;
-    return { main: `${answered} / ${total} answered`, sub: "", answered, total, left: total - answered };
-  }
-  let score = 0, max = 0, waiting = 0;
-  for (const p of pills) {
-    score += p.score;
-    max += p.max;
-    if (p.tone === "pending") waiting++;
-  }
-  score = Math.round(score * 100) / 100;
-  max = Math.round(max * 100) / 100;
-  return {
-    main: waiting ? `graded ${total - waiting} / ${total}` : `${fmt(score)} / ${fmt(max)} pts`,
-    sub: waiting ? `${pts(score)} so far` : max > 0 ? `${Math.round((1000 * score) / max) / 10}%` : "",
-    score, max, graded: total - waiting, total, pending: waiting,
-  };
+  const answered = pills.filter((p) => p.tone === "answered").length;
+  return { main: `${answered} / ${total} answered`, sub: "", answered, total, left: total - answered };
 }
 
-/** Légende de la correction : [{tone, glyph, count, text: "5 full"}] pour les teintes présentes. */
+/** Légende de la correction : [{tone, glyph, count, text: "5 full"}] pour full / partial / missed, seulement si le compte est > 0
+ *  (« missed » = zéro + sans réponse ; « pending » n'a pas d'entrée). */
 function navLegend(pills) {
   const count = {};
   for (const p of pills) count[p.tone] = (count[p.tone] || 0) + 1;
   return LEGEND_ORDER.filter((t) => count[t]).map((t) => ({ tone: t, glyph: GLYPH[t], count: count[t], text: `${count[t]} ${TONE_WORD[t]}` }));
 }
 
-/** « To review » : les questions qui n'ont pas les points pleins (partiel, 0, en attente, sans réponse), dans l'ordre
- *  du quiz, avec l'endroit à relire. {id, n, part, tone, glyph, points, heading (raccourci), pages, source, label}. */
+/** « To review » : les questions OUVERTES déjà corrigées qui n'ont pas la note maximale (partiel ou 0, sans réponse comprise),
+ *  dans l'ordre du quiz, avec l'endroit à relire. Une QCM, un numérique ou un vrai/faux raté n'y figure pas, ni une question
+ *  encore en attente de correction. {id, n, part, tone, glyph, points, heading (raccourci), pages, source, label}. */
 function reviewItems(pills) {
-  return pills.filter((p) => REVIEW_TONES.has(p.tone)).map((p) => ({
+  return pills.filter((p) => p.type === "open" && (p.tone === "partial" || p.tone === "zero")).map((p) => ({
     id: p.id, n: p.n, part: p.part, tone: p.tone, glyph: p.glyph, source: p.source, label: p.label,
-    points: p.tone === "pending" ? "pending" : p.tone === "none" ? "no answer" : `${fmt(p.score)} / ${fmt(p.max)}`,
+    points: `${fmt(p.score)} / ${pts(p.max)}`,
     heading: p.source ? p.source.short : "", pages: p.source ? p.source.pages : "",
   }));
 }
 
-/** Question « actuelle » : celle dont la plus grande hauteur est visible (égalité : la première dans l'ordre), ou
- *  null si aucune n'est visible. `visible` : Map (ou objet) id → hauteur visible en px. */
-function pickCurrent(order, visible) {
-  const get = (id) => num(visible instanceof Map ? visible.get(id) : visible && visible[id]);
-  let best = null, bestPx = 0;
+/** Ce que la section « To review » montre : {items, state}. "list" : au moins une question à relire ; "clear" : il y a des questions
+ *  ouvertes, toutes corrigées et toutes pleines (« Open questions: full marks. ») ; "hidden" : aucune question ouverte dans le quiz,
+ *  ou des corrections encore en attente et rien à relire pour l'instant (pas de fausse bonne nouvelle : la section reste masquée). */
+function reviewState(pills) {
+  const items = reviewItems(pills);
+  const open = pills.filter((p) => p.type === "open");
+  const waiting = open.some((p) => p.tone === "pending");
+  return { items, state: items.length ? "list" : open.length && !waiting ? "clear" : "hidden" };
+}
+
+/** Question « actuelle » : la dernière carte dont le haut est passé au-dessus de la ligne de lecture (`top <= line`) ; avant la
+ *  première carte, la première ; en bas de page (`atBottom`, quand on ne peut plus défiler), la dernière ; null sans carte.
+ *  `tops` : Map (ou objet) id → haut de la carte en px dans la fenêtre (getBoundingClientRect().top) ; un id absent
+ *  (carte pas dans la page) est ignoré. Le critère « plus grande hauteur visible » de l'ancienne version sautait les cartes
+ *  courtes : entre deux grandes cartes (900 / 140 / 900 px), une carte numérique de 140 px n'est jamais la plus visible. */
+function pickCurrent(order, tops, line, atBottom = false) {
+  const topOf = (id) => {
+    const t = tops instanceof Map ? tops.get(id) : tops && tops[id];
+    return typeof t === "number" && Number.isFinite(t) ? t : null;
+  };
+  let first = null, last = null, best = null, bestTop = -Infinity;
   for (const id of order) {
-    const px = get(id);
-    if (px > bestPx) { best = id; bestPx = px; }
+    const t = topOf(id);
+    if (t === null) continue;
+    if (first === null) first = id;
+    last = id;
+    if (t <= line && t >= bestTop) { best = id; bestTop = t; }      // égalité : la suivante (ordre du quiz)
   }
-  return best;
+  if (first === null) return null;
+  return atBottom ? last : best === null ? first : best;
+}
+
+/** Pin après un clic sur une pastille ({id, until}) : la question cliquée reste courante ; le premier défilement APRÈS `until`
+ *  (le défilement doux déclenché par le clic est fini) le relâche. Un défilement avant `until` (celui du clic) le garde. */
+function pinAfterScroll(pin, now) {
+  return pin && now < pin.until ? pin : null;
 }
 
 /** Empreinte de la structure de la vue (mode, quiz, partie ou tentative, questions) : si elle change, on reconstruit ;
@@ -212,8 +228,8 @@ function openSlidesOr(slides, opts, fallback) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { navState, navSummary, navLegend, reviewItems, sourceOf, shortHeading, pickCurrent, navSignature, answeredIn, jobActive,
-    openSlidesOr };
+  module.exports = { navState, navSummary, navLegend, reviewItems, reviewState, sourceOf, shortHeading, pickCurrent, pinAfterScroll,
+    navSignature, answeredIn, jobActive, openSlidesOr };
 }
 
 // ------------------------------------------------------------------ navigateur
@@ -221,13 +237,13 @@ if (typeof module !== "undefined") {
 if (typeof window === "undefined" || typeof document === "undefined" || !window.CQ) return;
 const CQ = window.CQ;
 const { el } = CQ.h;
-const THRESHOLDS = Array.from({ length: 21 }, (_, i) => i / 20);
-const PIN_MS = 2500;                       // après un clic sur une pastille, l'observateur ne change pas la question courante tant que le défilement dure
-const PIN_TAIL_MS = 250;                   // … ni pendant les derniers rapports qui suivent la fin du défilement (scrollend)
+const READ_LINE = 0.35;                    // ligne de lecture : 35 % de la hauteur de la fenêtre
+const PIN_MS = 2500;                       // après un clic sur une pastille, le défilement ne change pas la question courante tant que le défilement doux dure
+const PIN_TAIL_MS = 250;                   // … ni pendant les derniers événements qui suivent la fin du défilement (scrollend)
 const reducedMotion = () => !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
 /* Vue courante : {aside, root, sig, mode, payload, pills, els: Map id → {li, a, g, hint}, ids, q: Map id → question,
-   io, byEl, observed, vis, current, pinUntil, open…} ou null. Une seule à la fois (une page de quiz à la fois). */
+   main, ro, pickRaf, current, pin, open…} ou null. Une seule à la fois (une page de quiz à la fois). */
 let state = null;
 let latest = null;                         // dernier {mode, payload} pas encore dessiné
 let raf = 0;
@@ -248,7 +264,12 @@ function teardown() {
   const st = state;
   state = null;
   if (!st) return;
-  if (st.io) st.io.disconnect();
+  if (st.pickRaf) cancelAnimationFrame(st.pickRaf);
+  if (st.ro) st.ro.disconnect();
+  window.removeEventListener("scroll", st.onScroll);
+  window.removeEventListener("resize", st.schedulePick);
+  window.removeEventListener("wheel", st.onUserScroll);
+  window.removeEventListener("touchmove", st.onUserScroll);
   document.removeEventListener("pointerdown", st.onOutside, true);
   document.removeEventListener("scrollend", st.onScrollEnd);
 }
@@ -288,12 +309,19 @@ function build(aside, mode, payload, questions, pills, sig) {
   const results = mode === "results";
   const st = {
     aside, mode, sig, payload, pills, ids: pills.map((p) => p.id), q: new Map(questions.map((q) => [q.id, q])),
-    els: new Map(), io: null, byEl: new Map(), observed: new Map(), vis: new Map(), current: null, pinUntil: 0,
+    els: new Map(), main: null, ro: null, pickRaf: 0, current: null, pin: null,
     open: false, reviewSig: null, legendSig: null,
     onOutside: (e) => { if (state && state.open && !state.root.contains(e.target)) closePanel(); },
-    onScrollEnd: () => { if (state && state.pinUntil) state.pinUntil = Math.min(state.pinUntil, performance.now() + PIN_TAIL_MS); },
+    onScrollEnd: () => { if (state && state.pin) state.pin.until = Math.min(state.pin.until, performance.now() + PIN_TAIL_MS); },
+    onScroll: () => { if (state) { state.pin = pinAfterScroll(state.pin, performance.now()); schedulePick(); } },
+    onUserScroll: () => { if (state && state.pin) state.pin.until = 0; },       // molette / doigt pendant le défilement du clic : le prochain défilement relâche le pin
+    schedulePick: () => schedulePick(),
   };
   document.addEventListener("scrollend", st.onScrollEnd);
+  window.addEventListener("scroll", st.onScroll, { passive: true });
+  window.addEventListener("resize", st.schedulePick);
+  window.addEventListener("wheel", st.onUserScroll, { passive: true });
+  window.addEventListener("touchmove", st.onUserScroll, { passive: true });
   state = st;
 
   const groups = [];
@@ -304,8 +332,8 @@ function build(aside, mode, payload, questions, pills, sig) {
   }
   const multi = groups.length > 1;
 
-  st.count = el("div", { class: "qn-count" });
-  st.sub = el("div", { class: "qn-sub" });
+  st.count = results ? null : el("div", { class: "qn-count" });       // la correction n'a pas de score ici : il est déjà en grand dans la page
+  st.sub = results ? null : el("div", { class: "qn-sub" });
   st.toggle = el("button", { class: "qn-toggle", type: "button", "aria-expanded": "false", "aria-controls": "qn-body", title: "Question list" },
     el("span", { class: "qn-chev", "aria-hidden": "true" }, "▾"), el("span", { class: "qn-sr" }, "Question list"));   // aria-expanded dit l'état
   const head = el("div", { class: "qn-head" }, el("h2", { class: "qn-title" }, "Questions"), st.count, st.sub, st.toggle);
@@ -338,11 +366,20 @@ function build(aside, mode, payload, questions, pills, sig) {
   st.root = el("div", { class: `qn qn-${mode}`, "data-part": !results && payload.part ? payload.part : null }, head, body);
 
   st.root.addEventListener("click", onClick);
+  st.root.addEventListener("focusin", (e) => {       // Tab sur une entrée de « To review » : elle apparaît dans la liste de 4 lignes
+    const b = e.target.closest && e.target.closest("button.qn-rv");
+    const list = b && b.closest(".qn-rlist");
+    if (list) revealIn(list, b);
+  });
   st.root.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && st.open) { closePanel(); st.toggle.focus(); }
   });
   aside.replaceChildren(st.root);
   placeAside(aside);
+  // les cartes vivent dans .qmain : un changement de taille (réponse qui s'allonge, carte remplacée par la correction) déplace leurs hauts
+  st.main = aside.parentElement && Array.from(aside.parentElement.children).find((c) => c.classList.contains("qmain"));
+  if (st.main && typeof ResizeObserver === "function") { st.ro = new ResizeObserver(st.schedulePick); st.ro.observe(st.main); }
+  schedulePick();
 }
 
 /* Ordre du DOM = ordre visuel. Sous 1100 px le bandeau s'affiche AVANT les cartes (navigator.css, order: -1) : il les précède
@@ -376,11 +413,11 @@ function paint(pills) {
     n.a.classList.toggle("live", p.live);
     n.a.classList.toggle("now", p.now);
   }
-  const sum = navSummary(st.mode, pills);
-  setText(st.count, sum.main);
-  setText(st.sub, sum.sub);
-  st.sub.hidden = !sum.sub;
   if (st.mode === "take") {
+    const sum = navSummary(pills);
+    setText(st.count, sum.main);
+    setText(st.sub, sum.sub);
+    st.sub.hidden = !sum.sub;
     st.bar.style.width = `${sum.total ? Math.round((100 * sum.answered) / sum.total) : 0}%`;
     st.jump.hidden = sum.left === 0;
     st.allDone.hidden = sum.left !== 0;
@@ -390,36 +427,55 @@ function paint(pills) {
     if (legendSig !== st.legendSig) {
       st.legendSig = legendSig;
       st.legend.replaceChildren(...legend.map((l) => el("li", { "data-tone": l.tone }, el("i", { "aria-hidden": "true" }, l.glyph), ` ${l.text}`)));
+      st.legend.hidden = !legend.length;                       // tout est en attente : pas de légende vide
     }
-    paintReview(reviewItems(pills), pills);
+    paintReview(reviewState(pills), pills);
   }
-  syncObserved();
 }
 
-function paintReview(items, pills) {
+function paintReview(rs, pills) {
   const st = state;
-  const sig = JSON.stringify(items.map((r) => [r.id, r.tone, r.points, r.heading, r.pages, r.label]));
+  const items = rs.items;
+  const sig = JSON.stringify([rs.state, items.map((r) => [r.id, r.tone, r.points, r.heading, r.pages, r.label])]);
   if (sig === st.reviewSig) return;
   st.reviewSig = sig;
-  const nodes = [el("h3", { class: "qn-h3" }, "To review")];
-  if (!items.length) nodes.push(el("p", { class: "qn-ok" }, "Nothing to review: full marks."));
-  else {
-    const multi = new Set(pills.map((p) => p.part)).size > 1;
-    nodes.push(el("ul", { class: "qn-rlist" }, ...items.map((r) => el("li", {},
-      el("button", { class: "qn-rv", type: "button", "data-qid": r.id, title: r.label, "aria-label": r.label },
-        el("span", { class: "qn-rn", "data-tone": r.tone, "aria-hidden": "true" }, multi ? r.id : String(r.n)),   // les deux parties numérotent 1, 2… : l'id les distingue
-        el("span", { class: "qn-rt" },
-          el("span", { class: "qn-rh" }, r.heading || "No source reference"),
-          el("span", { class: "qn-rp" }, `${r.glyph} ${r.points}${r.pages ? ` · ${r.pages}` : ""}`)))))));
+  st.review.hidden = rs.state === "hidden";
+  const oldList = st.review.querySelector(".qn-rlist");
+  const scrollTop = oldList ? oldList.scrollTop : 0;
+  const nodes = [];
+  if (rs.state !== "hidden") {
+    // titre + petit compteur (le nombre de questions à relire), lu « To review 6 questions » par les lecteurs d'écran
+    nodes.push(el("h3", { class: "qn-h3" }, "To review", items.length ? " " : null, items.length
+      ? el("span", { class: "qn-cnt" }, String(items.length), el("span", { class: "qn-sr" }, items.length === 1 ? " question" : " questions")) : null));
+    if (!items.length) nodes.push(el("p", { class: "qn-ok" }, "Open questions: full marks."));
+    else {
+      const multi = new Set(pills.map((p) => p.part)).size > 1;
+      nodes.push(el("ul", { class: "qn-rlist" }, ...items.map((r) => el("li", {},
+        el("button", { class: "qn-rv", type: "button", "data-qid": r.id, title: r.label, "aria-label": r.label },
+          el("span", { class: "qn-rn", "data-tone": r.tone, "aria-hidden": "true" }, multi ? r.id : String(r.n)),   // les deux parties numérotent 1, 2… : l'id les distingue
+          el("span", { class: "qn-rt" },
+            el("span", { class: "qn-rh" }, r.heading || "No source reference"),
+            el("span", { class: "qn-rp" }, `${r.glyph} ${r.points}${r.pages ? ` · ${r.pages}` : ""}`)))))));
+    }
   }
   // le focus clavier sur une entrée survit à la mise à jour de la liste (une note qui arrive pendant la correction la redessine)
   const focused = document.activeElement;
   const refocus = focused && st.review.contains(focused) && focused.matches && focused.matches("button.qn-rv") ? focused.getAttribute("data-qid") : null;
   st.review.replaceChildren(...nodes);
-  if (refocus) {
-    const again = Array.from(st.review.querySelectorAll("button.qn-rv")).find((b) => b.getAttribute("data-qid") === refocus);
-    if (again) again.focus({ preventScroll: true });
+  const list = st.review.querySelector(".qn-rlist");
+  if (list && scrollTop) list.scrollTop = scrollTop;           // la liste redessinée garde son défilement (sinon elle repart en haut à chaque note)
+  if (refocus && list) {
+    const again = Array.from(list.querySelectorAll("button.qn-rv")).find((b) => b.getAttribute("data-qid") === refocus);
+    if (again) { again.focus({ preventScroll: true }); revealIn(list, again); }
   }
+}
+
+/* Fait apparaître `node` dans la liste `list` qui défile (block: "nearest", sans bouger la page : seul le défilement de la liste change). */
+function revealIn(list, node) {
+  if (list.scrollHeight <= list.clientHeight) return;
+  const r = node.getBoundingClientRect(), c = list.getBoundingClientRect();
+  if (r.top < c.top) list.scrollTop += r.top - c.top;
+  else if (r.bottom > c.bottom) list.scrollTop += r.bottom - c.bottom;
 }
 
 // ------------------------------------------------------------------ clics
@@ -480,7 +536,7 @@ function goTo(id) {
   try { target.focus({ preventScroll: true }); } catch (_) { /* pas focalisable */ }
   if (state) {
     setCurrent(id);
-    state.pinUntil = performance.now() + PIN_MS;
+    state.pin = { id, until: performance.now() + PIN_MS };
     if (state.open) closePanel();
   }
   return true;
@@ -500,31 +556,28 @@ function openReview(id) {
   goTo(id);
 }
 
-// ------------------------------------------------------------------ question visible
+// ------------------------------------------------------------------ question courante
 
-/* Les cartes sont remplacées pendant la correction (refreshCard) : on réobserve ce que getElementById renvoie. */
-function syncObserved() {
+/* Au plus une mise à jour par image : défilement, redimensionnement de la fenêtre et changement de taille des cartes la demandent
+   (rAF) ; la mise à jour ne fait que LIRE les positions puis poser aria-current, jamais de boucle de mise en page. */
+function schedulePick() {
   const st = state;
-  if (typeof IntersectionObserver !== "function") return;
-  if (!st.io) st.io = new IntersectionObserver(onIntersect, { threshold: THRESHOLDS });
-  for (const id of st.ids) {
-    const card = cardOf(id);
-    const old = st.observed.get(id);
-    if (old === card) continue;
-    if (old) { st.io.unobserve(old); st.byEl.delete(old); }
-    if (card) { st.observed.set(id, card); st.byEl.set(card, id); st.io.observe(card); } else { st.observed.delete(id); st.vis.delete(id); }
-  }
+  if (!st || st.pickRaf) return;
+  st.pickRaf = requestAnimationFrame(() => { st.pickRaf = 0; if (state === st) updateCurrent(); });
 }
 
-function onIntersect(entries) {
+/* Ligne de lecture : la question courante est la dernière carte dont le haut est passé au-dessus de la ligne (35 % de la fenêtre) ;
+   avant la première, la première ; en bas de page, la dernière. Un pin (clic sur une pastille) garde la question cliquée. */
+function updateCurrent() {
   const st = state;
-  if (!st) return;
-  for (const en of entries) {
-    const id = st.byEl.get(en.target);
-    if (id) st.vis.set(id, en.isIntersecting ? en.intersectionRect.height : 0);
+  if (st.pin) return;
+  const tops = new Map();
+  for (const id of st.ids) {
+    const card = cardOf(id);
+    if (card && card.getClientRects().length) tops.set(id, card.getBoundingClientRect().top);
   }
-  if (performance.now() < st.pinUntil) return;
-  const id = pickCurrent(st.ids, st.vis);
+  const max = document.documentElement.scrollHeight - window.innerHeight;
+  const id = pickCurrent(st.ids, tops, READ_LINE * window.innerHeight, max > 1 && window.scrollY >= max - 1);
   if (id) setCurrent(id);
 }
 

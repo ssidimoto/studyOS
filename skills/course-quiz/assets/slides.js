@@ -1,7 +1,7 @@
 "use strict";
 /* course-quiz — slides.js (demande 9) : dans la correction, la source d'une question (bloc .src de resultCard :
-   « Reread: <titre> (p10–13) ») devient des pastilles cliquables ; un clic ouvre, dans une fenêtre devant le quiz
-   (CQ.ui.modal), les pages de slides concernées, servies par scripts/slides.py :
+   « Reread: <titre> (p10–13) ») devient du TEXTE CLIQUABLE, souligné comme le lien « Theme: … » voisin ; un clic ouvre, dans
+   une fenêtre devant le quiz (CQ.ui.modal), les pages de slides concernées, servies par scripts/slides.py :
      GET /api/quizzes/<id>/slides?attempt=<tentative>    → decks et plages résolus de chaque question (UNE fois, en cache) ;
                                                            sans `attempt`, le serveur ne donne que la liste des decks (la
                                                            source d'une question n'est pas montrée avant la correction)
@@ -11,9 +11,11 @@
    chipsFor}. `attempt` = la tentative corrigée (objet ou id) ; à défaut, celle de la page de correction (CQ.page). open()
    rend la fenêtre (CQ.ui.modal), ou `false` — directement ou par une Promise — quand il n'y a rien à montrer pour cette
    question (pas de bibliothèque, pas de deck, pages hors du deck) : l'appelant (navigator.js, « To review ») défile alors
-   jusqu'à la carte ; `explain: true` (clic sur une pastille) ouvre au contraire une fenêtre qui dit pourquoi. Sans
-   manifest, le texte « Reread: … » d'origine reste tel quel. Fonctions pures exportées (module.exports) et testées sous
-   node ; la résolution titre → deck → pages se fait côté serveur (slides.py : parse_pages y est le jumeau de parsePages). */
+   jusqu'à la carte ; `explain: true` ouvre au contraire une fenêtre qui dit pourquoi. Sans manifest, le texte « Reread: … »
+   d'origine reste tel quel. Pages sombres : quand l'OS est en sombre, les images des pages sont inversées par un filtre CSS
+   (classe `sl-dark` de la fenêtre) ; un bouton « Dark pages » de la fenêtre l'annule, le choix est gardé dans localStorage.
+   Fonctions pures exportées (module.exports) et testées sous node ; la résolution titre → deck → pages se fait côté serveur
+   (slides.py : parse_pages y est le jumeau de parsePages). */
 
 (() => {                                       // une seule portée : les scripts classiques partagent leurs `const` de tête
 
@@ -80,7 +82,7 @@ function clipRange([a, b], offset, pages) {
   return hi < 1 || lo > pages ? null : [Math.max(lo, 1), Math.min(hi, pages)];
 }
 
-/** Titre de section raccourci pour une pastille : les deux derniers niveaux du chemin « A › B », sans article ni
+/** Titre de section raccourci (texte d'un lien de source) : les deux derniers niveaux du chemin « A › B », sans article ni
  *  numérotation « (1/5) », chacun coupé à `max` caractères (à une frontière de mot si possible). */
 function shortenTitle(heading, max = 28) {
   const cut = (s) => {
@@ -95,22 +97,22 @@ function shortenTitle(heading, max = 28) {
   return parts.slice(-2).map(cut).join(" › ");
 }
 
-/** Titre court d'une section pour une pastille : le DERNIER segment du chemin « A › B › C » (« C »), sans article ni
- *  numérotation « (1/5) », coupé à `max` caractères. Le chemin complet reste dans l'infobulle de la pastille. */
+/** Titre court d'une section (`head` d'un groupe de chipsFor) : le DERNIER segment du chemin « A › B › C » (« C »), sans article ni
+ *  numérotation « (1/5) », coupé à `max` caractères. Le chemin complet reste dans l'infobulle du lien. */
 function shortHead(heading, max = 32) {
   const parts = String(heading || "").replace(/\u2044/g, "/").split(/\s*›\s*/).map((p) => p.trim()).filter(Boolean);
   return parts.length ? shortenTitle(parts[parts.length - 1], max) : "";
 }
 
 /** Texte brut d'un titre (le TeX `$\sigma$` devient « σ ») : CQ.h.plainTeX d'app.js quand la page est là, sinon le titre tel quel
- *  (tests node). Les pastilles, infobulles et la ligne de contexte sont du texte, coupé par une ellipse : le TeX brut s'y lirait mal. */
+ *  (tests node). Les liens, infobulles et la ligne de contexte sont du texte, coupé par une ellipse : le TeX brut s'y lirait mal. */
 const plain = (s) => {
   const f = typeof window !== "undefined" && window.CQ && window.CQ.h && window.CQ.h.plainTeX;
   return typeof f === "function" ? f(s) : s;
 };
 
-/** Pastilles de la source d'une question : [{label, head, title, pages, prefix, ranges, clickable}]. Une par groupe de pages
- *  (préfixe de deck) : « Buyers · p10–13 ». Sans pages : une pastille de texte (clickable false) au texte d'origine. Sans
+/** Groupes de pages de la source d'une question : [{label, head, title, pages, prefix, ranges, clickable}] — un lien « Reread » chacun
+ *  (texte : sourceLinkText). Un par groupe de pages (préfixe de deck) : « Buyers · p10–13 ». Sans pages : un texte simple (clickable false) au texte d'origine. Sans
  *  titre ni pages : []. `head` = le dernier segment du titre de la note, raccourci (« A; B » pour plusieurs titres) ; le
  *  chemin complet est dans `title` (infobulle) ; `pages` = « p10–13, p20 » ; `ranges` = plages citées dans la note. */
 function chipsFor(question) {
@@ -169,13 +171,13 @@ function tabsFor(info, decks = []) {
 
 const samePrefix = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
 
-/** Index de l'onglet à ouvrir pour la pastille cliquée : `hint` = [a, b] cités dans la note (ou une pastille de chipsFor,
+/** Index de l'onglet à ouvrir pour le lien cliqué : `hint` = [a, b] cités dans la note (ou un groupe de chipsFor,
  *  {ranges, prefix}), `prefix` = son préfixe de deck (null = sans préfixe ; undefined = ne pas en tenir compte).
  *  Dans l'ordre : l'onglet du groupe de ce préfixe dont la plage (en pages du PDF : `tab.offset`, à défaut `offset`)
  *  recoupe `hint` ; le premier onglet de ce groupe ; l'onglet qui recoupe `hint` quel que soit le groupe ; 0. Les numéros
  *  de page recommencent à chaque deck (ML) : sans le préfixe, `loss p7–8` ouvrirait l'onglet `p6–8` d'un autre deck. */
 function tabForHint(tabs, hint, offset = 0, prefix) {
-  if (hint && !Array.isArray(hint)) {                         // une pastille de chipsFor
+  if (hint && !Array.isArray(hint)) {                         // un groupe de chipsFor
     if (prefix === undefined) prefix = hint.prefix;
     hint = (hint.ranges || [])[0];
   }
@@ -195,8 +197,8 @@ function viewable(info, question) {
   return !!(qi && qi.decks && qi.decks.length && tabsFor(qi).length);
 }
 
-/** La pastille mène-t-elle à des pages ? Jugée sur SON groupe de pages (préfixe de deck), pas sur celui de tête de la question :
- *  `loss p40` hors du deck reste en pointillé même quand `reg p3` est dans le sien. Sans onglet de ce préfixe (pages sans
+/** Le lien mène-t-il à des pages ? Jugée sur SON groupe de pages (préfixe de deck), pas sur celui de tête de la question :
+ *  `loss p40` hors du deck reste inactif (tirets) même quand `reg p3` est dans le sien. Sans onglet de ce préfixe (pages sans
  *  préfixe rangées avec un deck à préfixe, par exemple) : un onglet de n'importe quel groupe qui recoupe ses pages.
  *  `decks` = ceux de la réponse de /slides (page_offset) ; qi = entrée de la question. */
 function chipAvailable(chip, qi, decks = []) {
@@ -249,9 +251,44 @@ function unavailableText(info, qi) {
   return "This question cites no slide pages.";
 }
 
+/** Texte d'un lien « Reread » : « <chemin du titre> (p35) » — les deux derniers niveaux du chemin de la note (« A › B »,
+ *  sans « (1/5) », chacun coupé à 40 caractères ; l'infobulle donne le chemin entier), les pages entre parenthèses (« p6–8, p38–39 »,
+ *  « loss p11–13 »). `headings` = les titres de la note (`source_ref.heading`, plusieurs : « A; B »). `showHead` faux : seulement
+ *  les pages (le titre n'est écrit que sur le premier lien d'une question). Sans titre : « p3–4 » tout court. Lien sans pages
+ *  lisibles (`clickable` faux) : le texte d'origine. */
+function sourceLinkText(chip, headings = [], showHead = true) {
+  if (!chip) return "";
+  if (!chip.clickable) return chip.label || "";
+  const head = showHead ? [].concat(headings || []).filter((h) => typeof h === "string" && h.trim()).map((h) => shortenTitle(plain(h), 40))
+    .filter(Boolean).join("; ") : "";
+  return head && chip.pages ? `${head} (${chip.pages})` : head || chip.pages || "";
+}
+
+/** Pourquoi un lien « Reread » n'ouvre rien (infobulle d'un lien inactif) : le deck cité n'est pas dans la bibliothèque, ses
+ *  pages sont hors du deck, ou la bibliothèque n'a pas de deck pour ces semaines (info = réponse de /slides, qi = la question). */
+function offReason(chip, info, qi) {
+  const miss = info && info.available && qi && chip ? (qi.missing || []).find((m) => samePrefix(m.prefix, chip.prefix)) : null;
+  if (miss) return `The cited deck (${miss.label}) is not in this course's slide library.`;
+  if (info && info.available && qi && qi.decks && qi.decks.length) return `The cited pages (${(chip && chip.pages) || "?"}) are not in the slide deck.`;
+  return unavailableText(info, qi);
+}
+
+const DARK_KEY = "course-quiz:slides:dark";
+/** Préférence « pages sombres » telle que gardée dans localStorage : "1" → true, "0" → false, tout le reste (absente, illisible) → null. */
+function parseDarkPref(raw) {
+  return raw === "1" || raw === true ? true : raw === "0" || raw === false ? false : null;
+}
+
+/** Les pages s'affichent-elles en sombre ? Seulement quand l'OS est en sombre (`osDark`) ; sans préférence (`pref` null ou
+ *  indéfinie), par défaut oui ; le bouton « Dark pages » la met à faux (pages d'origine) ou à vrai. */
+function darkPagesOn(pref, osDark) {
+  return !!osDark && pref !== false;
+}
+
 if (typeof module !== "undefined") {
   module.exports = { parsePages, fmtPages, mergeRanges, pdfPage, clipRange, shortenTitle, shortHead, chipsFor, dpiFor, stepZoom,
-    tabsFor, tabForHint, viewable, chipAvailable, droppedNotes, missingNotes, unavailableText, ZOOMS };
+    tabsFor, tabForHint, viewable, chipAvailable, droppedNotes, missingNotes, unavailableText, sourceLinkText, offReason,
+    parseDarkPref, darkPagesOn, DARK_KEY, ZOOMS };
 }
 
 // ------------------------------------------------------------------ navigateur
@@ -301,32 +338,42 @@ function canOpen(quiz, attempt) {
   return !!(hit && hit.value && hit.value.available);
 }
 
-// ---------------------------------------------------------------- pastilles dans la correction
+// ---------------------------------------------------------------- liens de source dans la correction
 
-/** Une pastille. `ok` : ses pages existent dans un deck (sinon pointillée). Le titre n'est écrit que sur la première
- *  pastille d'une question (`showHead`) : « A; B · p6–8 »  « loss p11–13 » — le texte d'origine disait « A; B (p6–8; loss p11–13) »,
- *  il ne répétait pas non plus le titre ; l'infobulle de chacune le donne en entier. */
-function chipNode(chip, ok, onOpen, showHead = true) {
-  if (!chip.clickable) return el("span", { class: "sl-chip plain", title: chip.title }, chip.label);
-  const head = showHead ? chip.head : "";
-  return el("button", { type: "button", class: `sl-chip${ok ? "" : " sl-off"}`, title: `${chip.title} — ${ok ? "open the slides" : "slides not available"}`,
-    onclick: () => onOpen(chip) }, el("span", { class: "sl-ic", "aria-hidden": "true" }),
-  head ? el("span", { class: "sl-t" }, head) : null, head && chip.pages ? el("span", { class: "sl-sep", "aria-hidden": "true" }, "·") : null,
-  chip.pages ? el("span", { class: "sl-p" }, chip.pages) : null);
+/** Mention pour lecteurs d'écran d'un lien inactif : porte le sens (et la raison) que les tirets et l'infobulle seuls ne donnent pas. */
+const srOff = (reason) => ` (slides not available${reason ? `. ${reason}` : ""})`;
+
+/** Un lien de la ligne « Reread ». Disponible : <a role="button" tabindex="0"> SANS href — dans `.src`, la règle `.src a` de
+ *  style.css le rend identique au lien « Theme: … » voisin ; Entrée et Espace l'activent (un <a> sans href ne le fait pas seul).
+ *  Pas un <button> : la sélection → Markdown de la feuille de synthèse (cheatsheet.js) ignore les boutons. Indisponible (`ok` faux :
+ *  ses pages ne sont dans aucun deck) : texte atténué souligné en tirets, non cliquable, infobulle = la raison ; la mention
+ *  pour lecteurs d'écran porte le sens que les tirets seuls ne donnent pas. Le titre n'est écrit que sur le premier lien d'une
+ *  question (`showHead`) : « A; B (p6–8) ; loss p11–13 ». */
+function sourceLink(chip, headings, ok, reason, onOpen, showHead = true) {
+  const text = sourceLinkText(chip, headings, showHead);
+  if (!chip.clickable) return el("span", {}, text);
+  if (!ok) return el("span", { class: "sl-link sl-off", title: `${chip.title} — slides not available. ${reason}` }, text, el("span", { class: "sr-only" }, srOff(reason)));
+  const go = () => onOpen(chip);
+  return el("a", { class: "sl-link", role: "button", tabindex: "0", title: `${chip.title} — open the slides`, onclick: go,
+    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } } }, text);
 }
 
-/** Remplace le texte « Reread: … » d'une carte par des pastilles (idempotent : une carte n'est décorée qu'une fois). */
+/** Remplace le texte « Reread: … » d'une carte par des liens (idempotent : une carte n'est décorée qu'une fois). */
 function decorate(card, q, quiz, info, attempt) {
   const holder = card && card.querySelector && card.querySelector(".src .reread");
   if (!holder || holder.dataset.slides === "1" || !info || info.detail === false) return;
   // Sans bibliothèque (ni manifest, ni réponse) le texte « Reread: … » reste tel quel. Avec une bibliothèque qui n'a pas de deck
-  // pour ce cours ou pour ces semaines, les pastilles s'affichent en pointillé : un clic dit « slides not available for this lecture ».
+  // pour ce cours ou pour ces semaines, les liens s'affichent inactifs (tirets) : l'infobulle dit pourquoi.
   if (!info.available && info.reason !== "no_deck" && info.reason !== "invalid_manifest") return;
   const chips = chipsFor(q);
   if (!chips.length) return;
   const qi = info.questions && info.questions[q.id];
-  holder.replaceChildren("Reread: ", ...chips.flatMap((c, i) => [i ? " " : "", chipNode(c, chipAvailable(c, qi, info.decks), (chip) =>
-    open({ quiz, question: q, attempt, range: chip.ranges[0], prefix: chip.prefix || null, explain: true }), i === 0)]));
+  const heads = [].concat((q.source_ref && q.source_ref.heading) || []);
+  holder.replaceChildren("Reread: ", ...chips.flatMap((c, i) => {
+    const ok = chipAvailable(c, qi, info.decks);
+    return [i ? "; " : "", sourceLink(c, heads, ok, ok ? "" : offReason(c, info, qi), (chip) =>
+      open({ quiz, question: q, attempt, range: chip.ranges[0], prefix: chip.prefix || null, explain: true }), i === 0)];
+  }));
   holder.dataset.slides = "1";
 }
 
@@ -337,11 +384,20 @@ CQ.on("results:card", ({ card, q, quiz, attempt }) => {
 
 // ---------------------------------------------------------------- fenêtre
 
+// ---------------------------------------------------------------- pages sombres
+
+const MOON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>';
+/** L'OS est-il en sombre ? matchMedia (écouté en direct), ou null quand le navigateur n'en a pas (tests node : pas de pages sombres). */
+const darkQuery = () => { try { return typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null; } catch (_) { return null; } };
+/** Préférence mémorisée (true / false / null = pas de choix) ; localStorage indisponible ou refusé (navigation privée) : null. */
+const readDarkPref = () => { try { return parseDarkPref(window.localStorage.getItem(DARK_KEY)); } catch (_) { return null; } };
+const writeDarkPref = (on) => { try { window.localStorage.setItem(DARK_KEY, on ? "1" : "0"); } catch (_) { /* le choix ne vaut que pour cette fenêtre */ } };
+
 /** Ouvre la fenêtre des slides d'une question : open({quiz, question, attempt?, range?, prefix?, explain?}).
  *  `range` = [a, b] tel que cité dans la note et `prefix` = son préfixe de deck (null = aucun) : l'onglet qui les contient
  *  s'ouvre en premier. Retourne la modale (CQ.ui.modal) ; `false` quand il n'y a rien à montrer (jamais de fenêtre vide) ;
- *  une Promise de l'un des deux si la réponse de /slides n'est pas encore là. `explain: true` (clic sur une pastille) :
- *  ouvre toujours une fenêtre, qui dit pourquoi les slides manquent. */
+ *  une Promise de l'un des deux si la réponse de /slides n'est pas encore là. `explain: true` (clic sur un lien
+ *  de la correction) : ouvre toujours une fenêtre, qui dit pourquoi les slides manquent. */
 function open(opts = {}) {
   const { quiz, question, explain = false } = opts;
   if (!quizId(quiz) || !question || !CQ.ui) return false;
@@ -394,6 +450,14 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   const zoomOut = mkBtn("Zoom out (−)", "−", () => zoomTo(stepZoom(st.zoom, -1)));
   const zoomIn = mkBtn("Zoom in (+)", "+", () => zoomTo(stepZoom(st.zoom, 1)));
   const zoomFit = mkBtn("Fit to width (0)", "Fit", () => zoomTo(1));
+  // Pages sombres : seulement quand l'OS est en sombre (le bouton n'existe alors qu'à l'écran) ; la classe `sl-dark` de la fenêtre porte
+  // le filtre (slides.css), pour que le bouton puisse l'annuler. Ne touche que les images des pages (ni .sl-ph ni .sl-err).
+  const mq = darkQuery();
+  st.pref = readDarkPref();
+  st.os = !!(mq && mq.matches);
+  const darkBtn = el("button", { type: "button", class: "btn small ghost sl-dark-btn", "aria-pressed": "false",
+    title: "Show the slide pages in dark colours (your choice is remembered)", onclick: () => { st.pref = !darkPagesOn(st.pref, st.os); writeDarkPref(st.pref); paintDark(); } },
+  el("span", { class: "sl-dark-ic", "aria-hidden": "true", html: MOON }), el("span", {}, "Dark pages"));
   const pagesEl = el("div", { class: "sl-pages" });
   const prevBtn = el("button", { type: "button", class: "btn small ghost sl-more", onclick: () => extend(-1) });
   const nextBtn = el("button", { type: "button", class: "btn small ghost sl-more", onclick: () => extend(1) });
@@ -403,7 +467,7 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   const notes = [...droppedNotes(qinfo, info.decks), ...missingNotes(qinfo)];
   const head = el("div", { class: "sl-head" },
     el("div", { class: "sl-row" }, deckSel, context, el("span", { class: "grow" }), pager, pdfLink),
-    el("div", { class: "sl-row" }, tabBar, el("span", { class: "grow" }), el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn, zoomFit)),
+    el("div", { class: "sl-row" }, tabBar, el("span", { class: "grow" }), darkBtn, el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn, zoomFit)),
     notes.length ? el("p", { class: "sl-note", role: "note" }, `${notes.join("; ")}.`) : null);
   const root = el("div", { class: "sl-viewer" }, head, scroller);
 
@@ -561,6 +625,14 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
     if (dpiFor(z) !== dpi) for (const fig of pagesEl.querySelectorAll("figure.sl-page[data-req]")) loadFigure(fig);
   }
 
+  function paintDark() {
+    const on = darkPagesOn(st.pref, st.os);
+    darkBtn.hidden = !st.os;
+    darkBtn.setAttribute("aria-pressed", String(on));
+    if (on) modal.dialog.classList.add("sl-dark"); else modal.dialog.classList.remove("sl-dark");
+  }
+
+  const onOsScheme = (e) => { st.os = !!(e && e.matches); paintDark(); };
   function onKey(e) {
     if (e.target instanceof Element && e.target.closest("select, input, textarea")) return;
     if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomTo(stepZoom(st.zoom, 1)); }
@@ -570,10 +642,15 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
 
   scroller.addEventListener("scroll", () => { clearTimeout(onScroll.t); onScroll.t = setTimeout(onScroll, 60); }, { passive: true });
   root.addEventListener("keydown", onKey);
+  if (mq) { if (mq.addEventListener) mq.addEventListener("change", onOsScheme); else if (mq.addListener) mq.addListener(onOsScheme); }
+  paintDark();
   return {
     el: root,
     start() { rebuild(); scroller.focus({ preventScroll: true }); },
-    dispose() { disposed = true; io?.disconnect(); clearTimeout(onScroll.t); if (ctl) ctl.abort(); releaseImages(); },
+    dispose() {
+      disposed = true; io?.disconnect(); clearTimeout(onScroll.t); if (ctl) ctl.abort(); releaseImages();
+      if (mq) { if (mq.removeEventListener) mq.removeEventListener("change", onOsScheme); else if (mq.removeListener) mq.removeListener(onOsScheme); }
+    },
   };
 }
 

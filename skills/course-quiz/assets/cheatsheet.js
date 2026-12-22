@@ -106,12 +106,6 @@ function tableMarkdown(n) {
   return lines.join("\n");
 }
 
-/** La ligne d'option contient-elle la pastille « vraie » (`.opt-truth.t`) ? */
-const hasCorrectBadge = (n) => kidsOf(n).some((k) => {
-  const c = classesOf(k);
-  return (c.has("opt-truth") && c.has("t")) || hasCorrectBadge(k);
-});
-
 function element(n) {
   const tag = nameOf(n);
   const cls = classesOf(n);
@@ -124,22 +118,18 @@ function element(n) {
     return tex ? `$${tex}$` : katexText(n);
   }
   if (cls.has("katex-mathml")) return "";                    // MathML caché d'une formule coupée : la partie HTML suffit
-  // Pastilles de slides (slides.js remplace le texte « Reread: … » par des <button class="sl-chip"> : ignorés comme tout bouton,
-  // la ligne partait en « Reread: » tout court). Le texte visible de la pastille reste ; son séparateur aria-hidden aussi.
-  if (cls.has("sl-sep")) return " · ";
-  if (cls.has("sl-chip")) return joinKids(kidsOf(n));
   if (tag === "CODE" && cls.has("tex")) return textOf(n);   // repli sans KaTeX : le texte contient déjà ses $…$
   if (cls.has("q-head")) return "";                          // en-tête de carte (id, type, points, note) : du repérage, pas du contenu
-  // Texte réservé aux lecteurs d'écran (« chosen, incorrect. » devant chaque option d'un QCM corrigé) et légende des pastilles
-  // Vrai / Faux (aria-hidden, donc absentes de l'extrait : la légende n'expliquerait plus rien) : du bruit pour la feuille.
-  if (cls.has("sr-only") || cls.has("opt-legend")) return "";
+  // Texte réservé aux lecteurs d'écran (« correct. » / « incorrect. » devant chaque option d'un QCM corrigé, « (slides not
+  // available…) » après un lien de slides inactif) : du bruit pour la feuille.
+  if (cls.has("sr-only")) return "";
   // Compteur de mots du champ de réponse d'une question ouverte (« 0 / 130 words ») : de l'interface, pas du contenu
   if (cls.has("counter")) return "";
-  // Ligne d'option d'un QCM corrigé : l'étiquette Vrai / Faux est une pastille aria-hidden (absente de l'extrait), donc ce qui dit
-  // qu'une option est une bonne réponse serait perdu ; une option juste le dit en clair. Sélection partielle sans la pastille : rien.
+  // Ligne d'option d'un QCM corrigé : la coche ✓ est aria-hidden, absente de l'extrait, donc ce qui dit
+  // qu'une option est une bonne réponse serait perdu ; une option juste le dit en clair. Sélection partielle sans la ligne : rien.
   if (cls.has("opt-row")) {
     const text = joinKids(kidsOf(n)).trim();
-    if (!hasCorrectBadge(n)) return `\n\n${text}\n\n`;
+    if (!cls.has("opt-yes")) return `\n\n${text}\n\n`;
     const cut = text.indexOf("\n");                                // sur la première ligne (l'option), avant son retour éventuel
     const mark = " *(correct option)*";
     return `\n\n${cut < 0 ? text + mark : text.slice(0, cut) + mark + text.slice(cut)}\n\n`;
@@ -598,17 +588,22 @@ if (CQ.ui && CQ.ui.contextMenu) CQ.ui.contextMenu.register(provide);       // ui
 
 const when = (iso) => (iso ? CQ.h.dateFr(iso) : "—");
 
-/** En-tête de cours : celui de la page du cours si app.js l'expose (CQ.h.courseHead), sinon un en-tête équivalent. */
+/** Flèche de retour (icône seule) : celle d'app.js (CQ.h.back) si elle existe, sinon une flèche de texte de même classe. */
+const backLink = (href, label) => (typeof CQ.h.back === "function" ? CQ.h.back(href, label)
+  : el("a", { class: "back", href, "aria-label": `Back to ${label}`, title: label }, "←"));
+
+/** En-tête de cours : celui de la page du cours si app.js l'expose (CQ.h.courseHead), sinon un en-tête équivalent
+    (flèche de retour, deux onglets Quizzes / Themes, la feuille est l'icône « active » à droite). */
 function courseHeader(c) {
   if (typeof CQ.h.courseHead === "function") return compact(CQ.h.courseHead(c, "cheatsheet"));
-  const pill = (href, label, on) => el("a", { class: on ? "on" : "", href, "aria-current": on ? "page" : null }, label);
   return [
-    el("a", { class: "back", href: "/" }, "← Home"),
+    backLink("/", "Home"),
     el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · ")),
     el("h1", { class: "t" }, c.name),
-    el("nav", { class: "pills", "aria-label": "Course sections" },
-      pill(CQ.nav.courseUrl(c.slug), "Quizzes", false), pill(CQ.nav.themesUrl(c.slug), "Themes", false),
-      pill(CQ.nav.cheatsheetUrl(c.slug), "Cheat sheet", true)),
+    el("div", { class: "tabbar" },
+      el("nav", { class: "pills", "aria-label": "Course sections" },
+        el("a", { href: CQ.nav.courseUrl(c.slug) }, "Quizzes"), el("a", { href: CQ.nav.themesUrl(c.slug) }, "Themes")),
+      el("a", { class: "sheet-ico on", href: CQ.nav.cheatsheetUrl(c.slug), title: "Cheat sheet", "aria-label": "Cheat sheet", "aria-current": "page" }, "▤")),
   ];
 }
 
@@ -617,7 +612,7 @@ async function viewSheet(app, ctx) {
   const c = CQ.nav.findCourse(slug);
   if (!c) {
     document.title = "Course not found — course-quiz";
-    app.replaceChildren(el("div", { class: "page" }, el("a", { class: "back", href: "/" }, "← Home"),
+    app.replaceChildren(el("div", { class: "page" }, backLink("/", "Home"),
       el("div", { class: "empty" }, `Course not found: "${slug}".`)));
     return;
   }
