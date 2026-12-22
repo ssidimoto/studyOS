@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vérifie une note Obsidian générée : embeds, math, titres, placeholders.
+"""Vérifie une note Obsidian générée : embeds, math, titres, placeholders, callouts.
 
 Usage: check.py <note.md> [--vault <dossier>]
 Sort en code 1 si des erreurs sont trouvées (les avertissements n'échouent pas).
@@ -13,6 +13,7 @@ EMBED = re.compile(r"!\[\[([^\]|#]+?)(?:\|[^\]]*)?\]\]")
 LINK = re.compile(r"(?<!!)\[\[([^\]|#]+?)(?:\|[^\]]*)?\]\]")
 PLACEHOLDER = re.compile(r"\b(TODO|TBD|FIXME|XXX|lorem ipsum|à compléter)\b", re.IGNORECASE)
 SKIP_DIRS = {".obsidian", ".git", ".trash", "node_modules"}
+CALLOUT = re.compile(r"^>\s*\[!([\w-]+)\][+-]?\s*(.*)$")
 
 
 def find_vault(start: Path):
@@ -34,6 +35,28 @@ def vault_files(vault: Path):
         if path.suffix == ".md":
             stems.add(path.stem)
     return names, stems
+
+
+def callout_blocks(lines):
+    """Callouts hors blocs de code : liste de (début, fin, type, titre), indices 0-based."""
+    blocks, fenced, i = [], False, 0
+    while i < len(lines):
+        if lines[i].lstrip().startswith("```"):
+            fenced = not fenced
+        m = None if fenced else CALLOUT.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and lines[j].startswith(">") and not CALLOUT.match(lines[j]):
+            j += 1
+        blocks.append((i, j - 1, m.group(1).lower(), m.group(2).strip()))
+        i = j
+    return blocks
+
+
+def is_intuition(block):
+    return block[2] == "example" and block[3].lower().startswith("intuition")
 
 
 def main():
@@ -95,6 +118,16 @@ def main():
         if numbers.count(n) > 1:
             errors.append(f"Section 'Week {n}' présente {numbers.count(n)} fois.")
 
+    # --- callouts ---
+    blocks = callout_blocks(lines)
+    for prev, cur in zip(blocks, blocks[1:]):
+        if all(not line.strip() for line in lines[prev[1] + 1:cur[0]]):
+            warnings.append(f"l.{cur[0] + 1}: deux callouts consécutifs (l.{prev[0] + 1} et l.{cur[0] + 1}).")
+    intuitions = [b for b in blocks if is_intuition(b)]
+    for start, end, _, _ in intuitions:
+        if any("==" in line for line in lines[start:end + 1]):
+            warnings.append(f"l.{start + 1}: surlignage dans un callout Intuition (réservé au contenu du cours).")
+
     for i, line in enumerate(lines, 1):
         if PLACEHOLDER.search(line):
             errors.append(f"l.{i}: placeholder laissé dans la note : {line.strip()[:60]}")
@@ -105,7 +138,8 @@ def main():
 
     weeks_desc = ", ".join(f"Week {n}" for n, _ in weeks) or "aucune"
     print(f"\n{args.note.name} : {len(lines)} lignes, sections = {weeks_desc}, "
-          f"{len(EMBED.findall(text))} figure(s), {len(errors)} erreur(s), {len(warnings)} avertissement(s).")
+          f"{len(EMBED.findall(text))} figure(s), {len(intuitions)} bloc(s) Intuition, "
+          f"{len(errors)} erreur(s), {len(warnings)} avertissement(s).")
     return 1 if errors else 0
 
 

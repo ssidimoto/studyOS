@@ -1,7 +1,8 @@
 # Règles de rédaction
 
 Cible : des notes qui **remplacent le cours** en révision. Quelqu'un qui n'a pas assisté au cours doit
-pouvoir passer l'examen avec la note seule, sans rouvrir les slides.
+pouvoir passer l'examen avec la note seule, sans rouvrir les slides — et **comprendre** ce qu'il
+révise, pas seulement le retenir : les notions difficiles reçoivent un bloc d'intuition (§4).
 
 ## 1. Contrat de fidélité
 
@@ -17,12 +18,14 @@ pouvoir passer l'examen avec la note seule, sans rouvrir les slides.
   (jargon, acronyme, mot du domaine) — objectif : que quelqu'un qui ne connaît pas le terme comprenne
   la note sans rouvrir le cours ni chercher ailleurs. Sens standard du terme, pas une théorie ou un
   exemple construit autour ; marquer l'ajout comme extérieur au deck (ex. *« (not from the slides) »*
-  ou un préfixe similaire), pour rester traçable en relecture d'examen.
+  ou un préfixe similaire), pour rester traçable en relecture d'examen ;
+- **expliquer une notion difficile dans un callout `> [!example] Intuition`** (§4) : c'est le seul
+  endroit de la note où entrent explications, exemples et analogies qui ne viennent pas du deck.
 
 **Interdit** :
 
-- sauf la glose d'un terme non défini prévue ci-dessus, toute définition, théorème, exemple, chiffre,
-  date, cas d'usage ou heuristique venant de connaissances externes au PDF ;
+- hors des callouts Intuition et de la glose d'un terme non défini prévue ci-dessus, toute définition,
+  théorème, exemple, chiffre, date, cas d'usage ou heuristique venant de connaissances externes au PDF ;
 - les « en pratique… », « on utilise souvent… », « à retenir que dans l'industrie… » absents du deck ;
 - étendre un résultat au-delà de ses hypothèses, généraliser un exemple en règle ;
 - inventer une légende de figure, une unité, un axe non étiqueté.
@@ -58,8 +61,8 @@ davantage : la densité suit le contenu, pas un quota.
 - Télégraphique et dense. Pas de phrases de liaison vides, pas de méta-commentaire
   (« cette slide montre… », « nous allons voir… », « en conclusion de ce chapitre… »).
 - Ne jamais reformuler le titre juste en dessous du titre.
-- Patron par concept : **énoncé / définition** → formule → une ligne d'intuition (si le deck la donne)
-  → exemple (si le deck en donne un).
+- Patron par concept : **énoncé / définition** → formule → intuition (celle du deck, dans le corps ;
+  la nôtre, dans un callout Intuition si la notion est difficile — §4) → exemple (si le deck en donne un).
 - **Faire ressortir l'essentiel, par tous les moyens de mise en page.** Une note relue la veille de
   l'examen doit livrer en diagonale ce qui compte : le lecteur doit voir où sont la définition, le
   résultat et le piège avant même de lire le paragraphe. Tout l'outillage est permis et attendu —
@@ -76,12 +79,14 @@ davantage : la densité suit le contenu, pas un quota.
   Viser un point saillant par idée, pas un par ligne ; un paragraphe entier en gras ne met rien en
   valeur, il rend juste le paragraphe illisible.
 - Callouts avec parcimonie : `> [!tip] Idée clé`, `> [!warning] Piège`, `> [!info]`,
-  `> [!question]` pour un doute. Jamais deux callouts qui se suivent.
+  `> [!question]` pour un doute, `> [!example] Intuition` pour l'intuition ajoutée (§4). Jamais deux
+  callouts qui se suivent.
 - **Un paragraphe = une seule ligne physique.** Ne jamais couper une phrase par un retour à la ligne
   « de confort » à 80 ou 100 colonnes : Obsidian, avec son réglage par défaut (*Strict line breaks*
   désactivé), rend **chaque retour simple comme un vrai saut de ligne**, et la note s'affiche hachée
   en plein milieu des phrases. Même règle pour une puce (jamais de continuation indentée à la ligne
-  suivante) et pour le corps d'un callout (une seule ligne `>` sous la ligne de titre). Les seuls
+  suivante) et pour le corps d'un callout (une seule ligne `>` sous la ligne de titre, ou une puce
+  `> - …` par idée quand il en porte plusieurs, comme le callout Intuition). Les seuls
   retours à la ligne du fichier séparent des blocs : paragraphes, puces, titres, lignes de tableau,
   `$$`, embeds et légendes. C'est l'éditeur qui gère le retour à la ligne visuel, pas le fichier.
 - Titres : `#` pour la semaine, `##` par thème, `###` par sous-point. Pas de `####`.
@@ -89,7 +94,69 @@ davantage : la densité suit le contenu, pas un quota.
   indice et sans le « p. » en toutes lettres, pour ne pas concurrencer le titre. `(p. X)` reste en clair
   dans les légendes de figure, qui sont déjà une ligne à part en italique.
 
-## 4. Math (rendu Obsidian)
+## 4. Intuition
+
+Les slides donnent surtout des définitions et des formules ; la note doit aussi faire **comprendre**.
+Chaque notion difficile à saisir reçoit donc un bloc d'intuition : explication en mots simples,
+exemple chiffré, analogie… le moyen qui fait le mieux « tilt ».
+
+**Quelles notions** — celles qu'on peut réciter sans les comprendre :
+
+- formule dont la forme ne s'explique pas d'elle-même : rapport de pourcentages (élasticité), dérivée,
+  signe ou valeur absolue, rapport de deux grandeurs marginales ;
+- définition abstraite ou formelle : marginal vs moyen, utilité ordinale, coût d'opportunité ;
+- condition d'optimalité : *pourquoi* la tangence, *pourquoi* l'égalisation à la marge ;
+- résultat contre-intuitif : bien Giffen, produire à perte, profit économique < profit comptable ;
+- paire facile à confondre : déplacement *le long de* vs *de* la courbe, rendements d'un facteur vs
+  d'échelle, court terme vs long terme ;
+- dérivation dont l'idée se perd dans l'algèbre : dire ce que le calcul établit et pourquoi il marche.
+
+**Pas de bloc** pour une définition évidente, une énumération, une taxonomie, ni quand le deck donne
+déjà l'intuition (elle reste alors dans le corps, sans doublon). La densité suit la difficulté, pas un
+quota : pas un bloc par `###`, souvent un seul par notion difficile.
+
+**Moyens** — en choisir un à trois, ceux qui servent le mieux la notion :
+
+| Moyen | Exemple |
+|---|---|
+| **En mots** : la notion comme une question ou une phrase de tous les jours | élasticité = « si le prix monte de 1 %, de combien de % bouge la quantité ? » |
+| **Exemple chiffré** : nombres ronds, calcul déroulé | prix +10 %, quantité −20 % → $\varepsilon = -2$ |
+| **Exemple concret / analogie** | moyenne des notes vs note du prochain examen (marginal vs moyen) |
+| **Pourquoi la formule a cette forme** | les % rendent l'élasticité sans unité, comparable entre biens |
+| **Cas limites** | $\lvert \varepsilon \rvert = 0$ : on achète la même quantité quel que soit le prix |
+| **Lecture du graphe** | ce que mesure la pente, ce qui se passe quand on se déplace |
+| **Ce que ce n'est pas** | la confusion classique, et pourquoi elle est fausse |
+
+**Forme** — un callout dédié, une puce par moyen, chaque puce sur une seule ligne :
+
+```markdown
+> [!example] Intuition
+> - **In words** : …
+> - **Example** : …
+```
+
+- Titre `Intuition`, éventuellement `Intuition — <notion>` si le callout couvre une notion précise
+  parmi plusieurs ; libellés des puces dans la langue de la note.
+- Callout non repliable : il doit se lire en diagonale avec le reste.
+- Placé **juste après** la définition ou la formule qu'il éclaire (après l'exemple du deck s'il y en
+  a un). Si un autre callout le touche déjà, le décaler d'un paragraphe, d'un tableau ou d'une figure :
+  jamais deux callouts qui se suivent.
+- Pas de `==surlignage==` dedans : le budget de surlignage reste au contenu du cours.
+
+**Fiabilité** — le callout Intuition est la seule zone de la note hors contrat de fidélité ; il y
+obéit à ses propres règles :
+
+- **expliquer, ne pas étendre** : aucune définition, aucun théorème, aucune formule nouvelle que le
+  lecteur devrait apprendre en plus du deck ; on éclaire ce qui y est, sans rien y ajouter à réviser ;
+- **cohérent avec le deck** : mêmes notations, mêmes conventions de signe, mêmes hypothèses ; si
+  l'intuition usuelle contredit le deck, suivre le deck ou lever un `[!question]` ;
+- **réutiliser l'exemple du deck** quand il en a un (prolonger ses chiffres plutôt qu'en inventer) ;
+- **chiffres inventés = illustratifs** : nombres ronds, jamais présentés comme des données réelles
+  (pas de statistique, date, entreprise ou fait historique donnés comme vrais) ; **refaire chaque
+  calcul** avant de l'écrire ;
+- **court** : 1 à 4 puces ; s'il en faut plus, la notion mérite d'être découpée.
+
+## 5. Math (rendu Obsidian)
 
 - Inline `$…$`, display `$$…$$` **seuls sur leur ligne**, avec une ligne vide avant et après.
 - Jamais `\(`, `\[`, ni `\begin{equation}`.
@@ -98,12 +165,12 @@ davantage : la densité suit le contenu, pas un quota.
   « améliorer » la notation du prof.
 - Matrices et systèmes : `\begin{pmatrix}…\end{pmatrix}`, `\begin{cases}…\end{cases}` dans `$$`.
 
-## 5. Langue
+## 6. Langue
 
 Langue des notes = langue du PDF. Les termes techniques restent dans leur forme d'usage
 (*balanced*, *hedge*, *sunk cost*, *entangled*…), même dans une note en français.
 
-## 6. Figures
+## 7. Figures
 
 Critère : **une image n'est incluse que si elle porte une information que le texte ne peut pas rendre.**
 
@@ -120,7 +187,7 @@ Chaque figure porte une légende d'une ligne, reprise ou résumée des slides, a
 *Fig. — Circuit de l'oracle $U_f$ : multiplications contrôlées $U_{a^{2^k}}$ (p. 12)*
 ```
 
-## 7. Extrait modèle (ton et densité visés)
+## 8. Extrait modèle (ton et densité visés)
 
 ```markdown
 # Week 4 — Simon's Algorithm
@@ -156,3 +223,16 @@ Ce qui fait la qualité de cet extrait : chaque ligne est de la charge utile, le
 notation du cours, l'intuition tient en une phrase, le surlignage ne tombe que sur le gain de
 complexité — le résultat qu'on vient chercher dans cette section — et rien n'y figure qui ne vienne
 des slides.
+
+Bloc d'intuition visé (note en anglais, après la définition de l'élasticité-prix et sa formule) :
+
+```markdown
+> [!example] Intuition
+> - **In words** : elasticity answers "if the price rises by 1 %, by how many % does the quantity demanded change ?" — $\varepsilon = -2$ means price +1 % → quantity −2 %.
+> - **Example** : coffee from 2 to 2.20 CHF (+10 %), cups sold from 100 to 80 (−20 %) → $\varepsilon = -20\,\% / 10\,\% = -2$ : elastic demand.
+> - **Why percentages** : the raw slope (−20 cups / 0.20 CHF = −100 cups per CHF) changes with the units (cups or litres, CHF or cents) and can't be compared across goods ; in % the units cancel, so the elasticities of coffee and of cars compare directly.
+```
+
+Chaque puce apporte ce que la définition seule ne donne pas : le sens en une phrase, un calcul qu'on
+peut refaire, la raison d'être de la forme de la formule. Les chiffres sont ronds et vérifiés, la
+notation est celle du deck.

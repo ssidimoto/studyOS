@@ -1,13 +1,15 @@
 ---
 name: obsidian-lecture-notes
-description: Génère des notes Markdown Obsidian à partir d'un PDF de cours (slides ou polycopié) — une section "# Week N" dense, structurée, avec les figures qui portent vraiment de l'information. À utiliser pour toute demande de notes ou de résumé de cours, de conversion de slides PDF en note, ou de mise à jour du Notes.md d'un cours EPFL.
+description: Génère des notes Markdown Obsidian à partir d'un PDF de cours (slides ou polycopié) — une section "# Week N" dense, structurée, avec les figures qui portent vraiment de l'information et des blocs d'intuition (explications, exemples chiffrés, analogies) pour les notions difficiles. À utiliser pour toute demande de notes ou de résumé de cours, de conversion de slides PDF en note, de mise à jour du Notes.md d'un cours EPFL, ou pour ajouter de l'intuition / des explications / des exemples à des notes de cours existantes.
 ---
 
 # Notes de cours Obsidian à partir d'un PDF
 
 Objectif : produire des notes qui **remplacent le cours** pour réviser l'examen. Tout le contenu utile,
-zéro blabla, aucune invention. Les règles rédactionnelles détaillées sont dans `writing-rules.md` —
-**les lire avant d'écrire la moindre ligne de note**.
+zéro blabla, aucune invention dans le contenu du cours — et, pour chaque notion difficile à saisir,
+un bloc `> [!example] Intuition` (explication en mots simples, exemple chiffré, analogie…) pour
+**comprendre** les définitions et les formules, pas seulement les retenir. Les règles rédactionnelles
+détaillées sont dans `writing-rules.md` — **les lire avant d'écrire la moindre ligne de note**.
 
 ## Entrées
 
@@ -61,7 +63,9 @@ la lecture visuelle passe par l'outil Read et les figures par `figure.py`.
 
 - mapping `## section` → plage de pages ;
 - liste des figures retenues, avec en une ligne *pourquoi* l'image est nécessaire ;
-- liste des pages écartées, avec le motif (agenda, transition, contact, redite…).
+- liste des pages écartées, avec le motif (agenda, transition, contact, redite…) ;
+- liste des notions qui recevront un bloc Intuition (critères : `writing-rules.md` §4), avec pour
+  chacune le moyen choisi (en mots, exemple chiffré, analogie, lecture de graphe…).
 
 ### 4. Figures
 
@@ -96,6 +100,9 @@ avant de l'intégrer — un cadrage raté se voit immédiatement.
   les semaines existantes. Si `# Week N` existe déjà, demander : compléter, remplacer, ou changer de
   numéro.
 
+Les blocs Intuition s'écrivent en même temps que le reste, juste après la définition ou la formule
+qu'ils éclairent (`writing-rules.md` §4).
+
 Forme de la section :
 
 ```markdown
@@ -118,13 +125,14 @@ python3 $SKILL/scripts/check.py "<chemin de Notes.md>"
 ```
 
 Vérifie que chaque `![[figure]]` existe dans le vault, que les `$$` sont appariés, qu'il ne reste ni
-placeholder ni `\(`/`\[`, et que la hiérarchie des titres tient. Code de sortie ≠ 0 s'il reste une
-erreur. Corriger ce qui est signalé et relancer jusqu'à 0 erreur, 0 avertissement.
+placeholder ni `\(`/`\[`, que la hiérarchie des titres tient, qu'aucun callout n'en suit directement
+un autre et qu'aucun callout Intuition ne contient de surlignage ; il compte aussi les blocs Intuition.
+Code de sortie ≠ 0 s'il reste une erreur. Corriger ce qui est signalé et relancer jusqu'à 0 erreur, 0 avertissement.
 
 ### 7. Relecture — obligatoire, avant le rapport
 
 `check.py` ne juge que la syntaxe. Relire ensuite **la note telle qu'elle a été écrite**, avec
-l'outil Read — pas de mémoire de ce qu'on croit avoir écrit — et passer les quatre contrôles
+l'outil Read — pas de mémoire de ce qu'on croit avoir écrit — et passer les cinq contrôles
 ci-dessous. Toute anomalie se corrige immédiatement, puis on relance `check.py`.
 
 **Couverture** — reparcourir l'outline du deck page par page : chaque page doit être soit tracée
@@ -141,7 +149,8 @@ extérieure au deck (voir `writing-rules.md` §1) — sans quoi la note ne se su
 
 **Rédaction** — repasser `writing-rules.md` : densité télégraphique, zéro phrase de liaison vide ni
 méta-commentaire, gras sur les termes-clés à leur première apparition, pas de titre reformulé juste
-en dessous de lui-même, aucune connaissance extérieure au PDF. Contrôler aussi la **saillance** :
+en dessous de lui-même, aucune connaissance extérieure au PDF hors des callouts Intuition et des
+gloses marquées. Contrôler aussi la **saillance** :
 section par section, l'information essentielle — définition, résultat, condition, piège — doit se
 repérer en diagonale grâce à la mise en page (`==surlignage==`, gras, tableau, formule isolée,
 callout) ; vérifier que chaque section porte bien son ou ses deux surlignages, et pas davantage ; à
@@ -153,16 +162,40 @@ milieu d'un paragraphe, d'une puce ou d'un corps de callout** (règle détaillé
 sur la note ne doit sortir que des sous-puces volontaires. Ensuite : hiérarchie `#` / `##` / `###`
 cohérente et sans `####` ; ancres `<sub>pX–Y</sub>` sur tous les `##` et `###` ; `$$` seuls sur leur
 ligne, ligne vide avant et après ; tableaux bien formés et alignés avec leur en-tête ; chaque figure
-suivie de sa légende `*Fig. — … (p. X)*` ; jamais deux callouts consécutifs. Revoir aussi chaque PNG produit avec Read : cadrage correct, rien de tronqué,
-légende fidèle à la slide.
+suivie de sa légende `*Fig. — … (p. X)*` ; jamais deux callouts consécutifs. Revoir aussi chaque PNG
+produit avec Read : cadrage correct, rien de tronqué, légende fidèle à la slide.
+
+**Intuition** — chaque notion du plan a son bloc, et aucune notion difficile n'en manque (relire la
+note en se demandant à chaque définition ou formule : « pourrait-on la réciter sans la
+comprendre ? »). Pour chaque bloc : il apporte quelque chose que la définition ne dit pas (pas une
+paraphrase) ; chaque chiffre est **recalculé** ; notation, signes et hypothèses sont ceux du deck ;
+rien de nouveau à apprendre n'y est introduit ; il ne fait pas doublon avec une intuition que le deck
+donne déjà ; 1 à 4 puces, une ligne chacune.
 
 ### 8. Rapport
 
 Rapporter en quelques lignes : fichier écrit, sections ajoutées, figures créées, pages écartées et
-pourquoi, doutes `[!question]` levés, et ce que la relecture a corrigé au passage.
+pourquoi, notions dotées d'un bloc Intuition, doutes `[!question]` levés, et ce que la relecture a
+corrigé au passage.
+
+## Ajouter l'intuition à des semaines déjà écrites
+
+Quand l'utilisateur demande d'enrichir une note existante (« ajoute de l'intuition / des exemples à
+mon cours de… »), sans nouveau PDF à traiter :
+
+1. Lire avec Read **toutes** les semaines visées (par défaut, toute la note) ; ouvrir le PDF d'une
+   semaine en cas de doute sur une notation ou une convention du deck.
+2. Dresser la liste des notions à éclairer et le moyen choisi pour chacune (`writing-rules.md` §4).
+3. **Insérer uniquement des callouts Intuition**, sans modifier une seule ligne existante — c'est la
+   seule exception à « ne jamais réécrire les semaines existantes ». Garder une copie de la note
+   dans le scratchpad avant d'écrire, puis vérifier que le diff ne contient que des ajouts.
+4. Étapes 6 à 8 : `check.py`, relecture (contrôles **Intuition** et **Mise en page**), rapport
+   (notions couvertes, semaine par semaine).
 
 ## Garde-fous
 
-- Ne rien écrire hors de : la fin de `Notes.md`, le MOC du cours, `attachments/<Cours>/`.
-- Aucune connaissance externe dans la note : voir le contrat de fidélité de `writing-rules.md`.
+- Ne rien écrire hors de : la fin de `Notes.md`, le MOC du cours, `attachments/<Cours>/` — plus, sur
+  demande explicite, des callouts Intuition insérés dans les semaines existantes.
+- Aucune connaissance externe dans la note hors des callouts Intuition et des gloses marquées : voir
+  le contrat de fidélité de `writing-rules.md`.
 - Le vault est un dépôt git — ne jamais faire de commit sans demande explicite.
