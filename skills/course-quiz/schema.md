@@ -165,7 +165,7 @@ Motifs (insensibles à la casse ; fr et en). `FIG` = `figure`, `chart`, `graph`,
 
 Corpus entier (`tests/fixtures/lint-slides-corpus.json` : 580 phrases fr + en, 271 à signaler, 309 saines), à titre secondaire : il contient des phrases saines ajoutées **pour** les exclusions des nouvelles règles, et les phrases des tests d'avant (que l'ancien code passait). Avant : précision 83,6 % (40 faux positifs), rappel 75,3 % ; après : **précision 100 %, rappel 98,2 %** (5 faux négatifs, tous assumés ci-dessous).
 
-`TestLintCorpus` impose précision 100 % (aucun faux positif) et rappel ≥ 85 %, au total et par groupe ; `TestRealQuizzes` relit les quiz réels en lecture seule et n'est ignoré que si `~/Documents/EPFL` est absent (`QUIZ_TEST_REAL_ROOT` change la racine ; le test vérifie qu'il n'y écrit rien).
+`TestLintCorpus` impose précision 100 % (aucun faux positif) et rappel ≥ 85 %, au total et par groupe ; `TestRealQuizzes` lit les `quiz.json` réels en place, jamais écrits (pas une copie : un test compare les fichiers avant et après), et n'est ignoré que si `~/Documents/EPFL` est absent (`QUIZ_TEST_REAL_ROOT` change la racine).
 
 Limites connues (faux négatifs assumés : le lint est heuristique et la précision passe avant le rappel ; le test à l'aveugle de l'étape 7 de `SKILL.md` et son signal `missing-figure` prennent le relais) :
 - une question qui décrit une courbe du cours sans la citer (« Which description of the curve is correct ? » seul : voir motif 3), « curve » seul, « table » seul en anglais, « map » et « matrix » étant aussi des notions du cours (« the course's table », « the price × perceived value map used in the notes » sont dans les quiz réels et n'en sont pas des renvois à une image) ; « graph » seul peut être un graphe ;
