@@ -1062,15 +1062,36 @@ def deck_ids_for_weeks(course_dir, weeks):
     return [d["id"] for d in decks if set(d["weeks"]) & wanted]
 
 
-def week_guess(relative):
-    """Numéro de semaine probable d'après le chemin d'un PDF : mot-clé suivi d'un nombre (`Week 7`, `Lecture 02`,
-    `Micro_Ch3_…`, `lecture03a`), à défaut dossier ou préfixe numéroté (`02 - Industry/`, `lectures/03/`)."""
-    for rx in (r"(?:^|[/_ -])(?:ch|w|week|lecture|lec|chapter|semaine)[-_ ]?0*(\d{1,2})(?:\D|$)",
-               r"(?:^|/)lectures?/0*(\d{1,2})(?:\D|/|$)", r"(?:^|/)0*(\d{1,2})\s*[-_. ]"):
-        m = re.search(rx, relative, re.IGNORECASE)
+_WEEK_KEYWORD = r"(?:^|[/_ -])(?:ch|w|week|lecture|lec|chapter|semaine)[-_ ]?0*(\d{1,2})(?:\D|$)"
+_WEEK_FOLDER_PATTERNS = (_WEEK_KEYWORD, r"(?:^|/)lectures?/0*(\d{1,2})(?:\D|/|$)", r"(?:^|/)0*(\d{1,2})\s*[-_. ]")
+_NAME_SEPARATORS = re.compile(r"[\s_.-]+")
+
+
+def _week_in(text, patterns):
+    """Premier motif de `patterns` qui trouve, dans `text`, un numéro de semaine plausible (1 à 52), sinon None."""
+    for rx in patterns:
+        m = re.search(rx, text, re.IGNORECASE)
         if m and 1 <= int(m.group(1)) <= 52:
             return int(m.group(1))
     return None
+
+
+def week_guess(relative):
+    """Numéro de semaine probable d'après le chemin d'un PDF. Le NOM DU FICHIER d'abord : mot-clé suivi d'un nombre (`Week 7`,
+    `Lecture 02`, `Micro_Ch3_…`, `lecture03a`), à défaut le dernier nombre isolé de 1 à 2 chiffres entre séparateurs (espace, `_`,
+    `-`, `.` : `MGT581_Fall2026_02_OLS.pdf` → 2 ; `Fall2026`, `2026`, `v3` et le `27` de `2026-27` ne comptent pas). Les dossiers parents seulement
+    ensuite (`Week 7/`, `lectures/03/`, `02 - Industry/`) : un préfixe de dossier comme `01_Lecture_Slides/` est le même pour tout
+    le cours et ne dit rien de la semaine d'un fichier qui porte la sienne."""
+    name = re.sub(r"\.pdf$", "", str(relative).rpartition("/")[2], flags=re.IGNORECASE)
+    week = _week_in(name, (_WEEK_KEYWORD,))
+    if week is None:
+        tokens = _NAME_SEPARATORS.split(name)
+        for i in range(len(tokens) - 1, -1, -1):
+            # « 2026-27 » est une année scolaire, pas la semaine 27
+            if re.fullmatch(r"\d{1,2}", tokens[i]) and 1 <= int(tokens[i]) <= 52 and not (i and re.fullmatch(r"\d{4}", tokens[i - 1])):
+                week = int(tokens[i])
+                break
+    return week if week is not None else _week_in(str(relative), _WEEK_FOLDER_PATTERNS)
 
 
 def scan_candidates(course_dir, limit=500):

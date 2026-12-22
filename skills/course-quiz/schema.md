@@ -727,7 +727,7 @@ La classe `reread` (`<span class="reread">`) est le seul point de contact avec `
 
 | Commande | Rôle |
 |---|---|
-| `slides scan <cours>` | PDF candidats du dossier du cours (hors `quizzes/`, dossiers cachés et liens symboliques), avec la semaine devinée et « déjà dans la bibliothèque » |
+| `slides scan <cours>` | PDF candidats du dossier du cours (hors `quizzes/`, dossiers cachés et liens symboliques), avec la semaine devinée (`week_guess` : d'abord le nom du fichier, mot-clé `Week 7` / `Lecture 02` / `Ch3a` puis dernier nombre isolé de 1 à 2 chiffres, `MGT581_Fall2026_02_OLS.pdf` → 2 ; les dossiers parents `Week 7/`, `lectures/03/`, `02 - Industry/` seulement à défaut) et « déjà dans la bibliothèque » |
 | `slides list <cours>` | decks du manifest et semaines sans slides ; avertit des problèmes |
 | `slides add <cours> <pdf> --week N [--week M] [--kind] [--title] [--headings …] [--offset] [--prefix] [--name] [--force]` | copie le PDF sous `quizzes/slides/`, vérifie la copie (`sha256`), met à jour le manifest (atomique) ; refuse un PDF déjà présent |
 | `slides resolve <quiz.json> [--question ID] [--json]` | pages résolues pour chaque question du quiz (diagnostic) |

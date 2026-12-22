@@ -1584,6 +1584,51 @@ class TestCacheLimitFromEnv(unittest.TestCase):
         self.assertIn("QUIZ_SLIDES_CACHE_MB", p.stderr)
 
 
+class TestWeekGuess(unittest.TestCase):
+    """Semaine probable d'un PDF (`quiz.py slides scan`) : le nom du fichier d'abord, les dossiers parents seulement à défaut.
+    Le préfixe de dossier « 01_Lecture_Slides » l'emportait sur le numéro du fichier : toute la bibliothèque d'econometrics était
+    annoncée « semaine 1? »."""
+
+    def test_the_file_name_wins_over_a_numbered_folder(self):
+        for rel, week in (("01_Lecture_Slides/MGT581_Fall2026_01_CausalInference.pdf", 1),
+                          ("01_Lecture_Slides/MGT581_Fall2026_02_OLS.pdf", 2),
+                          ("01_Lecture_Slides/MGT581_Fall2026_03_OLS.pdf", 3),
+                          ("01_Lecture_Slides/MGT581_Fall2026_08_ModelFit_RCT.pdf", 8),
+                          ("econometrics/01_Lecture_Slides/MGT581_Fall2026_05_Inference.pdf", 5),
+                          ("02_Course_Notes/Chapter_06_RCT.pdf", 6),                       # mot-clé « chapter » du nom
+                          ("03_Problem_Sets/Set 4.pdf", 4),                                 # nombre isolé du nom
+                          ("ADA/lectures/09 - Learning from data_ Unsupervised learning.pdf", 9)):
+            self.assertEqual(sl.week_guess(rel), week, rel)
+
+    def test_keywords_of_the_name_still_work(self):
+        for rel, week in (("W02-industry.pdf", 2), ("Micro_Ch3a_Producer_Theory_Short_Run.pdf", 3), ("Micro_Ch4_Perfect_Comp__Welfare.pdf", 4),
+                          ("lecture03b.pdf", 3), ("ML_course/lectures/03/lecture03b.pdf", 3), ("01_Lecture_Slides/Week 7 slides.pdf", 7),
+                          ("Lecture 2 - part 1.pdf", 2), ("Semaine_5.pdf", 5), ("01_Lecture_Slides/W11_summary.pdf", 11)):
+            self.assertEqual(sl.week_guess(rel), week, rel)
+
+    def test_folders_are_used_when_the_name_has_no_week(self):
+        for rel, week in (("course content/02 - Industry/x.pdf", 2), ("01_Lecture_Slides/Syllabus.pdf", 1), ("Week 5/summary.pdf", 5),
+                          ("ML_course/lectures/03/slides.pdf", 3), ("ADA/lectures/10+11 - Handling text data.pdf", 10)):
+            self.assertEqual(sl.week_guess(rel), week, rel)
+
+    def test_what_is_not_a_week_is_not_guessed(self):
+        for rel in ("Midterm.pdf", "final-exam-2023-solutions.pdf", "00_Admin/Syllabus_MGT581_2026_2027.pdf", "cheatsheet_v3.pdf",
+                    "Micro/Midterm_Moodle_mock.pdf", "00_Admin/Coding_Exam_Guidelines.pdf", "Report 99.pdf", "GM_slide9a_9b_preview.pdf",
+                    "00 - Syllabus/Syllabus_Corporate Strategy_EPFL_2026-27.pdf"):                    # année scolaire, pas la semaine 27
+            self.assertIsNone(sl.week_guess(rel), rel)
+
+    def test_scan_announces_each_pdf_with_its_own_week(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            course = Path(tmp) / "Ma1" / "Econometrics"
+            names = {"MGT581_Fall2026_02_OLS.pdf": 2, "MGT581_Fall2026_08_ModelFit_RCT.pdf": 8, "Overview.pdf": 1}
+            (course / "01_Lecture_Slides").mkdir(parents=True)
+            for name in names:
+                (course / "01_Lecture_Slides" / name).write_bytes(make_pdf(3))
+            with mock.patch.object(sl, "pdf_info", lambda path: {"pages": 3}):
+                found = {Path(f["relative"]).name: f["week_guess"] for f in sl.scan_candidates(course)}
+        self.assertEqual(found, names)
+
+
 # --------------------------------------------------------------------------- quiz.py slides
 
 QUIZ_PY = SKILL / "scripts" / "quiz.py"
