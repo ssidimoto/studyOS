@@ -31,6 +31,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import sys
 import threading
 import urllib.request
@@ -766,6 +767,27 @@ def running_instance(port):
     return data if isinstance(data, dict) and data.get("app") == APP else None
 
 
+def exit_on_signals():
+    """SIGTERM (bin/stop-quizz) et SIGHUP (terminal fermé) arrêtent le serveur comme Ctrl+C : en levant SystemExit dans le thread
+    principal, pour que les hooks atexit s'exécutent. Python meurt sans eux sur un signal non géré, et les `claude` lancés par la
+    cheat sheet, la correction automatique et le chat (start_new_session=True : Ctrl+C ne les atteint pas) restaient alors, orphelins,
+    sans délai d'expiration. Un SIGHUP laissé ignoré par `nohup` le reste (le serveur lancé pour survivre au terminal survit).
+    Sans effet hors du thread principal (signal.signal y est impossible : tests qui appellent main())."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def stop(signum, frame):
+        for name in ("SIGTERM", "SIGHUP"):                  # un second signal ne doit pas interrompre le nettoyage en cours
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), signal.SIG_IGN)
+        raise SystemExit(0)
+
+    for name in ("SIGTERM", "SIGHUP"):
+        sig = getattr(signal, name, None)                   # pas de SIGHUP sous Windows
+        if sig is not None and not (name == "SIGHUP" and signal.getsignal(sig) == signal.SIG_IGN):
+            signal.signal(sig, stop)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default=str(ql.EPFL_ROOT))
@@ -797,6 +819,7 @@ def main():
     print(f"course-quiz : {url}  (racine {args.root}, KaTeX {katex_dir() or 'CDN'}) — Ctrl+C pour arrêter", flush=True)
     if args.open:
         webbrowser.open(url + args.path)
+    exit_on_signals()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
