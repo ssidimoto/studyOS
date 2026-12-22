@@ -198,19 +198,31 @@ def api_module_for(method, rest, log=None):
     return None
 
 
+RANGE_CAP = 10 ** 18          # au-delà, un nombre d'un en-tête Range vaut « plus que n'importe quel fichier »
+
+
+def _range_number(digits):
+    """Chiffres d'un en-tête Range → entier, borné à RANGE_CAP. Le texte n'est jamais converti en entier s'il est démesuré :
+    int() refuse plus de 4300 chiffres (ValueError, donc un 500) alors qu'un en-tête fait jusqu'à 64 Ko. Les zéros de tête
+    ne comptent pas : « 000…0003 » vaut 3."""
+    digits = digits.lstrip("0")
+    return int(digits) if 0 < len(digits) <= 18 else (RANGE_CAP if digits else 0)
+
+
 def parse_range(header, size):
     """En-tête Range (une seule plage « bytes=a-b », « bytes=a- » ou « bytes=-n ») → (début, fin incluse),
-    None si absent ou ignoré (syntaxe invalide, plusieurs plages : on sert alors tout le fichier), ou "unsatisfiable"."""
+    None si absent ou ignoré (syntaxe invalide, plusieurs plages : on sert alors tout le fichier), ou "unsatisfiable".
+    Un nombre de plus de 18 chiffres est borné (début → 416, fin ou longueur → tout le fichier), jamais une erreur."""
     m = re.fullmatch(r"\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*", header or "")
     if not m or (not m.group(1) and not m.group(2)):
         return None
     if not m.group(1):                                   # derniers n octets
-        n = int(m.group(2))
+        n = _range_number(m.group(2))
         if n == 0 or size == 0:
             return "unsatisfiable"
         return max(0, size - n), size - 1
-    start = int(m.group(1))
-    end = int(m.group(2)) if m.group(2) else size - 1
+    start = _range_number(m.group(1))
+    end = _range_number(m.group(2)) if m.group(2) else size - 1
     if start >= size:
         return "unsatisfiable"
     if m.group(2) and end < start:

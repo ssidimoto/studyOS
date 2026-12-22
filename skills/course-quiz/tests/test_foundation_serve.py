@@ -446,6 +446,22 @@ class TestParseRange(unittest.TestCase):
         self.assertEqual(pr("bytes=-1", 0), "unsatisfiable")
         self.assertIsNone(pr("bytes=3-1", 10))
 
+    def test_numbers_beyond_int_conversion_limit_never_raise(self):
+        """int() refuse plus de 4300 chiffres (ValueError → 500 avec le texte de l'exception) : un nombre démesuré est borné,
+        pas converti tel quel. Le sens reste celui de la RFC : début au-delà du fichier → 416, fin ou longueur démesurées →
+        tout le fichier."""
+        pr = serve.parse_range
+        huge = "9" * 5000
+        self.assertEqual(pr(f"bytes={huge}-", 10), "unsatisfiable")
+        self.assertEqual(pr(f"bytes={huge}-{huge}", 10), "unsatisfiable")
+        self.assertEqual(pr(f"bytes=0-{huge}", 10), (0, 9))
+        self.assertEqual(pr(f"bytes=-{huge}", 10), (0, 9))
+        self.assertEqual(pr(f"bytes=-{huge}", 0), "unsatisfiable")
+        zeros = "0" * 5000
+        self.assertEqual(pr(f"bytes={zeros}3-{zeros}5", 10), (3, 5))              # des zéros de tête ne font pas un grand nombre
+        self.assertEqual(pr(f"bytes=-{zeros}", 10), "unsatisfiable")
+        self.assertEqual(pr(f"bytes=-{zeros}4", 10), (6, 9))
+
 
 class TestUnreadableJsonBodies(ServerCase):
     """Un corps JSON que json.loads ne sait pas lire répond 400 « invalid JSON » (et non une connexion coupée sans réponse ou

@@ -1254,6 +1254,18 @@ class TestSlidesPdfEndpoint(SlidesServerCase):
         st, body, r = self.get(self.URL, headers={"Range": "bytes=abc"}, parse=False)
         self.assertEqual((st, body), (200, self.pdf1))                                        # Range illisible : tout le fichier
 
+    def test_ranges_with_numbers_of_thousands_of_digits_are_not_a_500(self):
+        """bytes=<5000 chiffres>- / bytes=0-<5000 chiffres> / bytes=-<5000 chiffres> : int() levait ValueError, renvoyée au
+        client en 500 avec le texte de l'exception. Début hors du fichier → 416, fin ou longueur démesurées → tout le fichier."""
+        n = len(self.pdf1)
+        huge = "9" * 5000
+        st, body, r = self.get(self.URL, headers={"Range": f"bytes={huge}-"}, parse=False)
+        self.assertEqual((st, r.getheader("Content-Range")), (416, f"bytes */{n}"))
+        for header in (f"bytes=0-{huge}", f"bytes=-{huge}"):
+            st, body, r = self.get(self.URL, headers={"Range": header}, parse=False)
+            self.assertEqual((st, body, r.getheader("Content-Range")), (206, self.pdf1, f"bytes 0-{n - 1}/{n}"), header[:12])
+        self.assertEqual(self.get(self.URL, parse=False)[0], 200)                 # le serveur répond toujours
+
     def test_a_range_request_reads_only_its_range(self):
         with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("tout le PDF lu")):
             st, body, r = self.get(self.URL, headers={"Range": "bytes=100-199"}, parse=False)
