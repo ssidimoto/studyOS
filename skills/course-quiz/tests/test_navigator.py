@@ -545,7 +545,7 @@ const doc = { getElementById: () => null, querySelector: () => null, querySelect
   body: { classList: { add() {}, remove() {}, contains: () => false }, append() {} }, createElement: () => ({}) };
 Object.assign(ctx, { window: ctx, document: doc, location: { pathname: "/", search: "", hash: "" }, navigator: {},
   matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }), addEventListener() {}, Node: class {}, Element: class {} });
-for (const f of ["app.js", "ui.js", "navigator.js"]) {
+for (const f of ["vendor-markdown-it.js", "vendor-markdown-mark.js", "markdown.js", "app.js", "ui.js", "navigator.js"]) {
   new vm.Script(fs.readFileSync(`${dir}/${f}`, "utf8"), { filename: f }).runInContext(ctx);
 }
 const CQ = ctx.window.CQ;
@@ -653,7 +653,7 @@ Object.assign(ctx, { window: ctx, document: doc, location: { pathname: "/", sear
   matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }), addEventListener: W.add, removeEventListener: W.del, Node, Element: El,
   getComputedStyle: () => ({ overflowY: "visible" }), innerHeight: 800, scrollY: 0,
   ResizeObserver: class { constructor(cb) { this.cb = cb; ros.push(this); } observe(t) { this.target = t; } disconnect() { this.gone = true; } } });
-for (const f of ["app.js", "navigator.js"]) new vm.Script(fs.readFileSync(`${dir}/${f}`, "utf8"), { filename: f }).runInContext(ctx);
+for (const f of ["vendor-markdown-it.js", "vendor-markdown-mark.js", "markdown.js", "app.js", "navigator.js"]) new vm.Script(fs.readFileSync(`${dir}/${f}`, "utf8"), { filename: f }).runInContext(ctx);
 const CQ = ctx.window.CQ;
 
 // ---- la page : 11 questions de la partie Deep dive (open, numeric, single, open, single, numeric, tf, single, open, open, open)

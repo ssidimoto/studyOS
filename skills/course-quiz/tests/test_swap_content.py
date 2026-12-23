@@ -161,7 +161,7 @@ const win = { console: { error: (...a) => errors.push(a.map(String).join(" ")), 
   matchMedia: () => ({ matches: false, addEventListener() {} }), confirm: () => true, scrollY: 0, scrollTo(_x, y) { win.scrollY = y; }, innerHeight: 800, innerWidth: 1200, ...winHub };
 win.window = win;
 vm.createContext(win);
-for (const f of ["app.js", "ui.js", "cheatsheet.js"]) vm.runInContext(fs.readFileSync(`${assets}/${f}`, "utf8"), win, { filename: f });
+for (const f of ["vendor-markdown-it.js", "vendor-markdown-mark.js", "markdown.js", "app.js", "ui.js", "cheatsheet.js"]) vm.runInContext(fs.readFileSync(`${assets}/${f}`, "utf8"), win, { filename: f });
 const CQ = win.CQ;
 const pages = []; CQ.on("page", (p) => pages.push(p));
 

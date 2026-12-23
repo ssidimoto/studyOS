@@ -130,73 +130,8 @@ function plainTeX(src) {
     .replace(/\u0001/g, "$");
 }
 
-function md(src) {
-  if (!src) return "";
-  const stash = [];
-  const keep = (html) => `\u0000${stash.push(html) - 1}\u0000`;
-  let s = String(src).replace(/\r\n?/g, "\n");
-  s = s.replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${esc(c)}</code>`));
-  s = s.replace(/\\\$/g, () => keep("$"));
-  s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, t) => keep(`<span class="math-display">${tex(t.trim(), true)}</span>`));
-  s = s.replace(/\$([^$\n]+?)\$/g, (_, t) => keep(tex(t, false)));
-  s = esc(s);
-
-  const inline = (t) => t
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*\w])\*(?!\s)(.+?)(?<!\s)\*(?!\*)/g, "$1<em>$2</em>")
-    .replace(/==(.+?)==/g, "<mark>$1</mark>");
-  // ligne `|---|:---:|` : découpée à la main, pas par une regex à `\s*` adjacents (cubique sur une longue ligne d'espaces)
-  const isTableSep = (l) => {
-    let t = l.trim();
-    if (t.startsWith("|")) t = t.slice(1);
-    if (t.endsWith("|")) t = t.slice(0, -1);
-    return t.split("|").every((c) => /^\s*:?-{3,}:?\s*$/.test(c));
-  };
-  const isList = (l) => /^\s*(?:[-*]|\d+[.)])\s+/.test(l);
-  const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => inline(c.trim().replace(/\\\|/g, "|")));
-
-  const lines = s.split("\n");
-  const out = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    if (!line.trim()) { i++; continue; }
-    if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
-      const head = cells(line);
-      i += 2;
-      const rows = [];
-      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) rows.push(cells(lines[i++]));
-      out.push(`<div class="table-wrap"><table><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${
-        rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
-      continue;
-    }
-    if (isList(line)) {
-      const ordered = /^\s*\d+[.)]/.test(line);
-      const items = [];
-      while (i < lines.length && lines[i].trim() && isList(lines[i])) {
-        items.push(inline(lines[i].replace(/^\s*(?:[-*]|\d+[.)])\s+/, "")));
-        i++;
-        while (i < lines.length && lines[i].trim() && !isList(lines[i]) && /^\s{2,}/.test(lines[i])) {
-          items[items.length - 1] += "<br>" + inline(lines[i].trim());
-          i++;
-        }
-      }
-      const tag = ordered ? "ol" : "ul";
-      out.push(`<${tag}>${items.map((it) => `<li>${it}</li>`).join("")}</${tag}>`);
-      continue;
-    }
-    const para = [];
-    while (i < lines.length && lines[i].trim() && !isList(lines[i]) &&
-           !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))) {
-      para.push(inline(lines[i]));
-      i++;
-    }
-    out.push(`<p>${para.join("<br>")}</p>`);
-  }
-  return out.join("").replace(/\u0000(\d+)\u0000/g, (_, n) => stash[+n]);
-}
-
-const mdInline = (src) => { const h = md(src); return /^<p>[\s\S]*<\/p>$/.test(h) && h.indexOf("<p>", 1) < 0 ? h.slice(3, -4) : h; };
+// le rendu Markdown est dans markdown.js (markdown-it, Prism) ; les formules restent celles de tex() ci-dessus
+const { md, mdInline } = (typeof window !== "undefined" && window.CQMarkdown ? window.CQMarkdown : require("./markdown.js")).create({ tex });
 const mdEl = (src, cls = "md") => el("div", { class: cls, html: md(src) });
 
 // ------------------------------------------------------------------ libellés dans la langue du quiz

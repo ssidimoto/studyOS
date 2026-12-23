@@ -192,7 +192,7 @@ r = sheet("## A\n$$ unfinished\n\n## B\ntext\n## C\n$$y$$");
 assert.deepStrictEqual(r.toc.map((t) => t.text), ["A", "B", "C"]);
 r = sheet("$$\nx\n```\ncode\n```\n## B");                                          // clôture de code avant la fermeture : pas un bloc de formule
 assert.deepStrictEqual(r.toc.map((t) => t.text), ["B"]);
-assert.ok(r.html.includes('<pre class="cs-code"><code>code</code></pre>'), r.html);
+assert.ok(r.html.includes('<pre class="md-code cs-code"><code>code</code></pre>'), r.html);
 // un bloc refermé reste un seul bloc, même avec une ligne vide dedans ; un `$$` fermé plus loin ne compte qu'une fois
 r = sheet("## A\n$$\na\n\nb\n$$\n## B");
 assert.deepStrictEqual(r.toc.map((t) => t.text), ["A", "B"]);
@@ -206,11 +206,11 @@ assert.strictEqual((r.html.match(/class="tex"|class="katex"/g) || []).length, 1,
 r = sheet("| a | b |\n| --- | --- |\n| 1 | 2 |\n\n$$\nx = 1\n$$\n\n```\n<b>raw</b>\n```");
 assert.ok(r.html.includes("<table>"));
 assert.ok(r.html.includes("math-display") || r.html.includes("tex"));
-assert.ok(r.html.includes('<pre class="cs-code"><code>&lt;b&gt;raw&lt;/b&gt;</code></pre>'));
+assert.ok(r.html.includes('<pre class="md-code cs-code"><code>&lt;b&gt;raw&lt;/b&gt;</code></pre>'));
 
 // XSS : rien de ce que contient la feuille n'est injecté tel quel
 r = sheet('## <img src=x onerror=alert(1)>\n- <script>alert(1)</script> [x](javascript:alert(1))\n<iframe src="//evil"></iframe>\n```\n<script>x</script>\n```');
-assert.ok(!/<(?:img|script|iframe)\b/i.test(r.html.replace(/<pre class="cs-code">[\s\S]*<\/pre>/, "")), r.html);
+assert.ok(!/<(?:img|script|iframe)\b/i.test(r.html.replace(/<pre class="md-code cs-code">[\s\S]*<\/pre>/, "")), r.html);
 assert.ok(!/<script/i.test(r.html), r.html);
 assert.ok(!/onerror=/.test(r.html.replace(/&lt;[^]*?&gt;/g, "")), r.html);
 assert.ok(!r.toc.some((t) => /<img/.test(t.html)));
@@ -231,7 +231,7 @@ sheet("a | b\n" + sp + "---" + sp + "|" + sp + "x");
 sheet("a | b\n---" + sp + "x");
 assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
 assert.ok(app.md("| a | b |\n|:---|---:|\n| 1 | 2 |").includes("<table>"));
-assert.ok(app.md("a | b\n---|").includes("<table>") && !app.md("a | b\n--|").includes("<table>"));      // trois tirets au moins
+assert.ok(app.md("a | b\n---|---").includes("<table>") && app.md("a | b\n--|--").includes("<table>"));     // norme (et Obsidian) : deux suffisent
 
 // vide
 assert.deepStrictEqual(sheet(""), { html: "", toc: [] });

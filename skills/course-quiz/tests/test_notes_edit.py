@@ -11,13 +11,10 @@ SKILL = Path(__file__).resolve().parent.parent
 ASSETS = SKILL / "assets"
 NODE = shutil.which("node")
 
-# md() et ses voisins sont pris dans app.js ; le texte affiché = le HTML sans balises, entités décodées, formules → \u0002
+# md() et mdInline sont ceux de markdown.js (tex = le repli sans KaTeX d'app.js) ; texte affiché = HTML sans balises, formules → \u0002
 PRELUDE = r"""
-const fs = require('fs');
-const app = fs.readFileSync('assets/app.js', 'utf8');
-const cut = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
-const {md, mdInline, esc} = new Function(cut('const esc = ', '\n') + '\n' + cut('function tex(', '\n}\n') + '\n}\n'
-  + cut('function md(src)', '\nconst mdEl') + '\nreturn {md, mdInline, esc};')();
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const {md, mdInline} = require('./assets/markdown.js').create({tex: (t) => `<code class="tex">${esc(t)}</code>`});
 const n = require('./assets/notes.js'), sh = require('./assets/cheatsheet.js');
 const shown = (src) => sh.sheetToHtml(src, {md, mdInline, esc}).html.replace(/<code class="tex">[\s\S]*?<\/code>/g, '\u0002')
   .replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, '');
