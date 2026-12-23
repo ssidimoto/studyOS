@@ -80,6 +80,8 @@ const nQuestions = (n) => `${n} question${n === 1 ? "" : "s"}`;
 const nQuiz = (n) => `${n} ${n === 1 ? "quiz" : "quizzes"}`;
 const ptsLabel = (x) => `${fmt(x)} ${Number(x) === 1 ? "pt" : "pts"}`;
 
+const CHAT_ICON = '<svg class="chat-ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v11H10l-5 4v-4H4z"/></svg>';
+
 // ------------------------------------------------------------------ mini-Markdown (sous-ensemble autorisé par question-design.md)
 
 function tex(src, display) {
@@ -556,7 +558,10 @@ function renderSide(cur = CUR) {
   };
   const nodes = [
     el("a", { class: "brand", href: "/" }, "course", el("em", {}, "·"), "quiz"),
-    el("a", { class: `nav-home${cur.home ? " on" : ""}`, href: "/", "aria-current": cur.home ? "page" : null }, "⌂ Home"),
+    el("div", { class: "nav-row" },
+      el("a", { class: `nav-home${cur.home ? " on" : ""}`, href: "/", "aria-current": cur.home ? "page" : null }, "⌂ Home"),
+      el("button", { class: "side-chat", type: "button", title: "Chat with Claude about the whole app  [ Ctrl+K ]", "aria-label": "Chat with Claude",
+        html: CHAT_ICON, onclick: () => CQ.emit("chat:open", { context: { kind: "general" } }) })),
   ];
   let sem = null;
   const active = activeCourses();
@@ -596,8 +601,6 @@ function renderSide(cur = CUR) {
   if (!active.length) nodes.push(el("p", { class: "side-empty" }, NAV.courses.length ? "All courses are archived." : "No courses yet."));
   const arch = NAV.courses.filter((c) => NAV.archived.has(c.slug));
   nodes.push(el("div", { class: "side-foot" },
-    el("button", { class: "side-btn side-chat", type: "button", title: "Ask Claude about any course, quiz or note",
-      onclick: () => CQ.emit("chat:open", { context: { kind: "general" } }) }, "💬 Chat with Claude"),
     el("button", { class: "side-btn", type: "button", "aria-expanded": String(showArchived),
       onclick: () => { showArchived = !showArchived; renderSide(cur); } }, "🗄 Archived", el("small", {}, String(arch.length))),
     showArchived ? el("div", { class: "arch-list" }, arch.length
@@ -862,7 +865,9 @@ function courseHead(c, tab) {
       CQ.notes || CQ.material ? el("nav", { class: "pills pills-front", "aria-label": "Notes and course material" },
         CQ.notes ? el("a", { class: "nt-tabnew", title: "Notes and cheat sheet of this course", ...pressable(() => CQ.notes.open({ slug: c.slug })) },
           "Notes", el("small", { "data-notes-count": c.slug }, String(notesCount(c)))) : null,
-        CQ.material ? el("a", { title: "Slides of this course", ...pressable(() => CQ.material.open({ slug: c.slug })) }, "Course material") : null) : null),
+        CQ.material ? el("a", { title: "Slides of this course", ...pressable(() => CQ.material.open({ slug: c.slug })) }, "Course material") : null) : null,
+      CQ.chat ? el("button", { class: "course-chat", type: "button", title: "Chat about this course", "aria-label": "Chat about this course",
+        html: CHAT_ICON, onclick: () => CQ.emit("chat:course", { slug: c.slug }) }) : null),
   ].filter(Boolean);
 }
 

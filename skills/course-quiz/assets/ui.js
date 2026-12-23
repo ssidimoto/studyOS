@@ -354,6 +354,7 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
     const veto = (reason) => { try { return typeof canClose === "function" && canClose(reason) === false; } catch (err) { console.error("course-quiz: modal canClose failed", err); return false; } };
     function onKey(e) {
       if (!top()) return;
+      if (e.target instanceof Element && e.target.closest("#drawer")) return;     // on écrit dans le chat, à côté de la fenêtre
       if (openMenu || document.querySelector(".cq-float")) return;   // un menu ou un panneau flottant ouvert au-dessus gère lui-même Échap et Tab
       if (e.key === "Escape") {
         if (veto("escape")) return;                  // la fenêtre a quelque chose à régler d'abord (champ en cours, texte non enregistré…)
@@ -368,7 +369,7 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
       else if (!dialog.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
     }
     function onFocusIn(e) {
-      if (top() && !dialog.contains(e.target) && !(e.target instanceof Element && e.target.closest(".cq-menu, .cq-float"))) {
+      if (top() && !dialog.contains(e.target) && !(e.target instanceof Element && e.target.closest(".cq-menu, .cq-float, #drawer"))) {
         (focusables(dialog)[0] || dialog).focus();
       }
     }
@@ -388,6 +389,50 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
     start.focus({ preventScroll: true });
     return api;
   }
+
+  /** Fenêtre réglable : largeur par le bord gauche ou droit (elle reste centrée), plein écran, et plein onglet quand l'adresse
+   *  porte ?window=… (« Open in new tab »). `key` : largeur gardée ; `narrowAt` : sous cette largeur, classe cq-narrow. */
+  function frame(modal, { key, narrowAt = 0, onNarrow = null, onResize = null } = {}) {
+    const dialog = modal.dialog, MIN = 420, store = `course-quiz:width:${key}`;
+    const read = () => { try { return Number(window.localStorage.getItem(store)) || 0; } catch (_) { return 0; } };
+    const write = (w) => { try { if (w) window.localStorage.setItem(store, String(w)); else window.localStorage.removeItem(store); } catch (_) { /* largeur de cette fenêtre seulement */ } };
+    const apply = (w) => { dialog.style.width = w ? `min(${w}px, 100%)` : ""; };
+    dialog.classList.add("cq-frame");
+    for (const side of ["w", "e"]) {
+      const h = document.createElement("div");
+      h.className = "cq-grip"; h.dataset.side = side; h.title = "Drag to resize · double-click to reset";
+      h.addEventListener("dblclick", () => { write(0); apply(0); });
+      h.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        h.setPointerCapture(e.pointerId);
+        const x = e.clientX, start = dialog.offsetWidth;
+        let w = 0;
+        if (onResize) onResize();
+        const move = (ev) => {
+          const dx = ev.clientX - x;
+          if (!w && Math.abs(dx) < 3) return;
+          const box = getComputedStyle(modal.el);            // la place restante à côté du chat ouvert
+          w = Math.round(clamp(start + (side === "e" ? 2 : -2) * dx, MIN, modal.el.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight)));
+          apply(w);
+        };
+        const up = () => { h.removeEventListener("pointermove", move); h.removeEventListener("lostpointercapture", up); if (w) write(w); };
+        h.addEventListener("pointermove", move);
+        h.addEventListener("lostpointercapture", up);
+      });
+      dialog.append(h);
+    }
+    apply(read());
+    let was = null;
+    const check = () => { const now = dialog.offsetWidth < narrowAt; if (now !== was) { was = now; dialog.classList.toggle("cq-narrow", now); if (onNarrow) onNarrow(now); } };
+    if (narrowAt) { check(); if (typeof ResizeObserver === "function") new ResizeObserver(check).observe(dialog); }
+    const isFull = () => dialog.classList.contains("cq-full");
+    const setFull = (on) => { dialog.classList.toggle("cq-full", on); modal.el.classList.toggle("cq-full-veil", on); };
+    const alone = standalone();
+    if (alone) { setFull(true); modal.el.classList.add("cq-standalone"); }
+    return { isFull, setFull, standalone: alone, isNarrow: () => dialog.offsetWidth < narrowAt };
+  }
+  const standalone = () => new URLSearchParams(window.location.search).get("window");
 
   /** Demande de confirmation → Promise<boolean> (Échap, clic sur le fond et « Cancel » = false). Si `danger`, le focus
    *  initial est sur « Cancel ». `onConfirm` (facultatif, peut renvoyer une promesse) : l'action elle-même, lancée par le bouton de
@@ -415,5 +460,5 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
   }
 
   document.addEventListener("contextmenu", onContextMenu);
-  CQ.ui = { menu, closeMenu, closeAll, modal, confirm: confirmDialog, copy, contextMenu: { register }, placeMenu, mergeItems, decideMenu };
+  CQ.ui = { menu, closeMenu, closeAll, modal, confirm: confirmDialog, copy, contextMenu: { register }, frame, standalone, placeMenu, mergeItems, decideMenu };
 })();

@@ -525,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
     def api_get(self, parts):
         if parts == ["ping"]:
             info = {"app": APP, "schema": ql.SCHEMA_VERSION, "root": str(self.root), "api": API_VERSION,
-                    "features": FEATURES, "user": display_name()}
+                    "features": FEATURES, "chat_caps": ["scope", "edit"], "user": display_name()}
             broken = broken_modules()
             if broken:                                   # module d'API qui n'importe pas : {nom: message}
                 info["broken_modules"] = broken

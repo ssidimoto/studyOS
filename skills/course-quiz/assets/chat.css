@@ -205,3 +205,31 @@
   .drawer, #chat-toggle, .chat-q-btn { display: none !important; }
   body.chat-open .main { margin: 0; }
 }
+
+/* ---------------------------------------------------------------- boutons d'ouverture */
+.nav-row { display: flex; align-items: center; gap: 4px; }
+.nav-row .nav-home { flex: 1; }
+.side-chat, .course-chat { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; padding: 0; border: 0; border-radius: 8px; background: transparent; cursor: pointer; }
+.side-chat { color: var(--side-accent); }
+.side-chat:hover { background: var(--side-hi); }
+.course-chat { color: var(--faint); margin-bottom: 22px; }
+.course-chat:hover { background: var(--soft); color: var(--ink); }
+.chat-ic { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
+
+/* le tiroir passe au-dessus des fenêtres (Notes, Course material), qui se serrent à sa gauche */
+.drawer { z-index: 65; }
+@media (min-width: 641px) { body.chat-open .cq-overlay { padding-right: calc(var(--chat-w) + 16px); } body.chat-open .cq-overlay.cq-full-veil { padding-right: var(--chat-w); } }
+
+.chat-chip-x { width: 22px; height: 22px; padding: 0; margin-left: -4px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; line-height: 1; }
+.chat-chip-x:hover { background: var(--context); color: var(--text); }
+.chat-scope { font-size: .75rem; color: var(--muted); }
+.chat-suggest { display: flex; gap: 6px; overflow-x: auto; padding: .5rem .9rem 0; flex: none; }
+.chat-suggest .btn { flex: none; }
+.chat-save { align-self: flex-start; margin-top: .35rem; }
+.chat-edit { margin-top: .5rem; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; font-size: .85rem; }
+.chat-edit-head { padding: .4rem .7rem; background: var(--context); font-weight: 700; }
+.chat-edit-diff { padding: .5rem .7rem; font: 12.5px/1.5 ui-monospace, "SFMono-Regular", Menlo, monospace; max-height: 240px; overflow: auto; }
+.chat-edit-diff div { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1px 4px; border-radius: 4px; }
+.chat-edit-diff .del { background: var(--red-soft); text-decoration: line-through; }
+.chat-edit-diff .add { background: var(--accent-soft); }
+.chat-edit-foot { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; padding: .45rem .7rem; border-top: 1px solid var(--line); }

@@ -4,6 +4,39 @@
    Aucune insertion HTML non échappée : md() (sous-ensemble sûr) pour les réponses de Claude, textContent ailleurs. */
 
 (() => {
+  // ---------------------------------------------------------------- propositions de modification de note (fonctions pures)
+
+  /** Réponse de Claude → {text (sans les blocs <cq-edit>, même pas encore refermés), proposals}. */
+  function extractEdits(raw) {
+    const proposals = [];
+    const text = String(raw || "").replace(/<cq-edit>([\s\S]*?)<\/cq-edit>/g, (_, body) => {
+      try {
+        const p = JSON.parse(body.trim());
+        if (p && ["replace", "append", "create"].includes(p.op) && typeof p.new === "string" && p.new.trim()
+          && (p.op !== "replace" || (typeof p.old === "string" && p.old))) proposals.push(p);
+      } catch (_) { /* bloc illisible : ni carte ni texte brut */ }
+      return "";
+    }).replace(/<cq-edit>[\s\S]*$/, "").replace(/<(c(q(-(e(d(it?)?)?)?)?)?)?$/, "").trim();
+    return { text, proposals };
+  }
+
+  /** Markdown d'une note + proposition → {state: "ready", markdown} | {state: "applied"} | {state: "stale", why}. */
+  function applyEdit(markdown, p) {
+    const md = String(markdown || "").replace(/\r\n?/g, "\n");
+    if (p.op === "append") {
+      const add = p.new.trim();
+      if (`\n${md}\n`.includes(`\n${add}\n`)) return { state: "applied" };
+      return { state: "ready", markdown: md.trim() ? `${md.replace(/\n+$/, "")}\n${add}\n` : `${add}\n` };
+    }
+    const at = md.indexOf(p.old);
+    // « new » contient souvent « old » (une ligne complétée) : on regarde d'abord si c'est déjà fait
+    if (md.includes(p.new) && (at < 0 || p.new.includes(p.old))) return { state: "applied" };
+    if (at < 0) return { state: "stale", why: "the text to replace is no longer in the note" };
+    if (md.indexOf(p.old, at + 1) >= 0) return { state: "stale", why: "the text to replace appears more than once" };
+    return { state: "ready", markdown: md.slice(0, at) + p.new + md.slice(at + p.old.length) };
+  }
+
+  if (typeof module !== "undefined") module.exports = { extractEdits, applyEdit };
   if (typeof window === "undefined" || typeof document === "undefined" || !window.CQ) return;
   const CQ = window.CQ;
   const { el, md, toast, dateFr } = CQ.h;
@@ -13,8 +46,6 @@
   const SESSION_KEY = "course-quiz:chat";
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const HASH_RE = /^#chat(?:=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?$/;
-  const HINT_PROMPT = (id) => `Give me a hint for question ${id}, without giving me the answer.`;
-  const DISCUSS_PROMPT = (id) => `Explain question ${id} to me: where did I go wrong?`;
   const REFUSED = "During a quiz, only the hint conversations of this quiz are available.";
   const UNAVAILABLE = "Claude Code was not found on this machine: install the \"claude\" CLI (Claude Code), "
     + "check that it is in the server's PATH, then restart course-quiz.";
@@ -54,8 +85,10 @@
     sending: false,
     polling: false,
     pollT: 0,
-    pendingQid: null,              // question_id joint au prochain envoi (boutons Indice / Discuter)
-    hintQid: null,                 // dernière question visée dans la conversation d'indices ouverte
+    qid: null,                     // exercice joint aux messages (pastille au-dessus du fil ; × le retire)
+    pendingClick: null,            // bouton Indice / Discuter cliqué, pas encore envoyé (compte des indices)
+    listCourse: null,              // « Past conversations » d'un chat de cours : celles de ce cours seulement
+    caps: [],                      // ce que le serveur sait faire (GET /api/ping → chat_caps)
     lastPrefill: "",
     pollPaused: false,             // sondage suspendu (tiroir fermé)
     pollFails: 0,                  // échecs consécutifs du sondage
@@ -293,14 +326,18 @@
     D.toggle.addEventListener("click", () => (S.open ? close() : open()));
 
     const icon = (text, label, onclick) => el("button", { class: "chat-icon", type: "button", title: label, "aria-label": label, onclick }, text);
-    D.back = icon("←", "Conversation list", () => showList());
+    D.back = icon("🕘", "Past conversations", () => showList(scopeCourse()));
     D.title = el("h2", { class: "chat-title" }, "Conversations");
     D.model = el("span", { class: "chat-model", title: "Model used by Claude Code" }, "Sonnet");
     D.add = icon("+", "New conversation", () => newChat());
     D.close = icon("✕", "Close (Esc)", () => close());
     D.chip = el("span", { class: "chat-chip", title: "Conversation topic" });
+    D.chipX = el("button", { class: "chat-chip-x", type: "button", hidden: true, title: "Don't reference this exercise", "aria-label": "Stop referencing this exercise",
+      onclick: () => { S.qid = null; S.pendingClick = null; renderHeader(); focusInput(); } }, "✕");
+    D.scope = el("span", { class: "chat-scope", hidden: true });
+    D.suggest = el("div", { class: "chat-suggest", hidden: true });
     D.hintNote = el("span", { class: "chat-hint-note" }, "💡 Hint mode: Claude does not give the answers");
-    D.ctx = el("div", { class: "chat-ctx" }, D.chip, D.hintNote);
+    D.ctx = el("div", { class: "chat-ctx" }, D.chip, D.chipX, D.scope, D.hintNote);
     D.banner = el("div", { class: "chat-banner", role: "alert", hidden: true });
     D.list = el("div", { class: "chat-list" });
     D.log = el("div", { class: "chat-log", hidden: true });
@@ -322,7 +359,7 @@
     D.live = el("div", { class: "chat-sr", "aria-live": "polite" });
     D.drawer.replaceChildren(
       el("header", { class: "chat-head" }, D.back, D.title, D.model, D.add, D.close),
-      D.ctx, D.banner, D.body, D.form, D.live);
+      D.ctx, D.banner, D.body, D.suggest, D.form, D.live);
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && S.open && !e.defaultPrevented) close();
@@ -451,7 +488,32 @@
     D.banner.hidden = !text;
   }
 
+  const currentContext = () => (S.view === "chat" ? (S.chat ? S.chat.context : S.draft) : null);
+  /** Clé du cours de la conversation affichée (null : chat général ou liste). */
+  function scopeCourse() {
+    const c = currentContext();
+    if (!c || c.kind === "general") return null;
+    const qid = c.quiz_id || (c.attempt_id ? quizOfAttempt(c.attempt_id) : null);
+    const f = qid ? findQuiz(qid) : null;
+    return c.course_key || (f && f.course.key) || null;
+  }
+
+  const SUGGEST = {
+    general: ["What should I revise first?", "Which quizzes are unfinished?"],
+    course: ["Summarise my notes for this course", "What are my weak topics?", "Which slides should I reread?"],
+    attempt: ["Where did I go wrong?", "What should I revise from these mistakes?"],
+    hint: ["Give me a hint", "Which part of my notes should I reread?"],
+  };
+  function renderSuggest() {
+    const c = currentContext();
+    const rows = c ? SUGGEST[c.kind === "question" ? "attempt" : c.kind === "theme" || c.kind === "quiz" ? "course" : c.kind] : null;
+    D.suggest.hidden = !rows;
+    D.suggest.replaceChildren(...(rows || []).map((q) => el("button", { class: "btn small ghost", type: "button",
+      onclick: () => { if (S.stream || S.sending || S.polling || !S.available) return; D.input.value = q; submit(); } }, q)));
+  }
+
   function render() {
+    renderSuggest();
     renderHeader();
     updateCompose();
   }
@@ -469,7 +531,12 @@
     const addLabel = isTake() ? "New hint conversation" : "New conversation";
     D.add.title = addLabel;
     D.add.setAttribute("aria-label", addLabel);
-    D.chip.textContent = contextLabel(ctx);
+    const about = inChat && !loading && S.qid && ["hint", "attempt", "question"].includes(ctx.kind) ? S.qid : null;
+    D.chip.textContent = contextLabel(about ? { ...ctx, kind: "question", question_id: about } : ctx.kind === "question" ? { ...ctx, kind: "attempt" } : ctx);
+    D.chipX.hidden = !about;
+    D.chip.classList.toggle("chat-chip-about", !!about);
+    D.scope.hidden = !inChat || loading || !S.caps.includes("scope");
+    D.scope.textContent = ctx.kind === "general" ? "🌐 Whole app" : "🔒 This course only";
     // pas de classe « hint » nue : style.css la réserve aux consignes des questions (italique, marges)
     D.chip.classList.toggle("chat-hint", hint);
     D.chip.hidden = !inChat || loading;
@@ -526,11 +593,12 @@
     stopPoll();
     S.chat = null;
     S.draft = null;
-    S.pendingQid = null;
-    S.hintQid = null;
+    S.qid = null;
+    S.pendingClick = null;
   }
 
-  async function showList() {
+  async function showList(course = null) {
+    S.listCourse = course;
     leaveChat();
     const token = ++S.nav;
     S.view = "list";
@@ -542,7 +610,7 @@
     let chats;
     try {
       await loadIndex();
-      chats = await fetchChats({}, S.showArchived);
+      chats = await fetchChats(S.listCourse ? { course: S.listCourse } : {}, S.showArchived);
     } catch (err) {
       if (token !== S.nav) return;
       D.list.replaceChildren(listNewButton(), el("p", { class: "chat-notice error" }, `Could not load the conversations: ${err.message}.`));
@@ -619,7 +687,7 @@
       }
       nodes.push(sec);
     }
-    nodes.push(el("button", { class: "chat-link", type: "button", onclick: () => { S.showArchived = !S.showArchived; showList(); } },
+    nodes.push(el("button", { class: "chat-link", type: "button", onclick: () => { S.showArchived = !S.showArchived; showList(S.listCourse); } },
       S.showArchived ? "Hide archived" : "Show archived"));
     D.list.replaceChildren(...nodes);
   }
@@ -652,7 +720,7 @@
       return;
     }
     toast(flag ? "Conversation archived." : "Conversation restored.");
-    if (S.view === "list") showList();
+    if (S.view === "list") showList(S.listCourse);
   }
 
   async function openChat(id, known, { quiet = false } = {}) {
@@ -683,7 +751,7 @@
       return false;
     }
     S.chat = meta;
-    S.hintQid = meta.mode === "hint" && typeof meta.last_question_id === "string" ? meta.last_question_id : null;
+    S.qid = meta.mode === "hint" && typeof meta.last_question_id === "string" ? meta.last_question_id : (meta.context || {}).kind === "question" ? meta.context.question_id : null;
     save();
     render();
     renderHistory(Array.isArray(r.data.messages) ? r.data.messages : [], r.data.transcript);
@@ -705,7 +773,8 @@
   }
 
   function newChat() {
-    openDraft(defaultContext());
+    const cur = normContext(currentContext());
+    openDraft(!isTake() && cur && cur.kind !== "question" ? cur : defaultContext());
     focusInput();
   }
 
@@ -731,11 +800,11 @@
       if (S.view !== "chat") return;
     }
     if (prompt) prefill(prompt);
-    if (qid) S.pendingQid = String(qid);
+    if (qid) { S.qid = S.pendingClick = String(qid); renderHeader(); }
     focusInput();
   }
 
-  const openHint = (qid) => openContext(hintContext(), qid ? HINT_PROMPT(qid) : null, qid);
+  const openHint = (qid) => openContext(hintContext(), null, qid);
 
   function prefill(text) {
     const cur = D.input.value.trim();
@@ -756,7 +825,7 @@
     return el("div", { class: `chat-intro${hint ? ` chat-hint ${partClass(context.part)}` : ""}` },
       hint
         ? "Ask for a hint on a question: Claude points you in the right direction (a reminder of a notion, a question, a section of the notes to reread) without ever giving you the answer or confirming an option."
-        : "Ask Claude your question. It can read your quizzes, your results and your notes, without changing anything. The conversation is saved in Claude Code: it remembers the previous messages.");
+        : "Ask Claude your question. It can read your quizzes, your results and your notes. It can suggest a change to a note, which is only made if you click Apply. The conversation is saved in Claude Code: it remembers the previous messages.");
   }
 
   const notice = (kind, text) => el("div", { class: `chat-notice ${kind}`, role: kind === "error" ? "alert" : null }, text);
@@ -799,9 +868,11 @@
     for (const t of Array.isArray(tools) ? tools : []) addTool(toolsBox, t);
     toolsBox.hidden = !toolsBox.childElementCount;
     const bubble = el("div", { class: "chat-bubble md", title: at ? dateFr(at) : null });
-    if (text) bubble.innerHTML = md(text);  // md() échappe tout sauf son sous-ensemble
-    bubble.hidden = !text;                  // tour interrompu après un outil : pas de rectangle vide
+    const shown = extractEdits(text);
+    if (shown.text) bubble.innerHTML = md(shown.text);  // md() échappe tout sauf son sous-ensemble
+    bubble.hidden = !shown.text;            // tour interrompu après un outil : pas de rectangle vide
     const node = el("div", { class: "chat-msg chat-assistant" }, el("div", { class: "chat-who" }, "Claude"), toolsBox, bubble);
+    decorate(node, text);
     return { node, toolsBox, bubble };
   }
 
@@ -823,6 +894,110 @@
         el("span", { class: "chat-tool-count" })));
     }
     box.hidden = false;
+  }
+
+  const notesUrl = (slug, tail = "") => `/api/courses/${encodeURIComponent(slug)}/notes${tail}`;
+  const navCourses = () => ((CQ.nav && CQ.nav.get && CQ.nav.get()) || {}).courses || [];
+  /** Cours d'une proposition : celui de la conversation ; dans le chat général, celui que Claude nomme, s'il existe. */
+  function courseFor(named) {
+    const key = scopeCourse();
+    if (key) return navCourses().find((c) => c.key === key) || null;
+    const n = String(named || "").toLowerCase();
+    return navCourses().find((c) => [c.key, c.slug, c.name].some((x) => String(x || "").toLowerCase() === n)) || null;
+  }
+
+  function decorate(node, text) {
+    node.querySelectorAll(".chat-edit, .chat-save").forEach((x) => x.remove());
+    const ctx = currentContext();
+    if (!ctx || ctx.kind === "hint") return;
+    const { text: shown, proposals } = extractEdits(text);
+    if (S.caps.includes("edit")) for (const p of proposals) node.append(editCard(p));
+    if (shown && CQ.notes && CQ.notes.save) {
+      node.append(el("button", { class: "btn small ghost chat-save", type: "button", onclick: (e) => saveReply(e.currentTarget, shown) }, "＋ Save to a note"));
+    }
+  }
+
+  function saveReply(button, text) {
+    const r = button.getBoundingClientRect();
+    const to = (course) => CQ.notes.save({ slug: course.slug, name: course.name, text }, r.left, r.bottom + 6);
+    const key = scopeCourse();
+    if (key) { const c = navCourses().find((x) => x.key === key); if (c) to(c); return; }
+    CQ.ui.menu(r.left, r.bottom + 6, navCourses().map((c) => ({ label: c.name, onSelect: () => setTimeout(() => to(c), 0) })), { label: "Which course?" });
+  }
+
+  function editCard(p) {
+    const course = courseFor(p.course);
+    const head = el("div", { class: "chat-edit-head" }, "Suggested change");
+    const diff = el("div", { class: "chat-edit-diff" },
+      p.op === "replace" ? el("div", { class: "del" }, p.old) : null, el("div", { class: "add" }, p.new));
+    const foot = el("div", { class: "chat-edit-foot" });
+    const card = el("div", { class: "chat-edit" }, head, diff, foot);
+    const say = (t, kind = "muted") => foot.replaceChildren(el("span", { class: kind }, t));
+    const button = (label, cls, fn) => el("button", { type: "button", class: `btn small ${cls}`, onclick: fn }, label);
+    if (!course) { say("Unknown course: nothing can be changed."); return card; }
+
+    /** La note visée, relue à chaque fois (jamais celle d'il y a une minute). */
+    async function find() {
+      const r = await req("GET", notesUrl(course.slug));
+      if (!r.ok) throw new Error(errorText(r));
+      const notes = (r.data && r.data.notes) || [];
+      return p.op === "create" ? notes.find((n) => n.title === (p.title || "Untitled note") && n.markdown.trim() === p.new.trim()) || null
+        : notes.find((n) => n.id === p.note) || null;
+    }
+    async function refresh() {
+      try {
+        const note = await find();
+        head.textContent = `${course.name} · ${p.op === "create" ? `New note “${p.title || "Untitled note"}”` : note ? note.title : "unknown note"}`;
+        if (p.op === "create") { if (note) say("✓ In your notes", "ok"); else ready(); return; }
+        if (!note) { say("This note does not exist any more."); return; }
+        const next = applyEdit(note.markdown, p);
+        if (next.state === "applied") say("✓ Applied", "ok");
+        else if (next.state === "stale") say(`Can't apply: ${next.why}.`);
+        else ready();
+      } catch (err) { say(`Could not read the notes: ${err.message}`); }
+    }
+    function ready() {
+      foot.replaceChildren(button("Apply", "solid", apply), button("Discard", "ghost", () => say("Discarded, nothing changed")));
+    }
+    const changed = () => CQ.emit("notes:changed", { slug: course.slug });
+    async function apply() {
+      say("Applying…");
+      try {
+        if (p.op === "create") {
+          const r = await req("POST", notesUrl(course.slug), { title: p.title || "Untitled note", markdown: p.new, tags: [] });
+          if (!r.ok) throw new Error(errorText(r));
+          changed();
+          done(async () => req("DELETE", notesUrl(course.slug, `/${r.data.id}`)));
+          return;
+        }
+        const note = await find();
+        if (!note) throw new Error("this note does not exist any more");
+        if (CQ.notes && CQ.notes.hasDraft && CQ.notes.hasDraft(course.slug, note.id)) {
+          toast("Save or cancel your own edit of this note first.", true);
+          ready();
+          return;
+        }
+        const next = applyEdit(note.markdown, p);
+        if (next.state !== "ready") { refresh(); return; }
+        const r = await req("PUT", notesUrl(course.slug, `/${note.id}`), { markdown: next.markdown, revision: note.revision });
+        if (!r.ok) throw new Error(r.status === 409 ? "the note changed meanwhile, try again" : errorText(r));
+        changed();
+        done(async () => req("PUT", notesUrl(course.slug, `/${note.id}`), { markdown: note.markdown, revision: r.data.revision }));
+      } catch (err) {
+        foot.replaceChildren(el("span", { class: "ko" }, `Not applied: ${err.message}.`), button("Retry", "ghost", apply));
+      }
+    }
+    function done(undo) {
+      foot.replaceChildren(el("span", { class: "ok" }, "✓ Applied"), button("Undo", "ghost", async () => {
+        const r = await undo();
+        if (!r.ok) { say(r.status === 409 ? "Can't undo: the note changed since." : `Can't undo: ${errorText(r)}`); return; }
+        changed();
+        refresh();
+      }));
+    }
+    say("Checking the note…");
+    refresh();
+    return card;
   }
 
   const typing = () => el("span", { class: "chat-typing", role: "img", "aria-label": "Claude is writing" }, el("span"), el("span"), el("span"));
@@ -863,12 +1038,14 @@
     // question visée par ce tour, dans l'ordre du serveur (chat_store._hint_question) : bouton 💡 Indice / 💬 Discuter,
     // puis mention dans le message (« et pour la b2 ? »), puis tour précédent. Seul le clic sur un bouton compte
     // comme un indice demandé (`clicked`, consommé ici : un clic = au plus un indice, rendu si l'envoi échoue).
-    const clicked = S.pendingQid;
-    S.pendingQid = null;
-    const qid = clicked || (meta.mode === "hint" ? mentionedQid(text, normPart((meta.context || {}).part)) || S.hintQid : null);
+    const clicked = S.pendingClick;
+    S.pendingClick = null;
+    const about = ["hint", "attempt", "question"].includes((meta.context || {}).kind);
+    const qid = clicked || (meta.mode === "hint" ? mentionedQid(text, normPart((meta.context || {}).part)) || S.qid : about ? S.qid : null);
     const page = CQ.page || S.page;
     const body = { text };
-    if (page && page.name) body.page = { name: page.name, ctx: { ...(page.ctx || {}), ...(qid ? { question_id: qid } : {}) } };
+    // question_id: null est explicite (exercice retiré par ×) : le serveur n'en reprend pas un ancien
+    if (page && page.name) body.page = { name: page.name, ctx: { ...(page.ctx || {}), ...(about ? { question_id: qid || null } : {}) } };
 
     D.log.querySelector(".chat-intro")?.remove();
     const userNode = userMsg(text, null);
@@ -906,7 +1083,8 @@
     }
 
     if (qid && meta.mode === "hint") {
-      S.hintQid = qid;                                 // les messages de suivi visent encore cette question
+      S.qid = qid;                                     // les messages de suivi visent encore cette question
+      renderHeader();
       // `hints` ne compte que les indices demandés par le bouton 💡 : « merci ! », « reformule ? » ou
       // « et pour la b2 ? » gardent le contexte côté serveur sans gonfler le compteur de la tentative
       if (clicked && isTake()) CQ.emit("hint:used", { quiz_id: S.page.ctx.quiz_id, part: normPart(S.page.ctx.part), qid: clicked });
@@ -947,7 +1125,7 @@
     userNode.classList.add("chat-failed");
     userNode.title = "Message not sent";
     S.stream = null;
-    if (clicked && !S.pendingQid) S.pendingQid = clicked;   // message non parti : le clic compte au prochain envoi
+    if (clicked && !S.pendingClick) S.pendingClick = clicked;   // message non parti : le clic compte au prochain envoi
     addNotice("error", httpError(status, data));
     if (!D.input.value.trim()) {                       // on rend le texte pour pouvoir réessayer
       D.input.value = text;
@@ -1019,12 +1197,14 @@
   function draw(st, final) {
     const stick = nearBottom();
     const b = st.a.bubble;
-    if (st.text) b.innerHTML = md(st.text);
+    const shown = extractEdits(st.text).text;
+    if (shown) b.innerHTML = md(shown);
     else if (!final && !b.querySelector(".chat-typing")) b.replaceChildren(typing());
     else if (final) b.replaceChildren();
     b.classList.toggle("chat-streaming", !final);
-    b.hidden = final && !st.text;
+    b.hidden = final && !shown;
     if (final && !st.text && !st.a.toolsBox.childElementCount) st.a.node.remove();
+    if (final && st.text) decorate(st.a.node, st.text);
     if (stick) scrollBottom();
   }
 
@@ -1152,6 +1332,9 @@
     pageContext(S.page).then((c) => {
       if (seq !== S.pageSeq || !c) return;
       S.pageCtx = c;
+      // un chat de cours ouvert suit la page : sur un autre cours, celui de cet autre cours
+      const open = currentContext();
+      if (S.open && open && open.kind === "course" && c.kind === "course" && open.course_key !== c.course_key) openContext(c, null);
       render();
       if (S.open && S.view === "list" && !isTake()) D.list.querySelector(".chat-new-ctx")?.replaceChildren(contextLabel(defaultContext()));
     }).catch(() => {});
@@ -1205,8 +1388,25 @@
     placeInHead(card, el("button", {
       class: "btn small ghost chat-q-btn", type: "button", title: `Discuss question ${q.id} with Claude`,
       "aria-label": `Discuss ${q.id} with Claude`,
-      onclick: () => openContext({ kind: "question", attempt_id: attempt.attempt_id, question_id: q.id }, DISCUSS_PROMPT(q.id), q.id),
+      onclick: () => openContext({ kind: "attempt", attempt_id: attempt.attempt_id }, null, q.id),
     }, el("span", { "aria-hidden": "true" }, "💬"), el("span", { class: "chat-q-label" }, "Discuss")));
+  });
+
+  // bouton discret d'un cours (page du cours, fenêtre Notes) : la conversation de CE cours
+  CQ.on("chat:course", ({ slug } = {}) => {
+    const c = navCourses().find((x) => x.slug === slug);
+    if (c) openContext({ kind: "course", course_key: c.key }, null);
+  });
+
+  document.addEventListener("keydown", (e) => {                // Ctrl+K : le chat de toute l'application
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || String(e.key).toLowerCase() !== "k") return;
+    e.preventDefault();
+    openContext({ kind: "general" }, null);
+  });
+
+  req("GET", "/api/ping").then((r) => {
+    S.caps = (r.ok && r.data && Array.isArray(r.data.chat_caps) && r.data.chat_caps) || [];
+    render();
   });
 
   CQ.on("chat:open", (p) => {

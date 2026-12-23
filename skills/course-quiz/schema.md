@@ -21,7 +21,8 @@ Ce contrat vaut pour tout ce qui lit ou écrit les quiz : le skill, le serveur, 
 13. Slides du cours (`quizzes/slides/`)
 14. Cheat sheet (antisèche d'un cours)
 15. Notes d'un cours
-16. Évolution
+16. Chat : périmètre d'un cours et modification des notes
+17. Évolution
 
 ## Organisation : le système de fichiers comme base de données
 
@@ -870,6 +871,13 @@ Chargé après `cheatsheet.js` (il lui emprunte `CQ.sheet`) ; sans `CQ.sheet` ou
 ### Interface : menu de gauche
 
 Sous chaque cours déplié, en tête de `.qlist` : une ligne **Notes** (icône crayon, pastille `em[data-notes-count]`) et une ligne **Course material** (icône d'écran), puis un trait `.nt-sep` ; mêmes actions que la pastille de l'en-tête. Le cours affiché a un fond vert pâle (`color-mix(in srgb, var(--side-accent) 15%, var(--side))`) et plus de barre à gauche.
+
+## Chat : périmètre d'un cours et modification des notes
+
+- Toute conversation liée à un cours (cours, thématique, quiz, résultats, indice) ne lit que ce cours : `claude` reçoit ses seuls dossiers (`--add-dir`), avec `--setting-sources=project` et des refus sur les fichiers du dossier de travail qui parlent de tous les cours (`chat_store.course_scope`, `claude_local.scope_args`). En mode indice : slides, notes et cheat sheet seulement. Le chat général lit tout.
+- Claude n'a aucun outil d'écriture. Il propose `<cq-edit>{course, note, op: replace|append|create, title, old, new}</cq-edit>` ; la page montre une carte, et « Apply » écrit par l'API des notes avec la révision lue à l'instant.
+- `page.ctx.question_id: null` = l'étudiant a retiré l'exercice (pastille ×) : le serveur n'en reprend pas un ancien.
+- `GET /api/ping` → `chat_caps: ["scope", "edit"]` : la page n'affiche « This course only » et les cartes que si le serveur les sait.
 
 ## Évolution
 
