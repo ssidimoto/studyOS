@@ -145,7 +145,13 @@ function element(n) {
     case "HR": return "\n\n";
     case "UL": case "OL": return `\n\n${listMarkdown(n, 0)}\n\n`;
     case "LI": return `\n- ${inner().replace(/\s*\n+\s*/g, " ").trim()}`;
-    case "PRE": return `\n\n\`\`\`\n${textOf(n).replace(/\n+$/, "")}\n\`\`\`\n\n`;
+    case "PRE": return `\n\n\`\`\`${attrOf(n, "data-lang") || ""}\n${textOf(n).replace(/\n+$/, "")}\n\`\`\`\n\n`;
+    case "BLOCKQUOTE": return `\n\n${tidy(inner()).replace(/^/gm, "> ")}\n\n`;
+    case "S": case "DEL": return wrapMark("~~", inner());
+    case "A": {
+      const href = String(attrOf(n, "href") || ""), label = inner();
+      return /^https?:\/\//.test(href) && label.trim() ? `[${label}](${href})` : label;
+    }
     case "CODE": {
       const t = textOf(n);
       return t ? (t.includes("`") ? `\`\` ${t} \`\`` : `\`${t}\``) : "";
@@ -209,12 +215,13 @@ function selectionToMarkdown(fragment) {
   return tidy(walk(fragment));
 }
 
-const tidy = (text) => text
+const tidyText = (text) => text
   .replace(/\u00a0/g, " ")
   .replace(/[ \t]+$/gm, "")
   .replace(/(?<=\S) {2,}(?=\S)/g, " ")
-  .replace(/\n{3,}/g, "\n\n")
-  .trim();
+  .replace(/\n{3,}/g, "\n\n");
+/** Espaces tassés partout sauf dans les blocs ``` (code aligné). */
+const tidy = (text) => text.split(/(^[ \t>]*```[\s\S]*?^[ \t>]*```[ \t]*$)/m).map((part, i) => (i % 2 ? part : tidyText(part))).join("").trim();
 
 // ------------------------------------------------------------------ feuille → HTML
 
@@ -293,11 +300,14 @@ function sheetToHtml(markdown, h) {
     const line = lines[i];
     const t = line.trim();
     if (!t) { flush(); continue; }
-    if (t.startsWith("```")) {                                // bloc de code : tel quel (échappé)
+    const fence = /^(`{3,}|~{3,})/.exec(t);
+    if (fence) {                                              // bloc de code : rendu (et coloré) par md()
       flush();
-      const code = [];
-      for (i++; i < lines.length && !lines[i].trim().startsWith("```"); i++) code.push(lines[i]);
-      out.push(`<pre class="cs-code"><code>${esc(code.join("\n"))}</code></pre>`);
+      const block = [t];
+      const closes = (l) => l.trim().startsWith(fence[1]) && !l.trim().replace(/[`~]/g, "");
+      for (i++; i < lines.length && !closes(lines[i]); i++) block.push(lines[i]);
+      block.push(fence[1]);
+      out.push(md(block.join("\n")));
       continue;
     }
     const heading = parseHeading(line);

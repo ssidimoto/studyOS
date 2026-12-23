@@ -104,15 +104,24 @@ function projectMarkdown(src) {
   const hide = (a, b) => { for (let i = a; i < b; i++) drop[i] = 1; };
   const mask = (a, b) => { for (let i = a; i < b; i++) if (masked[i] !== "\n") masked[i] = "\u0001"; };
   const each = (re, fn) => { const str = masked.join(""); let m; while ((m = re.exec(str))) fn(m, m.index, m.index + m[0].length); };
-  each(/^[ \t]*```[^\n]*\n([\s\S]*?)(?:^[ \t]*```[^\n]*$|$(?![\s\S]))/gm, (m, a, b) => {      // bloc de code : contenu littéral
+  each(/^(?:[ \t]*>)*[ \t]*(```|~~~)[^\n]*\n([\s\S]*?)(?:^(?:[ \t]*>)*[ \t]*\1[^\n]*$|$(?![\s\S]))/gm, (m, a, b) => {   // bloc de code : contenu littéral
     const start = a + m[0].indexOf("\n") + 1;
-    hide(a, start); hide(start + m[1].length, b); mask(a, b);
+    hide(a, start); hide(start + m[2].length, b); mask(a, b);
+    const quote = /^(?:[ \t]*>[ \t]?)+/.exec(s.slice(a, b));                        // bloc cité : les « > » de chaque ligne aussi
+    if (quote) for (const q of s.slice(start, start + m[2].length).matchAll(/^(?:[ \t]*>[ \t]?)+/gm)) hide(start + q.index, start + q.index + q[0].length);
   });
   each(/`([^`\n]+)`/g, (m, a, b) => { hide(a, a + 1); hide(b - 1, b); mask(a, b); });
   each(/\\\$/g, (m, a, b) => { hide(a, a + 1); mask(a, b); });
   const formula = (m, a, b) => { math.set(a, b); hide(a + 1, b); mask(a, b); };
   each(/\$\$[\s\S]+?\$\$/g, formula);
   each(/\$[^$\n]+?\$/g, formula);
+  each(/\\[!-\/:-@[-`{-~]/g, (m, a, b) => { hide(a, a + 1); mask(a, b); });         // « \* » s'affiche « * »
+  each(/^(?:[ \t]*>[ \t]?)+/gm, (m, a, b) => { hide(a, b); mask(a, b); });                                  // citation
+  each(/^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/gm, (m, a, b) => { hide(a, b); mask(a, b); });   // trait
+  each(/\[(?:[^\]\n]*)\](\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"\n]*")?\))/g, (m, a, b) => {                  // [texte](url)
+    const url = b - m[1].length;
+    hide(a, a + 1); hide(url - 1, b); mask(a, a + 1); mask(url - 1, b);
+  });
   each(/^[ \t]*#{1,6}[ \t]/gm, (m, a, b) => { hide(a, b); mask(a, b); const end = s.indexOf("\n", b), line = s.slice(b, end < 0 ? s.length : end);
     let n = line.length; while (n && /[#\s]/.test(line[n - 1])) n--; hide(b + n, b + line.length); });
   each(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/gm, (m, a, b) => { hide(a, b); mask(a, b); });
@@ -121,6 +130,9 @@ function projectMarkdown(src) {
   const pair = (re, open) => each(re, (m, a, b) => { const at = a + (m[1] === undefined ? 0 : m[1].length); hide(at, at + open); hide(b - open, b); mask(at, at + open); mask(b - open, b); });
   pair(/\*\*[^\n]+?\*\*/g, 2);
   pair(/==[^\n]+?==/g, 2);
+  pair(/~~[^\n]+?~~/g, 2);
+  pair(/(^|[^\w\\])__(?!\s)[^\n]+?(?<!\s)__(?!\w)/gm, 2);
+  pair(/(^|[^\w\\])_(?![\s_])[^\n]+?(?<![\s_])_(?!\w)/gm, 1);
   pair(/(^|[^*\w])\*(?!\s)[^\n]+?(?<!\s)\*(?!\*)/gm, 1);
   let text = "";
   const from = [], to = [];

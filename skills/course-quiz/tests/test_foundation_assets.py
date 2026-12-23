@@ -36,7 +36,8 @@ class TestShellPage(unittest.TestCase):
         self.assertEqual(css, ["/vendor/katex/katex.min.css", "/assets/style.css", "/assets/chat.css", "/assets/ui.css",
                                "/assets/navigator.css", "/assets/slides.css", "/assets/cheatsheet.css", "/assets/notes.css"])
         scripts = re.findall(r'<script defer src="([^"]+)"', html)
-        self.assertEqual(scripts, ["/vendor/katex/katex.min.js", "/assets/app.js", "/assets/ui.js", "/assets/chat.js",
+        self.assertEqual(scripts, ["/vendor/katex/katex.min.js", "/assets/vendor-markdown-it.js", "/assets/vendor-markdown-mark.js",
+                                   "/assets/vendor-prism.js", "/assets/markdown.js", "/assets/app.js", "/assets/ui.js", "/assets/chat.js",
                                    "/assets/navigator.js", "/assets/slides.js", "/assets/cheatsheet.js",
                                    "/assets/material.js", "/assets/notes.js"])
 
