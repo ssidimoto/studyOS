@@ -2039,8 +2039,14 @@ class TestSlidesJs(unittest.TestCase):
     def test_zoom_and_dpi(self):
         got = run_node("""const m=require('./assets/slides.js');
           console.log(JSON.stringify([m.dpiFor(0.5),m.dpiFor(1),m.dpiFor(1.25),m.dpiFor(1.5),m.dpiFor(2),
-            m.stepZoom(1,1),m.stepZoom(1,-1),m.stepZoom(2,1),m.stepZoom(0.5,-1),m.stepZoom(1.1,1)]))""")
-        self.assertEqual(got, [110, 110, 150, 150, 200, 1.25, 0.75, 2, 0.5, 1.25])
+            m.stepZoom(1,1),m.stepZoom(1,-1),m.stepZoom(2,1),m.stepZoom(0.5,-1),m.stepZoom(1.1,1),
+            m.stepZoom(1.6,1),m.stepZoom(1.6,-1),m.stepZoom(1.3,-1)]))""")
+        self.assertEqual(got, [110, 110, 150, 150, 200, 1.25, 0.75, 2, 0.5, 1.25, 2, 1.5, 1.25])
+
+    def test_parse_zoom(self):
+        got = run_node("""const m=require('./assets/slides.js');
+          console.log(JSON.stringify(['130', ' 130 % ', '87,4', '10', '900', '', 'abc', '-50'].map(m.parseZoom)))""")
+        self.assertEqual(got, [1.3, 1.3, 0.87, 0.5, 2, None, None, None])
 
     def test_tabs_and_hint(self):
         got = run_node("""const m=require('./assets/slides.js');

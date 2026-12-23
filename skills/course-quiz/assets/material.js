@@ -68,7 +68,7 @@ function open({ slug, deck = null, page = null } = {}) {
   if (!course) return null;
   const body = el("div", { class: "sl-body" }, el("p", { class: "sl-msg muted", role: "status" }, "Loading slides…"));
   let viewer = null, closed = false, stopDark = () => {}, frame = null;
-  const modal = CQ.ui.modal({ title: `Course material · ${course.name}`, body, wide: true, actions: [{ label: "Close" }],
+  const modal = CQ.ui.modal({ title: `Course material · ${course.name}`, body, wide: true,
     canClose: (reason) => {
       if (!frame) return true;
       if (frame.standalone) return false;                     // l'onglet dédié ne se vide pas
@@ -76,8 +76,9 @@ function open({ slug, deck = null, page = null } = {}) {
       return true;
     },
     onClose: () => { closed = true; stopDark(); if (viewer) viewer.dispose(); } });
-  modal.dialog.classList.add("slides-modal");
-  frame = CQ.ui.frame(modal, { key: "material" });
+  modal.dialog.classList.add("slides-modal", "sl-material");
+  const title = modal.dialog.querySelector(".cq-modal-h");
+  frame = CQ.ui.frame(modal, { key: "material", narrowAt: 980 });
   stopDark = CQ.slides.followDark(modal.dialog);          // les pages suivent le thème de l'OS, en direct
   api("GET", `/api/courses/${encodeURIComponent(slug)}/slides`).then((info) => info, (err) => ({ available: false, message: `Slides could not be loaded (${err.message}).`, decks: [] }))
     .then((info) => {
@@ -88,7 +89,7 @@ function open({ slug, deck = null, page = null } = {}) {
         body.replaceChildren(el("div", { class: "sl-msg" }, el("p", { class: "sl-big" }, "No course material to show."), el("p", { class: "muted" }, unavailableText(info))));
         return;
       }
-      viewer = buildViewer({ slug, decks: info.decks, first, page, frame, close: () => modal.close("action") });
+      viewer = buildViewer({ slug, decks: info.decks, first, page, frame, title, close: () => modal.close("action") });
       body.replaceChildren(viewer.el);
       modal.dialog.addEventListener("keydown", viewer.onKey);
       viewer.start();
@@ -96,18 +97,18 @@ function open({ slug, deck = null, page = null } = {}) {
   return modal;
 }
 
-function buildViewer({ slug, decks, first, page, frame, close }) {
+function buildViewer({ slug, decks, first, page, frame, title, close }) {
   const zoomKey = `${REMEMBER}zoom:${slug}`, posKey = (d) => `${REMEMBER}pos:${slug}:${d.id}`;
   const load = (k) => { try { return JSON.parse(window.localStorage.getItem(k)); } catch (_) { return null; } };
   const keep = (k, v) => { try { window.localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* gardé le temps de la page */ } };
-  const st = { deck: first, zoom: ZOOM.levels.includes(load(zoomKey)) ? load(zoomKey) : 1, page: 1 };
+  const st = { deck: first, zoom: ZOOM.parse(Math.round(load(zoomKey) * 100) || "") ?? 1, page: 1 };
   let at = { page: 1, frac: 0 }, held = true;                 // held : on remet la position tant que l'étudiant n'a rien touché
   const byId = new Map(decks.map((d) => [d.id, d]));
 
   const deckBtn = el("button", { type: "button", class: "sl-deckbtn", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": "Slide deck" });
   const pager = el("span", { class: "sl-pager", "aria-live": "polite" });       // « / 40 », à droite du champ de page
   const goInput = el("input", { type: "number", min: "1", inputmode: "numeric", "aria-label": "Go to page", title: "Go to page", class: "sl-goinput" });
-  const zoomLabel = el("span", { class: "sl-zoom-l", "aria-live": "polite" }, "100%");
+  const zoomInput = el("input", { type: "text", inputmode: "numeric", "aria-label": "Zoom level", title: "Zoom level", class: "sl-zoom-l sl-zoominput" });
   const mk = (label, text, fn, extra = "") => el("button", { type: "button", class: `btn small ghost ${extra}`, "aria-label": label, title: label, onclick: fn }, text);
   const zoomOut = mk("Zoom out (−)", "−", () => zoomTo(ZOOM.step(st.zoom, -1)));
   const zoomIn = mk("Zoom in (+)", "+", () => zoomTo(ZOOM.step(st.zoom, 1)));
@@ -128,9 +129,10 @@ function buildViewer({ slug, decks, first, page, frame, close }) {
   const pagesEl = el("div", { class: "sl-pages" });
   const scroller = el("div", { class: "sl-scroll", tabindex: "0", "aria-label": "Slide pages" }, pagesEl);
   const head = el("div", { class: "sl-head" },
-    el("div", { class: "sl-row sl-onerow" }, deckBtn, el("span", { class: "grow" }),
-      el("span", { class: "sl-go" }, "Page", goInput, pager),
-      el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn), full, tab, more));
+    el("div", { class: "sl-row sl-onerow" },
+      el("div", { class: "sl-tools" }, el("span", { class: "sl-go" }, "Page", goInput, pager),
+        el("span", { class: "sl-zoom" }, zoomOut, zoomInput, zoomIn), full, tab, more),
+      deckBtn, title));
   const root = el("div", { class: "sl-viewer" }, head, scroller);
 
   let disposed = false, menu = null;
@@ -255,7 +257,7 @@ function buildViewer({ slug, decks, first, page, frame, close }) {
 
   function applyZoom() {
     pagesEl.style.setProperty("--sl-zoom", String(st.zoom));
-    zoomLabel.textContent = `${Math.round(st.zoom * 100)}%`;
+    zoomInput.value = `${Math.round(st.zoom * 100)}%`;
     zoomOut.disabled = st.zoom <= ZOOM.levels[0];
     zoomIn.disabled = st.zoom >= ZOOM.levels[ZOOM.levels.length - 1];
   }
@@ -270,6 +272,16 @@ function buildViewer({ slug, decks, first, page, frame, close }) {
     if (dpi() !== before) for (const fig of pagesEl.querySelectorAll("figure.sl-page[data-req]")) loadFigure(fig);
   }
 
+  /** Zoom saisi à la main ; une saisie illisible ou hors bornes est remplacée par le zoom appliqué. */
+  function commitZoom() {
+    const z = ZOOM.parse(zoomInput.value);
+    if (z !== null) zoomTo(z);
+    applyZoom();
+  }
+  zoomInput.addEventListener("change", commitZoom);
+  zoomInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); commitZoom(); } });
+  zoomInput.addEventListener("focus", () => zoomInput.select());
+
   deckBtn.addEventListener("click", () => (menu ? CQ.ui.closeMenu(true) : openDeckMenu()));
   deckBtn.addEventListener("keydown", (e) => { if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !menu) { e.preventDefault(); openDeckMenu(); } });
   goInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); jump(goInput.value); } });
@@ -278,7 +290,7 @@ function buildViewer({ slug, decks, first, page, frame, close }) {
   goInput.addEventListener("keydown", () => { held = false; });
   const widthWatch = typeof ResizeObserver === "function" ? new ResizeObserver(() => place()) : null;
   if (widthWatch) widthWatch.observe(scroller);
-  /** Clavier de la fenêtre (branché sur la boîte entière : le focus peut être sur son titre ou « Close ») : ← / → page, + − 0 zoom. */
+  /** Clavier de la fenêtre (branché sur la boîte entière : le focus peut être sur son titre) : ← / → page, + − 0 zoom. */
   function onKey(e) {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;       // Alt+← reste « page précédente » du navigateur
     if (e.target instanceof Element && e.target.closest("input, textarea")) return;

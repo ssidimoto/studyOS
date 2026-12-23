@@ -145,11 +145,18 @@ function dpiFor(zoom) {
 }
 
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2];
-/** Zoom suivant (+1) ou précédent (−1) dans ZOOMS ; reste au bord. */
+/** Premier cran de ZOOMS au-dessus (+1) ou au-dessous (−1) du zoom, même saisi à la main ; reste au bord. */
 function stepZoom(zoom, dir) {
-  const i = ZOOMS.findIndex((z) => Math.abs(z - zoom) < 1e-9);
-  const at = i < 0 ? ZOOMS.indexOf(1) : i;
-  return ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, at + dir))];
+  if (dir > 0) return ZOOMS.find((z) => z > zoom + 1e-9) ?? ZOOMS[ZOOMS.length - 1];
+  return [...ZOOMS].reverse().find((z) => z < zoom - 1e-9) ?? ZOOMS[0];
+}
+
+/** Zoom saisi (« 130 », « 130 % ») → facteur borné aux crans extrêmes ; null si illisible. */
+function parseZoom(text) {
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*%?\s*$/.exec(String(text));
+  if (!m) return null;
+  const percent = Math.round(Number(m[1].replace(",", ".")));
+  return Math.max(ZOOMS[0], Math.min(ZOOMS[ZOOMS.length - 1], percent / 100));
 }
 
 /** Onglets de plages d'une question d'après la réponse du serveur : [{group, range, label, offset}] (plages du PDF).
@@ -277,7 +284,7 @@ function offReason(chip, info, qi) {
 const darkPagesOn = (osDark) => !!osDark;
 
 if (typeof module !== "undefined") {
-  module.exports = { parsePages, fmtPages, mergeRanges, pdfPage, clipRange, shortenTitle, shortHead, chipsFor, dpiFor, stepZoom,
+  module.exports = { parsePages, fmtPages, mergeRanges, pdfPage, clipRange, shortenTitle, shortHead, chipsFor, dpiFor, stepZoom, parseZoom,
     tabsFor, tabForHint, viewable, chipAvailable, droppedNotes, missingNotes, unavailableText, sourceLinkText, offReason,
     darkPagesOn, ZOOMS };
 }
@@ -633,5 +640,5 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   };
 }
 
-CQ.slides = { open, canOpen, load, chipsFor, followDark, zoom: { step: stepZoom, dpi: dpiFor, levels: ZOOMS } };
+CQ.slides = { open, canOpen, load, chipsFor, followDark, zoom: { step: stepZoom, parse: parseZoom, dpi: dpiFor, levels: ZOOMS } };
 })();
