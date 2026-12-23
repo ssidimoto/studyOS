@@ -44,7 +44,8 @@ INDEX_NAME = "chats.json"
 INDEX_VERSION = 1
 TEMPLATE = ql.SKILL_DIR / "assets" / "chat-workspace" / "CLAUDE.md"
 # sha256 des CLAUDE.md du tuteur livrés auparavant (réponses en français) : une copie intacte est mise à jour
-OLD_TEMPLATE_SHA256 = frozenset({"028866a91533878d39caba267d7509e35cc6341553dd8d88495bac2e5248fd4b"})
+OLD_TEMPLATE_SHA256 = frozenset({"028866a91533878d39caba267d7509e35cc6341553dd8d88495bac2e5248fd4b",
+                                 "f85b22345a95405b75c6735d55967d9f8d14ca8f0e748906e4a492c28a9837ea"})
 KINDS = ("general", "course", "quiz", "attempt", "theme", "question", "hint")
 MODES = ("tutor", "hint")
 MAX_TITLE = 120
@@ -770,6 +771,11 @@ def build_system_prompt(root, meta) -> str:
         for c in sorted(_courses(root).values(), key=lambda c: (c["semester"] or "~", c["name"])):
             labels = ", ".join(_label(e) for e in c["entries"])
             lines.append(f"- Cours {c['name']} ({c['key']}) : {len(c['entries'])} quiz" + (f" ({labels})" if labels else ""))
+        known = set(_courses(root))
+        for _, folder in ql._course_dirs(root):                 # cours sans quiz : notes et slides restent consultables
+            key = folder.relative_to(root).as_posix()
+            if key not in known and (folder / "quizzes").is_dir():
+                lines.append(f"- Cours {folder.name} ({key}) : aucun quiz (notes ou slides seulement)")
     elif kind in ("course", "theme"):
         course = _courses(root).get(ctx.get("course_key"))
         if course is None:

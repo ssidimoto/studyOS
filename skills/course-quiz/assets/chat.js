@@ -399,7 +399,7 @@
     applyModal();
     pausePoll();
     save();
-    if (!document.activeElement || document.activeElement === document.body || D.drawer.contains(document.activeElement)) D.toggle.focus();
+    if (!document.activeElement || document.activeElement === document.body || D.drawer.contains(document.activeElement)) document.querySelector(".side-chat")?.focus();
   }
 
   function focusInput() {

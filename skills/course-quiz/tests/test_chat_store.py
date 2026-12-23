@@ -142,6 +142,24 @@ class TestPaths(Base):
         self.assertEqual((cwd / "CLAUDE.md").read_bytes(), cs.TEMPLATE.read_bytes())
         self.assertEqual([x.name for x in cwd.iterdir() if x.name.endswith(".tmp")], [])
 
+    def test_ensure_workspace_updates_previous_template(self):
+        """Le modèle livré avant les notes de l'application (90f8ef2) est mis à jour lui aussi."""
+        import subprocess
+        try:
+            old = subprocess.run(["git", "show", "90f8ef2:skills/course-quiz/assets/chat-workspace/CLAUDE.md"],
+                                 cwd=cs.TEMPLATE.parent, capture_output=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("historique git indisponible")
+        cwd = cs.chat_cwd(self.root); cwd.mkdir(parents=True, exist_ok=True)
+        (cwd / "CLAUDE.md").write_bytes(old)
+        cs.ensure_workspace(self.root)
+        self.assertEqual((cwd / "CLAUDE.md").read_bytes(), cs.TEMPLATE.read_bytes())
+
+    def test_general_prompt_lists_courses_without_quiz(self):
+        (self.root / "Ma1" / "SlidesOnly" / "quizzes" / "slides").mkdir(parents=True)
+        chat = cs.create_chat(self.root, {"kind": "general"})
+        self.assertIn("Cours SlidesOnly (Ma1/SlidesOnly) : aucun quiz", cs.build_system_prompt(self.root, chat))
+
     def test_corrupt_index(self):
         chat = self.new({"kind": "general"})
         cs.index_path(self.root).write_text("{ceci n'est pas du JSON", encoding="utf-8")
@@ -680,6 +698,14 @@ class TestHTTP(Base):
                                   {"Origin": "http://evil.example"})[0], 403)
         self.assertEqual(self.req("POST", "/api/chats", {"context": {"kind": "general"}},
                                   {"Origin": f"http://127.0.0.1:{self.port}"})[0], 201)
+
+
+class TestMenuButton(unittest.TestCase):
+    def test_chat_button_above_archived_opens_general_chat(self):
+        js = (cs.TEMPLATE.parent.parent / "app.js").read_text(encoding="utf-8")
+        foot = js[js.index('class: "side-foot"'):]
+        self.assertLess(foot.index("side-chat"), foot.index("Archived"))
+        self.assertIn('CQ.emit("chat:open", { context: { kind: "general" } })', foot[:foot.index("Archived")])
 
 
 class TestReplyLanguage(unittest.TestCase):

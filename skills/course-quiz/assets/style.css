@@ -45,7 +45,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .grow { flex: 1; }
 .ok { color: var(--accent); } .ko { color: color-mix(in srgb, var(--red) 88%, var(--ink)); } .mid { color: color-mix(in srgb, var(--amber) 72%, var(--ink)); }       /* l'ambre brut ne tient que 3,3:1 sur le papier : en texte, 4,5:1 au moins */ .na { color: var(--mut); }
 .pend { color: var(--claude); }
-#chat-toggle { display: none !important; }      /* Claude n'est pas dans le menu (voir app.html) */
+#chat-toggle { display: none !important; }      /* le menu a son propre bouton (.side-chat, app.js) */
 
 .layout { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); min-height: 100vh; }
 

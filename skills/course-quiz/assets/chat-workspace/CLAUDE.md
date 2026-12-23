@@ -14,7 +14,12 @@ Ce dossier (`~/Documents/EPFL/.course-quiz/`) est le dossier de travail du chat 
   - `quiz.json` : source de vérité (questions, clé `answer`, `explanation`, `option_feedback`, barèmes `rubric`, `source_ref` vers la note) ;
   - `correction.md` : correction lisible, `quiz.md` : sujet sans clé ;
   - `attempts/<AAAAMMJJ-HHMMSS>.json` : une tentative par fichier (`answers`, `grading`, `totals.by_part`, `by_theme`, `by_concept`, `claude_review`).
-- Notes : vault Obsidian `~/Documents/obsidian-repo`, fichier `source.note` du quiz, lignes `source.ranges` (lis avec offset/limit plutôt que la note entière).
+- Notes du cours (vault Obsidian) : `~/Documents/obsidian-repo`, fichier `source.note` du quiz, lignes `source.ranges` (lis avec offset/limit plutôt que la note entière).
+- Notes prises dans l'application (fenêtre « Notes »), par cours, dans `<Cours>/quizzes/` :
+  - `cheatsheet.md` : la cheat sheet ;
+  - `notes/<id>.md` : les autres notes ; leurs titres et étiquettes sont dans `notes/index.json` (pour trouver une note par son nom, lis d'abord cet index).
+- Slides (« Course material ») : `<Cours>/quizzes/slides/` : les PDF, et `manifest.json` qui donne le titre et les semaines de chacun. Lis un PDF par plages de pages.
+- Un cours peut avoir des notes ou des slides sans aucun quiz. Ignore les dossiers `.trash` (éléments supprimés).
 - Deux parties par quiz :
   - **Concept** (clé `core`, questions `A1`, `A2`…) : définitions et notions ;
   - **Approfondir** (clé `deep`, questions `B1`, `B2`…) : intuition, mécanismes, transfert. La page l'affiche sous le nom **Deep dive** (et le quiz complet sous **Full quiz**) : dans tes réponses, dis « Deep dive », jamais « Approfondir ».
