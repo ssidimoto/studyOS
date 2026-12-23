@@ -2448,86 +2448,59 @@ class TestSlidesJs(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node absent : slides.js non testé")
 class TestDarkPages(unittest.TestCase):
+    """Les pages suivent le thème de l'OS, en direct : plus de bouton « Dark pages », plus de préférence mémorisée."""
+
     def test_decision_is_pure(self):
         got = run_node("""const m=require('./assets/slides.js');
-          const prefs=[null,undefined,true,false];
-          console.log(JSON.stringify([prefs.map(p=>[true,false].map(os=>m.darkPagesOn(p,os))),
-            m.darkPagesOn(), m.darkPagesOn(undefined,true), m.darkPagesOn(0,1), m.darkPagesOn('',true),
-            ['1','0',null,undefined,'','x','true',1,true,false].map(m.parseDarkPref), m.DARK_KEY]))""")
-        # sans préférence : sombre par défaut, mais seulement quand l'OS est en sombre ; « false » = pages d'origine
-        self.assertEqual(got[0], [[True, False], [True, False], [True, False], [False, False]])
-        self.assertEqual(got[1:5], [False, True, True, True])
-        self.assertEqual(got[5], [True, False, None, None, None, None, None, None, True, False])
-        self.assertEqual(got[6], "course-quiz:slides:dark")
+          console.log(JSON.stringify([[true,false,undefined,null,0,1,''].map(m.darkPagesOn), Object.keys(m).filter((k)=>/dark/i.test(k)).sort()]))""")
+        self.assertEqual(got[0], [True, False, False, False, False, True, False])
+        self.assertEqual(got[1], ["darkPagesOn"])                    # ni parseDarkPref, ni DARK_KEY
 
     SCENE = FAKE_DOM_JS + """
       info = {available: true, decks: [{id: 'd', title: 'D', kind: 'slides', pages: 37, weeks: [1], page_offset: 0}],
         questions: {A2: {decks: ['d'], ranges: [[5, 7]], groups: [{decks: ['d'], prefix: null, ranges: [[5, 7]]}]}}};
       const q = { id: 'A2', source_ref: { heading: 'H', pages: 'p5–7' } };
-      const store = {}; let storeBroken = false, listeners = [];
+      let listeners = [], touchedStorage = false;
       const mq = { matches: false, addEventListener: (t, f) => { if (t === 'change') listeners.push(f); }, removeEventListener: (t, f) => { listeners = listeners.filter((g) => g !== f); } };
       const flip = (dark) => { mq.matches = dark; [...listeners].forEach((f) => f({ matches: dark })); };
-      const setup = ({ os, saved, matchMedia = true, broken = false }) => {
-        mq.matches = os; listeners = []; storeBroken = broken;
-        for (const k of Object.keys(store)) delete store[k];
-        if (saved !== undefined) store['course-quiz:slides:dark'] = saved;
+      const setup = ({ os, matchMedia = true }) => {
+        mq.matches = os; listeners = [];
         window.matchMedia = matchMedia ? (query) => { mq.query = query; return mq; } : undefined;
-        window.localStorage = { getItem: (k) => { if (storeBroken) throw new Error('denied'); return k in store ? store[k] : null; },
-                                setItem: (k, v) => { if (storeBroken) throw new Error('quota'); store[k] = v; } };
+        window.localStorage = { getItem: () => { touchedStorage = true; return null; }, setItem: () => { touchedStorage = true; } };
       };
       const view = async (quiz) => {
         const modal = CQ.slides.open({ quiz: { id: quiz }, question: q, explain: true });
         await tick();
-        const btn = ROOT.querySelectorAll('.sl-dark-btn').pop();
-        return { modal, btn, dark: () => modal.dialog.cls.has('sl-dark'), pressed: () => btn.attrs['aria-pressed'], visible: () => !btn.hidden,
-                 click: () => btn.on.click.forEach((f) => f({})) };
+        return { modal, dark: () => modal.dialog.cls.has('sl-dark') };
       };
     """
 
-    def test_the_button_and_the_class_follow_the_os_the_pref_and_the_clicks(self):
+    def test_the_class_follows_the_os_live_and_there_is_no_button(self):
         got = run_node(self.SCENE + """
           (async () => {
             const out = {};
-            setup({ os: true });                                                  // OS sombre, rien de mémorisé : pages sombres
+            setup({ os: true });                                                  // OS sombre : pages sombres
             let v = await view('z');
             out.query = mq.query;
-            out.initial = [v.dark(), v.visible(), v.pressed(), v.btn.cls.has('sl-dark-btn'), v.btn.tag, v.btn.type, !!v.btn.title, v.btn.text()];
-            v.click(); out.off = [v.dark(), v.pressed(), store['course-quiz:slides:dark']];          // pages d'origine, mémorisé
-            v.click(); out.on = [v.dark(), v.pressed(), store['course-quiz:slides:dark']];
-            v.click(); v.modal.close();                                                               // la fenêtre fermée ne garde pas d'écouteur
-            out.listenersAfterClose = listeners.length;
-            setup({ os: true, saved: '0' });                                       // choix gardé : pages d'origine à la réouverture
-            v = await view('z');
-            out.saved = [v.dark(), v.visible(), v.pressed()];
-            flip(false); out.osLight = [v.dark(), v.visible(), v.pressed()];       // l'OS passe au clair en direct : bouton caché, pas de filtre
-            flip(true); out.osDarkAgain = [v.dark(), v.visible()];                  // et revient : le choix « d'origine » est respecté
-            setup({ os: false });                                                  // OS clair : ni filtre ni bouton
-            v = await view('z');
-            out.light = [v.dark(), v.visible()];
-            flip(true); out.lightThenDark = [v.dark(), v.visible(), v.pressed()];   // sombre sans préférence : défaut = sombre
-            setup({ os: true, matchMedia: false });                                 // pas de matchMedia : jamais de filtre
-            v = await view('z');
-            out.noMatchMedia = [v.dark(), v.visible()];
-            setup({ os: true, broken: true });                                      // localStorage qui lève : le défaut et le bouton marchent
-            v = await view('z');
-            out.broken = [v.dark()]; v.click(); out.broken.push(v.dark(), v.pressed());
-            delete window.localStorage; setup({ os: true }); delete window.localStorage;   // localStorage absent
-            v = await view('z'); out.noStorage = [v.dark()]; v.click(); out.noStorage.push(v.dark());
+            out.initial = [v.dark(), ROOT.querySelectorAll('.sl-dark-btn').length, listeners.length];
+            flip(false); out.light = v.dark();                                    // l'OS passe au clair en direct
+            flip(true); out.dark = v.dark();
+            v.modal.close();
+            out.listenersAfterClose = listeners.length;                           // la fenêtre fermée ne garde pas d'écouteur
+            setup({ os: false });
+            v = await view('z'); out.osLight = v.dark();
+            setup({ os: true, matchMedia: false });                               // pas de matchMedia : jamais de filtre
+            v = await view('z'); out.noMatchMedia = v.dark();
+            out.storage = touchedStorage;                                         // plus aucune préférence lue ni écrite
             console.log(JSON.stringify(out));
           })();""")
         self.assertEqual(got["query"], "(prefers-color-scheme: dark)")
-        self.assertEqual(got["initial"], [True, True, "true", True, "button", "button", True, "Dark pages"])
-        self.assertEqual(got["off"], [False, "false", "0"])
-        self.assertEqual(got["on"], [True, "true", "1"])
+        self.assertEqual(got["initial"], [True, 0, 1])
+        self.assertEqual((got["light"], got["dark"]), (False, True))
         self.assertEqual(got["listenersAfterClose"], 0)
-        self.assertEqual(got["saved"], [False, True, "false"])
-        self.assertEqual(got["osLight"], [False, False, "false"])
-        self.assertEqual(got["osDarkAgain"], [False, True])
-        self.assertEqual(got["light"], [False, False])
-        self.assertEqual(got["lightThenDark"], [True, True, "true"])
-        self.assertEqual(got["noMatchMedia"], [False, False])
-        self.assertEqual(got["broken"], [True, False, "false"])
-        self.assertEqual(got["noStorage"], [True, False])
+        self.assertFalse(got["osLight"])
+        self.assertFalse(got["noMatchMedia"])
+        self.assertFalse(got["storage"])
 
 
 class TestDarkPagesCss(unittest.TestCase):
@@ -2550,7 +2523,7 @@ class TestDarkPagesCss(unittest.TestCase):
         self.assertLess(dark.index("invert("), dark.index("drop-shadow("))
         self.assertIn("box-shadow: none", dark)                                # l'ombre d'origine serait inversée en halo clair
         self.assertRegex(with_filter[1][1], r"filter:\s*none")
-        self.assertNotIn("prefers-color-scheme", self.CSS)                     # une classe, pas un @media : le bouton peut l'annuler
+        self.assertNotIn("prefers-color-scheme", self.CSS)                     # une classe posée par slides.js (matchMedia en direct), pas un @media
         for sel, _ in self.rules(self.CSS):
             if re.search(r"\.sl-dark(?![-\w])", sel):                          # la classe de la fenêtre (pas .sl-dark-btn / .sl-dark-ic)
                 self.assertTrue(sel.endswith(".sl-page img"), sel)             # ni .sl-ph (chargement) ni .sl-err (erreur) ni le cadre
@@ -2559,14 +2532,12 @@ class TestDarkPagesCss(unittest.TestCase):
         self.assertRegex(self.CSS, r"@media print\s*\{\s*\.slides-modal\.sl-dark \.sl-page img\s*\{[^}]*filter:\s*none")
         self.assertGreater(self.CSS.rindex("@media print"), self.CSS.index(".slides-modal.sl-dark .sl-page img {"))
 
-    def test_the_dark_button_is_in_the_tool_row_and_keeps_its_icon_inline(self):
+    def test_there_is_no_dark_button_nor_stored_preference(self):
         js = (SKILL / "assets" / "slides.js").read_text(encoding="utf-8")
-        self.assertIn("sl-dark-btn", js)
-        self.assertRegex(js, r'class: "sl-row" \}, tabBar, el\("span", \{ class: "grow" \}\), darkBtn')   # ligne d'outils : onglets, zoom
-        self.assertIn('"aria-pressed"', js)
-        self.assertIn("Dark pages", js)
-        self.assertIn("course-quiz:slides:dark", js)
-        self.assertIn(".sl-dark-btn[aria-pressed=\"true\"]", self.CSS)
+        for gone in ("sl-dark-btn", "Dark pages", "course-quiz:slides:dark", "aria-pressed", "readDarkPref", "writeDarkPref", "parseDarkPref", "DARK_KEY"):
+            self.assertNotIn(gone, js, gone)
+        for gone in ("sl-dark-btn", "sl-dark-ic"):
+            self.assertNotIn(gone, self.CSS, gone)
 
 
 class TestSourceLinkCss(unittest.TestCase):
@@ -2612,13 +2583,16 @@ class TestStaticWiring(unittest.TestCase):
         self.assertRegex("slides.js", serve.ASSET_NAME.pattern)
 
     def test_route_prefix_is_declared_for_the_broken_module_guard(self):
-        self.assertEqual(serve.API_MODULE_ROUTES["slides"], ("quizzes", "*", "slides"))
+        """Deux familles de routes (un quiz, un cours) : un motif chacune dans API_MODULE_ROUTES (tests/test_course_slides.py détaille
+        les routes de cours)."""
+        self.assertEqual(serve.API_MODULE_ROUTES["slides"], (("quizzes", "*", "slides"), ("courses", "*", "slides")))
         self.assertTrue(sl.matches("GET", ["quizzes", "x", "slides"]))
         self.assertTrue(sl.matches("GET", ["quizzes", "x", "slides", "d.pdf"]))
         self.assertFalse(sl.matches("POST", ["quizzes", "x", "slides"]))
         self.assertFalse(sl.matches("GET", ["quizzes", "x"]))
-        self.assertFalse(sl.matches("GET", ["courses", "x", "slides"]))
-        for parts in (["quizzes", "x", "slides"], ["quizzes", "x", "slides", "d.pdf"]):
+        self.assertTrue(sl.matches("GET", ["courses", "x", "slides"]))
+        self.assertFalse(sl.matches("GET", ["courses", "x", "cheatsheet"]))
+        for parts in (["quizzes", "x", "slides"], ["quizzes", "x", "slides", "d.pdf"], ["courses", "x", "slides"]):
             self.assertTrue(serve.route_claimed("slides", parts))
 
 
