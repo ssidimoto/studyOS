@@ -83,9 +83,22 @@
 .sl-goinput { width: 64px; font: inherit; font-size: 13px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--ink); }
 
 /* barre du visualiseur de cours : une seule ligne, le nom du deck se coupe en premier */
-.sl-onerow { flex-wrap: nowrap; }
-.sl-onerow .sl-deckbtn { flex: 0 1 auto; min-width: 0; }
-.sl-onerow > :not(.sl-deckbtn):not(.grow) { flex: none; }
+.sl-onerow { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, 280px) minmax(0, 1fr); }   /* outils · deck (centre) · titre */
+.sl-onerow .sl-deckbtn { justify-self: center; min-width: 0; max-width: 100%; }
+.sl-tools { display: flex; align-items: center; gap: 8px; }
+.sl-material .sl-head { padding-top: 6px; }
+.sl-onerow .cq-modal-h { justify-self: end; max-width: 100%; margin: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sl-material .cq-modal-b { border-radius: 0 0 13px 13px; }   /* plus de pied : les pages vont jusqu'aux coins arrondis */
+.sl-material.cq-full .cq-modal-b { border-radius: 0; }
+.sl-onerow .btn.sl-toolbtn, .sl-onerow .btn.sl-more-btn { border-color: transparent; }   /* le survol seul les dessine */
+.sl-zoominput { width: 54px; font-family: inherit; padding: 3px 2px; border: 1px solid transparent; border-radius: 7px; background: transparent; }
+.sl-zoominput:hover { border-color: var(--line); }
+.sl-zoominput:focus { border-color: var(--mut); outline: none; background: var(--card); color: var(--ink); }
+/* fenêtre étroite : titre en haut, deck au centre, outils en dessous */
+.cq-narrow .sl-onerow { grid-template-columns: minmax(0, 1fr); }
+.cq-narrow .sl-onerow .cq-modal-h { order: -2; }
+.cq-narrow .sl-onerow .sl-deckbtn { order: -1; }
+.cq-narrow .sl-tools { justify-content: center; flex-wrap: wrap; }
 .sl-more-btn, .sl-toolbtn { display: inline-flex; align-items: center; justify-content: center; }
 .sl-toolbtn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .sl-more-btn svg { width: 16px; height: 16px; fill: currentColor; }
@@ -95,7 +108,6 @@
   .cq-modal.slides-modal { width: 100%; height: 100%; }
   .sl-head { padding: 0 12px 8px; }
   .sl-scroll { padding: 10px 12px 18px; }
-  .sl-onerow { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { .sl-spin { animation: none; } }
 /* à l'impression : pages d'origine (de l'encre, pas un fond noir) */
