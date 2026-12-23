@@ -99,6 +99,19 @@
 .sl-onerow .sl-zoominput { width: 44px; min-width: 0; font-family: inherit; padding: 3px 2px; border: 1px solid transparent; border-radius: 7px; background: transparent; }
 .sl-zoominput:hover { border-color: var(--line); }
 .sl-zoominput:focus { border-color: var(--mut); outline: none; background: var(--card); color: var(--ink); }
+/* en-tête bas (« Course material » seulement) : une ligne d'environ 28 px, petite police */
+.sl-material .cq-modal-b { padding-top: 0; }
+.sl-material .sl-head { padding: 2px 8px 2px 16px; }
+.sl-material .sl-row { min-height: 22px; }
+.sl-material .sl-onerow .cq-modal-h { font-size: 13px; line-height: 1.3; }
+.sl-material .sl-go, .sl-material .sl-pager, .sl-material .sl-goinput, .sl-material .sl-zoominput { font-size: 11px; }
+.sl-material .sl-goinput { width: 52px; padding: 0 4px; border-radius: 5px; }
+.sl-material .sl-onerow .sl-zoominput { width: 40px; padding: 0 1px; border-radius: 5px; }
+.sl-material .sl-onerow .sl-tools .btn { padding: 1px 5px; font-size: 11px; line-height: 1.4; }
+.sl-material .sl-toolbtn svg { width: 12px; height: 12px; }
+.sl-material .sl-more-btn svg { width: 13px; height: 13px; }
+.sl-material .sl-onerow .sl-deckbtn { padding: 1px 6px 1px 8px; border-radius: 6px; font-size: 11px; line-height: 1.5; }
+.sl-material .sl-deckbtn .sl-chev .ic { width: 12px; height: 12px; }
 /* fenêtre étroite : titre en haut, deck au centre, outils en dessous */
 .cq-narrow .sl-onerow { grid-template-columns: minmax(0, 1fr); }
 .cq-narrow .sl-onerow .cq-modal-h { order: -2; }
