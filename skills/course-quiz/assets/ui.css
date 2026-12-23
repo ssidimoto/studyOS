@@ -50,3 +50,16 @@ body.cq-modal-open { overflow: hidden; }
 @media print {
   .cq-menu, .cq-overlay { display: none !important; }
 }
+
+/* ---------------------------------------------------------------- fenêtre réglable (CQ.ui.frame) */
+.cq-modal.cq-frame { position: relative; }
+.cq-grip { position: absolute; z-index: 30; top: 14px; bottom: 14px; width: 10px; cursor: ew-resize; touch-action: none; }
+.cq-grip[data-side="w"] { left: -5px; }
+.cq-grip[data-side="e"] { right: -5px; }
+.cq-grip:hover { background: linear-gradient(90deg, transparent 3px, var(--accent) 3px, var(--accent) 7px, transparent 7px); }
+.cq-overlay.cq-full-veil { padding: 0; }
+.cq-modal.cq-frame.cq-full { width: 100% !important; height: 100% !important; max-height: none; border: 0; border-radius: 0; animation: none; }
+.cq-full .cq-grip { display: none; }
+.cq-standalone [data-act="close-notes"], .cq-standalone [data-act="full"], .cq-standalone [data-act="newtab"], .cq-standalone .sl-full, .cq-standalone .sl-tab-new,
+.cq-standalone .slides-modal .cq-modal-f { display: none; }
+@media (max-width: 640px) { .cq-grip { display: none; } }

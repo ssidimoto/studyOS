@@ -73,7 +73,7 @@
 .nt-rail { width: 46px; height: 100%; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 0; }
 .nt-rail .nt-iconbtn { width: 34px; height: 34px; }
 .nt-rail hr { width: 22px; border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
-@media (min-width: 1100px) { .nt-shell:not(.list-off) .nt-rail { display: none; } }
+.notes-modal:not(.cq-narrow) .nt-shell:not(.list-off) .nt-rail { display: none; }
 
 /* suggestions d'étiquettes sous la recherche et sous le champ « Add tag » */
 .nt-sug-pop { position: absolute; z-index: 20; left: 12px; right: 12px; top: calc(100% - 6px); padding: 5px; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
@@ -83,18 +83,16 @@
 .nt-sug-pop .cq-mi .hash { color: var(--core); font-weight: 700; }
 .nt-sug-pop .tip { padding: 6px 9px 4px; font-size: 11.5px; color: var(--mut); border-top: 1px solid var(--line); margin-top: 4px; }
 
-/* écran étroit (< 1100 px) : la colonne se replie en rail et s'ouvre PAR-DESSUS la note */
-@media (max-width: 1099px) {
-  .nt-shell, .nt-shell.list-off { grid-template-columns: 46px minmax(0, 1fr); }
-  .nt-listslot { overflow: visible; background: transparent; }
-  .nt-shell:not(.list-off) .nt-list { position: absolute; z-index: 6; left: 0; top: 0; bottom: 0; background: var(--card); box-shadow: 14px 0 30px -18px var(--shadow); border-right: 1px solid var(--line); animation: nt-slide .2s cubic-bezier(.3, 0, .1, 1); }
-}
+/* fenêtre étroite (cq-narrow, CQ.ui.frame) : la colonne se replie en rail et s'ouvre PAR-DESSUS la note */
+.notes-modal.cq-narrow .nt-shell, .notes-modal.cq-narrow .nt-shell.list-off { grid-template-columns: 46px minmax(0, 1fr); }
+.notes-modal.cq-narrow .nt-listslot { overflow: visible; background: transparent; }
+.notes-modal.cq-narrow .nt-shell:not(.list-off) .nt-list { position: absolute; z-index: 6; left: 0; top: 0; bottom: 0; background: var(--card); box-shadow: 14px 0 30px -18px var(--shadow); border-right: 1px solid var(--line); animation: nt-slide .2s cubic-bezier(.3, 0, .1, 1); }
 @keyframes nt-slide { from { transform: translateX(-24px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* ---------------------------------------------------------------- la note */
 .nt-docwrap { height: 100%; overflow: auto; min-width: 0; }
 .nt-doc { max-width: 860px; margin: 0 auto; padding: 22px 56px 110px; }
-@media (max-width: 1099px) { .nt-doc { padding: 22px 28px 90px; } }
+.notes-modal.cq-narrow .nt-doc { padding: 22px 28px 90px; }
 .nt-tools { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 0 0 22px; font-size: 13px; color: var(--mut); }
 .nt-tools .grow { flex: 1; }
 .nt-tools .btn { white-space: nowrap; }
@@ -121,7 +119,16 @@
 .nt-empty { border: 1px dashed var(--line); border-radius: 10px; padding: 22px 26px; max-width: 560px; color: var(--mut); }
 .nt-empty h3 { margin: 0 0 6px; font: 700 18px var(--serif); color: var(--ink); }
 .nt-empty p { margin: 0 0 6px; font-size: 14px; }
-.nt-edit { display: block; width: 100%; min-height: 46vh; resize: vertical; font: 13.5px/1.55 ui-monospace, "SFMono-Regular", Menlo, monospace; tab-size: 2; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.nt-edit { display: block; width: 100%; height: 100%; min-height: 0; resize: none; font: 13.5px/1.55 ui-monospace, "SFMono-Regular", Menlo, monospace; tab-size: 2; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+/* édition : la zone de texte remplit la fenêtre (ou la hauteur choisie) ; Save et Cancel restent visibles */
+.nt-docwrap.editing .nt-doc { height: 100%; display: flex; flex-direction: column; padding-bottom: 16px; }
+.nt-docwrap.editing .nt-doc > * { flex: none; }
+.nt-docwrap.editing .nt-doc > .nt-edwrap { position: relative; flex: 1 1 0; min-height: 80px; }
+.nt-eh { position: absolute; left: 0; right: 0; bottom: -11px; height: 10px; cursor: ns-resize; touch-action: none; }
+.nt-eh::after { content: ""; position: absolute; left: calc(50% - 22px); width: 44px; top: 3px; height: 4px; border-radius: 4px; background: var(--line); }
+.nt-eh:hover::after { background: var(--accent); }
+.nt-tools.nt-actions { margin: 14px 0 0; }
+.nt-mirror { position: absolute; visibility: hidden; top: 0; left: -9999px; white-space: pre-wrap; overflow-wrap: break-word; }
 .nt-doc .cs-doc { font-size: 15.5px; line-height: 1.6; }
 .nt-doc .cs-doc ul { margin: 3px 0 5px; padding-left: 26px; }
 .nt-doc .cs-doc li { margin: 4px 0; }

@@ -59,14 +59,21 @@ const remember = (slug, id) => { try { window.localStorage.setItem(REMEMBER + sl
 const CHEV = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg>';
 
 /** Ouvre la fenêtre « Course material » (devant la page). `deck` : id d'un deck ; `page` : page de ce deck (1 par défaut). */
-function open({ slug, deck = null, page = 1 } = {}) {
+function open({ slug, deck = null, page = null } = {}) {
   const course = CQ.nav.findCourse(slug);
   if (!course) return null;
   const body = el("div", { class: "sl-body" }, el("p", { class: "sl-msg muted", role: "status" }, "Loading slides…"));
-  let viewer = null, closed = false, stopDark = () => {};
+  let viewer = null, closed = false, stopDark = () => {}, frame = null;
   const modal = CQ.ui.modal({ title: `Course material · ${course.name}`, body, wide: true, actions: [{ label: "Close" }],
+    canClose: (reason) => {
+      if (!frame) return true;
+      if (frame.standalone) return false;                     // l'onglet dédié ne se vide pas
+      if (reason === "escape" && frame.isFull()) { frame.setFull(false); return false; }
+      return true;
+    },
     onClose: () => { closed = true; stopDark(); if (viewer) viewer.dispose(); } });
   modal.dialog.classList.add("slides-modal");
+  frame = CQ.ui.frame(modal, { key: "material" });
   stopDark = CQ.slides.followDark(modal.dialog);          // les pages suivent le thème de l'OS, en direct
   api("GET", `/api/courses/${encodeURIComponent(slug)}/slides`).then((info) => info, (err) => ({ available: false, message: `Slides could not be loaded (${err.message}).`, decks: [] }))
     .then((info) => {
@@ -77,15 +84,19 @@ function open({ slug, deck = null, page = 1 } = {}) {
         body.replaceChildren(el("div", { class: "sl-msg" }, el("p", { class: "sl-big" }, "No course material to show."), el("p", { class: "muted" }, unavailableText(info))));
         return;
       }
-      viewer = buildViewer({ slug, decks: info.decks, first, page });
+      viewer = buildViewer({ slug, decks: info.decks, first, page, frame });
       body.replaceChildren(viewer.el);
       viewer.start();
     });
   return modal;
 }
 
-function buildViewer({ slug, decks, first, page }) {
-  const st = { deck: first, zoom: 1, page: 1 };
+function buildViewer({ slug, decks, first, page, frame }) {
+  const zoomKey = `${REMEMBER}zoom:${slug}`, posKey = (d) => `${REMEMBER}pos:${slug}:${d.id}`;
+  const load = (k) => { try { return JSON.parse(window.localStorage.getItem(k)); } catch (_) { return null; } };
+  const keep = (k, v) => { try { window.localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* gardé le temps de la page */ } };
+  const st = { deck: first, zoom: ZOOM.levels.includes(load(zoomKey)) ? load(zoomKey) : 1, page: 1 };
+  let at = { page: 1, frac: 0 }, held = true;                 // held : on remet la position tant que l'étudiant n'a rien touché
   const byId = new Map(decks.map((d) => [d.id, d]));
 
   const deckBtn = el("button", { type: "button", class: "sl-deckbtn", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": "Slide deck" });
@@ -93,14 +104,16 @@ function buildViewer({ slug, decks, first, page }) {
   const pdfLink = el("a", { class: "btn small ghost sl-pdf", target: "_blank", rel: "noopener" }, "Open PDF at page 1");
   const goInput = el("input", { type: "number", min: "1", inputmode: "numeric", "aria-label": "Go to page", class: "sl-goinput" });
   const zoomLabel = el("span", { class: "sl-zoom-l", "aria-live": "polite" }, "100%");
-  const mk = (label, text, fn) => el("button", { type: "button", class: "btn small ghost", "aria-label": label, title: label, onclick: fn }, text);
+  const mk = (label, text, fn, extra = "") => el("button", { type: "button", class: `btn small ghost ${extra}`, "aria-label": label, title: label, onclick: fn }, text);
   const zoomOut = mk("Zoom out (−)", "−", () => zoomTo(ZOOM.step(st.zoom, -1)));
   const zoomIn = mk("Zoom in (+)", "+", () => zoomTo(ZOOM.step(st.zoom, 1)));
   const zoomFit = mk("Fit to width (0)", "Fit", () => zoomTo(1));
   const pagesEl = el("div", { class: "sl-pages" });
   const scroller = el("div", { class: "sl-scroll", tabindex: "0", "aria-label": "Slide pages" }, pagesEl);
   const head = el("div", { class: "sl-head" },
-    el("div", { class: "sl-row" }, deckBtn, el("span", { class: "sl-ctx" }, "Full deck"), el("span", { class: "grow" }), pager, pdfLink),
+    el("div", { class: "sl-row" }, deckBtn, el("span", { class: "sl-ctx" }, "Full deck"), el("span", { class: "grow" }), pager, pdfLink,
+      mk("Full screen", "⛶", () => frame.setFull(!frame.isFull()), "sl-full"),
+      mk("Open in new tab", "↗", () => window.open(`${CQ.nav.courseUrl(slug)}?window=material&deck=${encodeURIComponent(st.deck.id)}`, "_blank", "noopener"), "sl-tab-new")),
     el("div", { class: "sl-row" }, el("label", { class: "sl-go" }, "Go to page ", goInput), el("span", { class: "grow" }),
       el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn, zoomFit)));
   const root = el("div", { class: "sl-viewer" }, head, scroller);
@@ -132,7 +145,7 @@ function buildViewer({ slug, decks, first, page }) {
       let img = fig.querySelector("img");
       if (!img) {
         img = el("img", { alt: `Slide ${n}`, decoding: "async" });
-        img.addEventListener("load", () => { fig.classList.remove("err"); fig.classList.add("done"); });
+        img.addEventListener("load", () => { fig.classList.remove("err"); fig.classList.add("done"); if (held) place(); });
         img.addEventListener("error", () => showError(fig, n, "the image could not be decoded"));
         fig.prepend(img);
       }
@@ -166,6 +179,19 @@ function buildViewer({ slug, decks, first, page }) {
     pdfLink.textContent = `Open PDF at page ${st.page}`;
     pdfLink.href = pdfUrl(slug, st.deck, st.page);
   }
+  /** La page affichée et la fraction de cette page déjà passée. */
+  function place() {
+    const fig = pagesEl.children[at.page - 1];
+    if (fig && scroller.isConnected) scroller.scrollTop = at.page > 1 || at.frac ? fig.offsetTop + at.frac * fig.offsetHeight : 0;
+    paintPager();
+  }
+  function notePlace() {
+    if (held || !scroller.isConnected) return;
+    const n = current(), fig = pagesEl.children[n - 1];
+    if (!fig || !fig.offsetHeight) return;
+    at = { page: n, frac: (scroller.scrollTop - fig.offsetTop) / fig.offsetHeight };
+    keep(posKey(st.deck), at);
+  }
   function jump(n) {
     const fig = pagesEl.querySelector(`.sl-page[data-page="${clampPage(n, st.deck.pages)}"]`);
     if (fig) scroller.scrollTop = fig.offsetTop - 12;
@@ -178,7 +204,7 @@ function buildViewer({ slug, decks, first, page }) {
     goInput.max = String(st.deck.pages);
     goInput.value = "";
   }
-  function showDeck(deck, at = 1) {
+  function showDeck(deck, wanted = null) {
     st.deck = deck;
     remember(slug, deck.id);
     io?.disconnect();
@@ -193,8 +219,11 @@ function buildViewer({ slug, decks, first, page }) {
       return fig;
     }));
     applyZoom();
+    const saved = load(posKey(deck));
+    at = wanted ? { page: clampPage(wanted, deck.pages), frac: 0 } : { page: clampPage(saved && saved.page, deck.pages), frac: (saved && Number(saved.frac)) || 0 };
+    held = true;
     scroller.scrollTop = 0;
-    if (at > 1) jump(at); else paintPager();
+    place();
   }
 
   function openDeckMenu() {
@@ -219,14 +248,21 @@ function buildViewer({ slug, decks, first, page }) {
     if (z === st.zoom) return;
     const before = dpi();
     st.zoom = z;
+    keep(zoomKey, z);
+    held = true;
     applyZoom();
+    place();
     if (dpi() !== before) for (const fig of pagesEl.querySelectorAll("figure.sl-page[data-req]")) loadFigure(fig);
   }
 
   deckBtn.addEventListener("click", () => (menu ? CQ.ui.closeMenu(true) : openDeckMenu()));
   deckBtn.addEventListener("keydown", (e) => { if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !menu) { e.preventDefault(); openDeckMenu(); } });
   goInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); jump(goInput.value); } });
-  scroller.addEventListener("scroll", () => { clearTimeout(paintPager.t); paintPager.t = setTimeout(paintPager, 60); }, { passive: true });
+  scroller.addEventListener("scroll", () => { notePlace(); clearTimeout(paintPager.t); paintPager.t = setTimeout(paintPager, 60); }, { passive: true });
+  for (const type of ["wheel", "pointerdown", "keydown", "touchstart"]) scroller.addEventListener(type, () => { held = false; }, { passive: true });
+  goInput.addEventListener("keydown", () => { held = false; });
+  const widthWatch = typeof ResizeObserver === "function" ? new ResizeObserver(() => place()) : null;
+  if (widthWatch) widthWatch.observe(scroller);
   root.addEventListener("keydown", (e) => {
     if (e.target instanceof Element && e.target.closest("input, textarea")) return;
     if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomTo(ZOOM.step(st.zoom, 1)); }
@@ -235,10 +271,17 @@ function buildViewer({ slug, decks, first, page }) {
   });
   return {
     el: root,
-    start() { showDeck(st.deck, clampPage(page, st.deck.pages)); scroller.focus({ preventScroll: true }); },
-    dispose() { disposed = true; io?.disconnect(); clearTimeout(paintPager.t); if (ctl) ctl.abort(); releaseImages(); },
+    start() { showDeck(st.deck, page); scroller.focus({ preventScroll: true }); },
+    dispose() { disposed = true; widthWatch?.disconnect(); io?.disconnect(); clearTimeout(paintPager.t); if (ctl) ctl.abort(); releaseImages(); },
   };
 }
+
+let aloneDone = false;
+CQ.on("page", ({ name, ctx }) => {                            // « Open in new tab » : /c/<slug>?window=material&deck=<id>
+  if (aloneDone || name !== "course" || CQ.ui.standalone() !== "material") return;
+  aloneDone = true;
+  setTimeout(() => open({ slug: ctx.slug, deck: new URLSearchParams(location.search).get("deck") }), 0);
+});
 
 CQ.material = { open };
 })();

@@ -96,8 +96,58 @@ function highlight(raw, words, esc) {
   return String(raw).split(re).map((p, i) => (i % 2 ? `<mark>${esc(p)}</mark>` : esc(p))).join("");
 }
 
+/** Markdown → {text, from, to} : le texte tel qu'il est AFFICHÉ, sans blancs, avec pour chaque caractère sa plage dans la source.
+ *  Une formule compte pour un seul caractère (\u0002). Mêmes délimiteurs que md() (app.js) et sheetToHtml (cheatsheet.js). */
+function projectMarkdown(src) {
+  const s = String(src), drop = new Uint8Array(s.length), math = new Map();
+  let masked = s.split("");
+  const hide = (a, b) => { for (let i = a; i < b; i++) drop[i] = 1; };
+  const mask = (a, b) => { for (let i = a; i < b; i++) if (masked[i] !== "\n") masked[i] = "\u0001"; };
+  const each = (re, fn) => { const str = masked.join(""); let m; while ((m = re.exec(str))) fn(m, m.index, m.index + m[0].length); };
+  each(/^[ \t]*```[^\n]*\n([\s\S]*?)(?:^[ \t]*```[^\n]*$|$(?![\s\S]))/gm, (m, a, b) => {      // bloc de code : contenu littéral
+    const start = a + m[0].indexOf("\n") + 1;
+    hide(a, start); hide(start + m[1].length, b); mask(a, b);
+  });
+  each(/`([^`\n]+)`/g, (m, a, b) => { hide(a, a + 1); hide(b - 1, b); mask(a, b); });
+  each(/\\\$/g, (m, a, b) => { hide(a, a + 1); mask(a, b); });
+  const formula = (m, a, b) => { math.set(a, b); hide(a + 1, b); mask(a, b); };
+  each(/\$\$[\s\S]+?\$\$/g, formula);
+  each(/\$[^$\n]+?\$/g, formula);
+  each(/^[ \t]*#{1,6}[ \t]/gm, (m, a, b) => { hide(a, b); mask(a, b); const end = s.indexOf("\n", b), line = s.slice(b, end < 0 ? s.length : end);
+    let n = line.length; while (n && /[#\s]/.test(line[n - 1])) n--; hide(b + n, b + line.length); });
+  each(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/gm, (m, a, b) => { hide(a, b); mask(a, b); });
+  each(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/gm, (m, a, b) => { if (m[0].includes("|")) { hide(a, b); mask(a, b); } });
+  each(/^[ \t]*\|.*$/gm, (m, a) => { for (let i = 0; i < m[0].length; i++) if (m[0][i] === "|") { if (m[0][i - 1] !== "\\") hide(a + i, a + i + 1); else hide(a + i - 1, a + i); } });
+  const pair = (re, open) => each(re, (m, a, b) => { const at = a + (m[1] === undefined ? 0 : m[1].length); hide(at, at + open); hide(b - open, b); mask(at, at + open); mask(b - open, b); });
+  pair(/\*\*[^\n]+?\*\*/g, 2);
+  pair(/==[^\n]+?==/g, 2);
+  pair(/(^|[^*\w])\*(?!\s)[^\n]+?(?<!\s)\*(?!\*)/gm, 1);
+  let text = "";
+  const from = [], to = [];
+  for (let i = 0; i < s.length; i++) {
+    if (math.has(i)) { text += "\u0002"; from.push(i); to.push(math.get(i)); }
+    else if (!drop[i] && !/\s/.test(s[i])) { text += s[i]; from.push(i); to.push(i + 1); }
+  }
+  return { text, from, to };
+}
+
+/** Plage source d'une sélection : `before` = texte affiché avant elle, `picked` = texte sélectionné (projetés, sans blancs). Si
+ *  l'affichage et la source divergent, l'occurrence la plus proche, sinon le seul emplacement estimé. */
+function sourceRange(src, before, picked) {
+  const p = projectMarkdown(src);
+  let a = before.length;
+  if (picked && !p.text.startsWith(picked, a)) {
+    let best = -1;
+    for (let i = p.text.indexOf(picked); i >= 0; i = p.text.indexOf(picked, i + 1)) if (best < 0 || Math.abs(i - a) < Math.abs(best - a)) best = i;
+    if (best >= 0) a = best;
+    else picked = "";
+  }
+  if (a >= p.text.length) return [String(src).length, String(src).length];
+  return picked ? [p.from[a], p.to[a + picked.length - 1]] : [p.from[a], p.from[a]];
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { normTag, plainMd, snippetOf, parseQuery, hasQuery, matchesQuery, ordered, tagCounts, whenLabel, longDate, suggestTitle,
+  module.exports = { projectMarkdown, sourceRange, normTag, plainMd, snippetOf, parseQuery, hasQuery, matchesQuery, ordered, tagCounts, whenLabel, longDate, suggestTitle,
     sourceLabel, highlight, trunc, MAX_TEXT, TAG_MAX };
 }
 if (typeof window === "undefined" || typeof document === "undefined" || !window.CQ) return;
@@ -109,7 +159,9 @@ if (!CQ.sheet || !CQ.ui) { console.error("course-quiz: notes.js needs cheatsheet
 const { el, esc } = CQ.h;
 const { sheetToHtml, rangeMarkdown, locate, navAdapter, notify } = CQ.sheet;
 
-const narrow = () => window.innerWidth < 1100;
+const narrow = () => (W && W.frame ? W.frame.isNarrow() : window.innerWidth < 1100);
+const load = (k) => { try { return JSON.parse(window.localStorage.getItem(`course-quiz:notes:${k}`)); } catch (_) { return null; } };
+const keep = (k, v) => { try { window.localStorage.setItem(`course-quiz:notes:${k}`, JSON.stringify(v)); } catch (_) { /* gardé le temps de la page */ } };
 const SV = (inner, cls = "") => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${inner}</svg>`;
 const IC = {
   sheet: SV('<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M10 13h6M10 17h6"/>'),
@@ -123,6 +175,8 @@ const IC = {
   close: SV('<path d="M6 6l12 12M18 6L6 18"/>'),
   more: SV('<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>', "fill"),
   edit: SV('<path d="M12 20h9"/><path d="M16.5 3.5l4 4L8 20H4v-4z"/>'),
+  full: SV('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>'),
+  tab: SV('<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5H5V6h5"/>'),
   clip: SV('<rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2V7a2 2 0 00-2-2h-2"/>'),
 };
 
@@ -194,6 +248,8 @@ const pinTitle = (n) => (n.cheat ? "The cheat sheet is always pinned" : n.pinned
 const toolsHTML = (n) => `<div class="nt-tools" id="nt-toolsrow"><span>${n.revision && n.revision !== "0" ? `Updated ${esc(whenLabel(n.updated_at))}` : "Not started yet"}</span><span class="grow"></span>
       <button class="nt-iconbtn${W.edit ? " on" : ""}" type="button" data-act="edit" aria-label="Edit" title="Edit"${W.edit ? " disabled" : ""}>${IC.edit}</button>
       <button class="nt-iconbtn" type="button" data-act="copy" aria-label="Copy as Markdown" title="Copy as Markdown">${IC.clip}</button>
+      ${W.edit || (W.frame && W.frame.standalone) ? "" : `<button class="nt-iconbtn" type="button" data-act="full" aria-label="Full screen" title="Full screen">${IC.full}</button>
+      <button class="nt-iconbtn" type="button" data-act="newtab" aria-label="Open in new tab" title="Open in new tab">${IC.tab}</button>`}
       <button class="nt-iconbtn${n.pinned ? " on" : ""}" type="button" data-act="pin" aria-pressed="${!!n.pinned}" aria-label="${pinTitle(n)}" title="${pinTitle(n)}"${n.cheat ? ' aria-disabled="true"' : ""}>${IC.pin}</button>
       <button class="nt-iconbtn" type="button" data-act="more" aria-label="Note actions" title="Note actions" aria-haspopup="menu">${IC.more}</button></div>`;
 const dateHTML = (n) => `<div class="nt-date" id="nt-daterow">${esc(longDate(n.created_at))}${n.cheat ? `<span class="nt-badge">${IC.pin} Pinned · always here</span>` : n.pinned ? `<span class="nt-badge">${IC.pin} Pinned</span>` : ""}</div>`;
@@ -210,8 +266,9 @@ function editorHTML(n) {
         <button class="btn small ghost" type="button" data-act="discard"${W.busy ? " disabled" : ""}>Discard mine, show the latest</button>
         <button class="btn small ghost" type="button" data-act="copy-draft">Copy my text</button></div></div>`
     : W.restored ? `<div class="cs-alert" role="status">Restored your unsaved edit. Save it, or cancel to drop it.</div>` : "";
-  return `${alert}<textarea class="nt-edit" id="ed" spellcheck="false" aria-label="Note (Markdown)">${esc(W.draft)}</textarea>
-    <div class="nt-tools" style="margin:10px 0 0"><button class="btn small solid" type="button" data-act="save" title="Ctrl+Enter"${W.busy || W.conflict ? " disabled" : ""}>Save</button>
+  return `${alert}<div class="nt-edwrap"><textarea class="nt-edit" id="ed" spellcheck="false" aria-label="Note (Markdown)">${esc(W.draft)}</textarea>
+      <div class="nt-eh" title="Drag to resize the height · double-click to fill the window"></div></div>
+    <div class="nt-tools nt-actions"><button class="btn small solid" type="button" data-act="save" title="Ctrl+Enter"${W.busy || W.conflict ? " disabled" : ""}>Save</button>
     <button class="btn small ghost" type="button" data-act="cancel"${W.busy ? " disabled" : ""}>Cancel</button>
     <span class="small muted">Markdown: ## headings, - bullets, ==highlight==, $…$ formulas.</span></div>`;
 }
@@ -220,7 +277,7 @@ function docHTML(n) {
   const body = W.edit ? editorHTML(n)
     : n.markdown.trim() ? `<article class="cs-doc md" id="nbody">${sheetToHtml(n.markdown, CQ.h).html}</article>` : emptyHTML(n);
   const err = W.error ? `<div class="cs-alert err" role="alert">${esc(W.error)}</div>` : "";
-  return `<div class="nt-docwrap" id="docwrap"><div class="nt-doc">
+  return `<div class="nt-docwrap${W.edit ? " editing" : ""}" id="docwrap"><div class="nt-doc">
     ${toolsHTML(n)}${err}
     <div class="nt-titlebox"><h1 class="nt-title" data-title${n.cheat ? ' title="The cheat sheet always exists and keeps its name"' : ' contenteditable="true" spellcheck="false" title="Click to rename"'}>${esc(n.title)}</h1></div>
     ${dateHTML(n)}${tagsHTML(n)}${body}</div></div>`;
@@ -279,6 +336,34 @@ function draw() {
   const sc = q("#nt-scroll"), top = sc ? sc.scrollTop : 0;
   W.host.innerHTML = shellHTML();
   const again = q("#nt-scroll"); if (again) again.scrollTop = top;
+  settleDoc();
+}
+/** Après un dessin de la note : lecture → là où on en était ; édition → hauteur choisie. */
+function settleDoc() {
+  const wrap = q("#docwrap"), n = active();
+  if (!wrap || !n) return;
+  if (W.edit) { sizeEditor(); return; }
+  if (q("#nbody")) wrap.scrollTop = (load(`pos:${keyOf(n)}`) || 0) * wrap.scrollHeight;
+}
+/** La hauteur choisie est une base flex qui rétrécit seule : Save et Cancel restent toujours dans la fenêtre. */
+function sizeEditor() {
+  const box = q(".nt-edwrap");
+  if (!box) return;
+  const apply = (px) => { box.style.flex = px ? `0 1 ${px}px` : ""; };
+  apply(load("editor"));
+  const h = q(".nt-eh", box);
+  h.addEventListener("dblclick", () => { keep("editor", 0); apply(0); });
+  h.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    h.setPointerCapture(e.pointerId);
+    const y = e.clientY, start = box.offsetHeight;
+    let moved = false;
+    const move = (ev) => { moved = true; apply(Math.max(120, start + ev.clientY - y)); };
+    const up = () => { h.removeEventListener("pointermove", move); h.removeEventListener("lostpointercapture", up); if (moved) { apply(box.offsetHeight); keep("editor", box.offsetHeight); } };
+    h.addEventListener("pointermove", move);
+    h.addEventListener("lostpointercapture", up);
+  });
 }
 /** La colonne seule (recherche, épinglage, ajout) : ni le focus de la recherche ni le défilement ne sont perdus. */
 function drawList() {
@@ -291,7 +376,7 @@ function drawList() {
 function drawDoc() {
   if (!W || W.closed) return;
   const wrap = q("#docwrap");
-  if (wrap) wrap.outerHTML = docHTML(active()); else draw();
+  if (wrap) { wrap.outerHTML = docHTML(active()); settleDoc(); } else draw();
 }
 /** L'en-tête de la note (outils, date et badge) se redessine seul : épingler ne fait ni défiler ni perdre le focus. */
 function drawHead() {
@@ -314,6 +399,7 @@ function restoreDraft(n) {
 }
 function select(id, { flash = false } = {}) {
   if (!W) return;
+  keep(`last:${W.slug}`, id);
   W.active = id; W.edit = false; W.tagEdit = false; W.conflict = null; W.restored = false; W.error = null;
   const n = active();
   if (n) restoreDraft(n);
@@ -347,22 +433,23 @@ function open({ slug, id = null, flash = false } = {}) {
   if (W && !W.closed && W.slug === slug) { if (id) select(id, { flash }); return W.modal; }
   if (W && !W.closed) W.modal.close("api");
   const host = el("div", { class: "nt-host" });
-  const w = W = { slug, name: course.name, host, notes: ordered((CACHE.get(slug) || { notes: [] }).notes), active: id || LAST.get(slug) || "cheat", q: "", edit: false,
+  const w = W = { slug, name: course.name, host, notes: ordered((CACHE.get(slug) || { notes: [] }).notes), active: id || load(`last:${slug}`) || "cheat", q: "", edit: false,
     draft: "", base: "", conflict: null, busy: false, error: null, panel: narrow() ? "hidden" : "open", tagEdit: false, restored: false, loaded: false,
-    swap: false, closed: false, menuFor: null, modal: null };
+    swap: false, closed: false, menuFor: null, modal: null, frame: null };
   w.modal = CQ.ui.modal({ body: host, wide: true, labelledby: "nt-h2",
-    onClose: () => { w.closed = true; if (W === w) { LAST.set(slug, w.active); W = null; } document.removeEventListener("visibilitychange", onVisible); },
+    onClose: () => { w.closed = true; if (W === w) { keep(`last:${slug}`, w.active); W = null; } document.removeEventListener("visibilitychange", onVisible); },
     canClose: canClose });
   w.modal.dialog.classList.add("notes-modal");
   w.modal.dialog.setAttribute("aria-label", `Notes · ${course.name}`);
+  w.frame = CQ.ui.frame(w.modal, { key: "notes", narrowAt: 1060, onResize: closeFloat,
+    onNarrow: (on) => { w.panel = on ? "hidden" : "open"; const sh = q(".nt-shell", host); if (sh) sh.classList.toggle("list-off", on); } });
   wire(host);
   document.addEventListener("visibilitychange", onVisible);
-  if (!w.notes.some((n) => n.id === w.active)) w.active = "cheat";
+  if (w.notes.length && !w.notes.some((n) => n.id === w.active)) w.active = "cheat";
   draw();
   loadInto(w).then(() => { if (W === w && id) select(id, { flash }); });
   return w.modal;
 }
-const LAST = new Map();                                     // slug → dernière note montrée (rouvrir la fenêtre y revient)
 function onVisible() {
   if (!document.hidden && W && !W.closed && !W.edit) loadInto(W, { quiet: true });
 }
@@ -370,7 +457,9 @@ function onVisible() {
 /** Échap et clic sur le voile : la fenêtre ne se ferme qu'une fois ce qui est en cours réglé (champ de recherche, étiquette, renommage, édition). */
 function canClose(reason) {
   if (!W) return true;
+  if (W.frame && W.frame.standalone) return false;              // l'onglet dédié ne se vide pas
   if (reason === "escape") {
+    if (W.frame && W.frame.isFull()) { W.frame.setFull(false); return false; }
     const sug = q("#qsug");
     if (sug && !sug.hidden) { sug.hidden = true; return false; }
     if (W.tagEdit) { W.tagEdit = false; drawTags(); return false; }
@@ -488,12 +577,49 @@ function noteMenu(n, x, y, fromNote) {
 
 // -- édition
 
-function startEdit() {
+/** `range` = [début, fin] dans le Markdown : sélectionné et amené à l'écran ; sans lui, le curseur va à la fin. */
+function startEdit(range = null) {
   const n = active(); if (!n) return;
   Object.assign(W, { edit: true, base: n.revision, draft: n.markdown, conflict: null, restored: false });
   kept.set(keyOf(n), { base: W.base, draft: W.draft });
   drawDoc();
-  const ed = q("#ed"); if (ed) { ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }
+  const ed = q("#ed");
+  if (!ed) return;
+  ed.focus({ preventScroll: true });
+  const [a, b] = range || [ed.value.length, ed.value.length];
+  ed.setSelectionRange(a, b);
+  if (range) scrollToOffset(ed, a);
+}
+/** setSelectionRange ne fait pas défiler une zone de texte : la hauteur du texte qui précède, mesurée dans un double. */
+function scrollToOffset(ed, at) {
+  const cs = getComputedStyle(ed), mirror = el("div", { class: "nt-mirror" });
+  for (const p of ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "tabSize", "paddingTop", "paddingLeft", "paddingRight"]) mirror.style[p] = cs[p];
+  mirror.style.width = `${ed.clientWidth}px`;
+  mirror.textContent = ed.value.slice(0, at);
+  const mark = el("span", {}, ".");
+  mirror.append(mark);
+  document.body.append(mirror);
+  ed.scrollTop = Math.max(0, mark.offsetTop - ed.clientHeight / 3);
+  mirror.remove();
+}
+
+/** Texte affiché d'un morceau de la note, comme projectMarkdown : sans blancs, une formule = \u0002. */
+function shownText(node) {
+  if (node.nodeType === 3) return node.nodeValue.replace(/\s+/g, "");
+  if (node.nodeType === 1 && (node.classList.contains("katex") || node.matches("code.tex"))) return "\u0002";
+  return Array.from(node.childNodes, shownText).join("");
+}
+/** Sélection dans la note affichée → plage dans son Markdown. */
+function selectedSource(body, range, markdown) {
+  const r = range.cloneRange();
+  const formula = (node) => (node.nodeType === 1 ? node : node.parentElement).closest(".katex, code.tex");
+  const f1 = formula(r.startContainer), f2 = formula(r.endContainer);
+  if (f1) r.setStartBefore(f1);
+  if (f2) r.setEndAfter(f2);
+  const pre = document.createRange();
+  pre.setStart(body, 0);
+  pre.setEnd(r.startContainer, r.startOffset);
+  return sourceRange(markdown.replace(/\r\n?/g, "\n"), shownText(pre.cloneContents()), shownText(r.cloneContents()));
 }
 function stopEdit() {
   const n = active();
@@ -566,6 +692,8 @@ const ACT = {
   new: () => newNote(),
   "panel-toggle": () => { W.panel = W.panel === "hidden" ? "open" : "hidden"; draw(); },
   edit: () => startEdit(),
+  full: () => W.frame.setFull(!W.frame.isFull()),
+  newtab: () => window.open(`${CQ.nav.courseUrl(W.slug)}?window=notes&note=${encodeURIComponent(active().id)}`, "_blank", "noopener"),
   save: () => save(W.conflict ? W.conflict.revision : W.base),
   overwrite: () => save(W.conflict.revision),
   discard: () => { const n = active(); if (W.conflict) putNote(W.slug, W.conflict); kept.delete(keyOf(n)); Object.assign(W, { edit: false, conflict: null, restored: false }); drawDoc(); },
@@ -582,6 +710,12 @@ const ACT = {
 };
 
 function wire(host) {
+  host.addEventListener("scroll", (e) => {                     // la position de lecture de chaque note
+    const wrap = e.target, n = active();
+    if (!n || W.edit || wrap.id !== "docwrap" || !q("#nbody", wrap)) return;
+    closeFloat();
+    keep(`pos:${keyOf(n)}`, wrap.scrollTop / wrap.scrollHeight);
+  }, true);
   host.addEventListener("click", (e) => {
     if (e.target.closest(".nt-rename")) return;
     const tp = e.target.closest("[data-tagpick]");
@@ -676,7 +810,7 @@ function selectionInfo({ target, selection, selectionRange }) {
     if (!body || !n || !body.contains(selectionRange.commonAncestorContainer)) return null;
     const text = rangeMarkdown(selectionRange);
     if (!text) return null;
-    return { slug: W.slug, name: W.name, text, from: n.id, label: n.cheat ? "Cheat sheet" : trunc(n.title, 30),
+    return { slug: W.slug, name: W.name, text, from: n.id, edit: selectedSource(body, selectionRange, n.markdown), label: n.cheat ? "Cheat sheet" : trunc(n.title, 30),
       found: { slug: W.slug, name: W.name, source: { where: "note", note_id: n.id } } };
   }
   const inChat = !!target.closest("#drawer");
@@ -805,14 +939,15 @@ function showPill(sel, rect) {
   closeFloat();
   const fromCheat = sel.from === "cheat";
   const pill = el("div", { class: "nt-pill cq-float", role: "toolbar", "aria-label": "Add the selection to…",
-    html: `<span class="l">Add to</span>${fromCheat ? "" : `<button type="button" data-add="cheat">${IC.sheet} Cheat sheet</button>`}<button type="button" data-add="new">${IC.plus} New note</button><button type="button" data-pickbtn>Note ${IC.chev}</button>` });
+    html: `${sel.edit ? `<button type="button" data-edit>${IC.edit} Edit</button>` : ""}<span class="l">Add to</span>${fromCheat ? "" : `<button type="button" data-add="cheat">${IC.sheet} Cheat sheet</button>`}<button type="button" data-add="new">${IC.plus} New note</button><button type="button" data-pickbtn>Note ${IC.chev}</button>` });
   pill.addEventListener("mousedown", (e) => e.preventDefault());                    // garde la sélection
   pill.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
     if (b.hasAttribute("data-pickbtn")) { const r = pill.getBoundingClientRect(); openPicker(sel, r.left, r.bottom + 8); return; }
     closeFloat();
-    if (b.dataset.add === "cheat") addTo(sel, "cheat"); else newNoteDialog(sel);
+    if (b.hasAttribute("data-edit")) startEdit(sel.edit);
+    else if (b.dataset.add === "cheat") addTo(sel, "cheat"); else newNoteDialog(sel);
   });
   FLOAT = { el: pill, kind: "pill" };
   const pos = placeFloat(pill, rect.left, rect.bottom + 10);
@@ -822,8 +957,9 @@ function showPill(sel, rect) {
 
 /** Items « Add to … » du clic droit (les mêmes pour toutes les pages) : cheat sheet, nouvelle note, une autre note (sous-menu). */
 function menuItems(sel) {
-  if (sel.text.length > MAX_TEXT) return [{ label: "Add to cheat sheet", hint: `selection too long (${sel.text.length} / ${MAX_TEXT})`, disabled: true }];
-  const items = [];
+  const edit = sel.edit ? [{ label: "Edit here", onSelect: () => startEdit(sel.edit) }, { separator: true }] : [];
+  if (sel.text.length > MAX_TEXT) return [...edit, { label: "Add to cheat sheet", hint: `selection too long (${sel.text.length} / ${MAX_TEXT})`, disabled: true }];
+  const items = [...edit];
   if (sel.from !== "cheat") items.push({ label: "Add to cheat sheet", hint: trunc(sel.name, 28), onSelect: () => addTo(sel, "cheat") });
   items.push({ label: "Add to new note…", onSelect: () => newNoteDialog(sel) });
   items.push({ label: "Add to note", submenu: () => {
@@ -862,7 +998,7 @@ document.addEventListener("mouseup", (e) => {
     if (!s || !s.rangeCount || s.isCollapsed) return;
     const range = s.getRangeAt(0);
     const sel = selectionInfo({ target, selection: s.toString(), selectionRange: range });
-    if (!sel || sel.text.length > MAX_TEXT) return;
+    if (!sel || (sel.text.length > MAX_TEXT && !sel.edit)) return;
     const pageName = (CQ.page || {}).name;                  // la barre n'apparaît que là où l'on lit un quiz, une correction, le chat ou une note
     if (!sel.from && sel.found.source.where !== "chat" && pageName !== "take" && pageName !== "results") return;
     showPill(sel, range.getBoundingClientRect());
@@ -897,6 +1033,13 @@ CQ.register("cheatsheet",
     });
     CQ.nav.go(CQ.nav.courseUrl(ctx.slug), { replace: true });
   });
+
+let aloneDone = false;
+CQ.on("page", ({ name, ctx }) => {                            // « Open in new tab » : /c/<slug>?window=notes&note=<id>
+  if (aloneDone || name !== "course" || CQ.ui.standalone() !== "notes") return;
+  aloneDone = true;
+  setTimeout(() => open({ slug: ctx.slug, id: new URLSearchParams(location.search).get("note") }), 0);
+});
 
 CQ.notes = { open, isOpen: () => !!(W && !W.closed), prefetch, normTag, whenLabel };
 })();
