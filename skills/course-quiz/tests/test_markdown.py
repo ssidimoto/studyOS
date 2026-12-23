@@ -53,14 +53,30 @@ class TestMarkdown(unittest.TestCase):
         got, = self.render("4.7*11.2 and 7.8*4.1, *real* and a**b**c")
         self.assertEqual(got, "<p>4.7*11.2 and 7.8*4.1, <em>real</em> and a<strong>b</strong>c</p>")
 
+    def test_internal_links_reach_their_heading(self):
+        html, = self.render("[a](#0-setup-and-toy-data) [b](http://e)")
+        self.assertIn('<a href="#0-setup-and-toy-data" class="md-anchor">', html)
+        self.assertIn('<a href="http://e" target="_blank"', html)
+        got = self.run_js("""const m = require('./assets/markdown.js');
+          const pairs = [['#0-setup-and-toy-data', '0. Setup and toy data'], ['#8-regression-statsmodels', '8. Regression (statsmodels)'],
+            ['#4-group-aggregate-combine-reshape', '4. Group, aggregate, combine, reshape'], ['#Traps%20and%20Discuss%20answers', 'Traps and Discuss answers']];
+          console.log(JSON.stringify(pairs.map(([h, t]) => m.anchorKey(h) === m.slug(t))))""")
+        self.assertEqual(got, [True] * 4)
+
+    def test_a_list_keeps_its_first_number(self):
+        got = self.run_js("""const sh = require('./assets/cheatsheet.js');
+          console.log(JSON.stringify(sh.sheetToHtml('0. zero\\n1. one', {md, mdInline, esc: String}).html))""")
+        self.assertEqual(got, '<ol start="0"><li>zero</li><li>one</li></ol>')
+
     def test_one_line_text_never_becomes_a_block(self):
-        got = self.run_js("console.log(JSON.stringify(['> 5%', '# of users', '---'].map(mdInline)))")
-        self.assertEqual(got, ["&gt; 5%", "# of users", "---"])
+        got = self.run_js("console.log(JSON.stringify(['> 5%', '# of users', '---', '0. Setup'].map(mdInline)))")
+        self.assertEqual(got, ["&gt; 5%", "# of users", "---", "0. Setup"])
 
     def test_edit_here_finds_the_source_through_the_new_syntax(self):
         for source, before, picked in (("> quoted word", "quoted", "word"), ("see [the docs](http://e/a) now", "seethedocs", "now"),
                                        ("a ~~old~~ new", "aold", "new"), ("_it_ then __bold__ end", "itthenbold", "end"),
-                                       ("a \\* b", "a*", "b"), ("> ```c\n> int x;\n> ```", "int", "x;"), ("a\n\n---\n\nz", "a", "z")):
+                                       ("a \\* b", "a*", "b"), ("> ```c\n> int x;\n> ```", "int", "x;"), ("a\n\n---\n\nz", "a", "z"),
+                                       ("| `a \\| b` | end |\n|---|---|", "a|b", "end")):
             with self.subTest(source=source):
                 a, b = self.run_js(f"console.log(JSON.stringify(n.sourceRange({json.dumps(source)}, {json.dumps(before)}, {json.dumps(picked)})))")
                 self.assertEqual(source[a:b], picked)

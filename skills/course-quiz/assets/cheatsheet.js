@@ -243,7 +243,8 @@ function listHtml(items, mdInline) {
       top = stack[stack.length - 1];
     }
     if (!top || it.indent > top.indent) {
-      html += `<${tag}>`;
+      const first = it.ordered && Number.isInteger(it.start) && it.start !== 1 ? ` start="${it.start}"` : "";
+      html += `<${tag}${first}>`;
       stack.push({ indent: it.indent, tag });
     } else {
       html += "</li>";
@@ -326,7 +327,7 @@ function sheetToHtml(markdown, h) {
       const items = [];
       for (; i < lines.length; i++) {
         const m = ITEM.exec(lines[i]);
-        if (m) { items.push({ indent: m[1].replace(/\t/g, "    ").length, ordered: /\d/.test(m[2]), text: m[3] }); continue; }
+        if (m) { items.push({ indent: m[1].replace(/\t/g, "    ").length, ordered: /\d/.test(m[2]), start: parseInt(m[2], 10), text: m[3] }); continue; }
         if (!lines[i].trim() && i + 1 < lines.length && ITEM.test(lines[i + 1])) continue;      // ligne vide entre deux puces
         if (/^\s{2,}\S/.test(lines[i]) && items.length) { items[items.length - 1].text += ` ${lines[i].trim()}`; continue; }
         break;
