@@ -79,12 +79,20 @@ class TestEditProposals(unittest.TestCase):
         return json.loads(res.stdout)
 
     def test_blocks_are_extracted_and_hidden(self):
-        got = self.run_js("""console.log(JSON.stringify([c.extractEdits('Here.\\n<cq-edit>{"op":"append","note":"cheat","new":"- x"}</cq-edit>'),
-          c.extractEdits('Here. <cq-edit>{"op":'), c.extractEdits('Here. <cq-e'), c.extractEdits('<cq-edit>{"op":"delete","new":"x"}</cq-edit>')]))""")
-        self.assertEqual(got[0]["text"], "Here.")
-        self.assertEqual(got[0]["proposals"][0]["new"], "- x")
+        got = self.run_js("""const E = (body) => c.extractEdits(`Here. <cq-edit>${body}`);
+          console.log(JSON.stringify([E('{"op":"append","note":"cheat"}\\n<new>- x</new></cq-edit>'), E('{"op":'), c.extractEdits('Here. <cq-e'),
+            E('{"op":"delete"}<new>x</new></cq-edit>'), E('{"op":"append"}\\n<new>\\n  - $\\\\frac{\\\\beta}{\\\\theta} \\\\sigma$\\n  - two\\n</new></cq-edit>'),
+            E('{"op":"replace","note":"cheat"}\\n<old>- a</old>\\n<new></new></cq-edit>')]))""")
+        self.assertEqual((got[0]["text"], got[0]["proposals"][0]["new"]), ("Here.", "- x"))
         self.assertEqual([g["text"] for g in got[1:3]], ["Here.", "Here."])
-        self.assertEqual(got[3]["proposals"], [])
+        self.assertEqual((got[3]["proposals"], got[3]["unreadable"]), ([], 1))
+        self.assertEqual(got[4]["proposals"][0]["new"], "  - $\\frac{\\beta}{\\theta} \\sigma$\n  - two")
+        self.assertEqual(got[5]["proposals"][0]["new"], "")
+
+    def test_deleting_a_line(self):
+        got = self.run_js("""const d = { op: 'replace', old: '- a', new: '' };
+          console.log(JSON.stringify([c.applyEdit('- a\\n- b\\n', d), c.applyEdit('- b\\n', d)]))""")
+        self.assertEqual(got, [{"state": "ready", "markdown": "- b\n"}, {"state": "applied"}])
 
     def test_apply_is_exact_and_never_twice(self):
         got = self.run_js("""const r = { op: 'replace', old: '- cost', new: '- cost and price' }, a = { op: 'append', new: '- z' };

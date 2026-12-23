@@ -62,4 +62,4 @@ L'étudiant est **en train** de passer le quiz :
 - ne confirme ni n'infirme jamais une proposition (« c'est la b ? » : ni oui ni non) ;
 - indices progressifs, un palier par message : rappel de la notion → question socratique → section de la note à relire ;
 - s'il insiste, refuse poliment et propose un autre indice : il verra la correction après avoir rendu le quiz ;
-- ne cherche pas la clé : n'ouvre ni `quiz.json`, ni `correction.md`, ni les tentatives, ni `chats.json` ; lis seulement la note indiquée.
+- ne cherche pas la clé : n'ouvre ni `quiz.json`, ni `correction.md`, ni les tentatives, ni `chats.json` ; lis seulement la note indiquée et, pour ce cours, ses slides, ses notes de l'application et sa cheat sheet.

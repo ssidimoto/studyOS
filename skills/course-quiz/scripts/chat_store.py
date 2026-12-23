@@ -47,6 +47,7 @@ TEMPLATE = ql.SKILL_DIR / "assets" / "chat-workspace" / "CLAUDE.md"
 OLD_TEMPLATE_SHA256 = frozenset({"028866a91533878d39caba267d7509e35cc6341553dd8d88495bac2e5248fd4b",
                                  "f85b22345a95405b75c6735d55967d9f8d14ca8f0e748906e4a492c28a9837ea",
                                  "e8579ddc9e62927ad9b64017eeab78bb480060421a3274af86cd9838acaca225"})
+OLD_TEMPLATE_SHA256 |= {"8dc80c0cfeb11c1729a678042632554fe815de7e69c90dd82464a4ab977c9b85"}
 KINDS = ("general", "course", "quiz", "attempt", "theme", "question", "hint")
 MODES = ("tutor", "hint")
 MAX_TITLE = 120
@@ -426,11 +427,12 @@ def _load_attempt(path):
 
 EDIT_BLOCK = re.compile(r"<cq-edit>.*?(?:</cq-edit>|\Z)", re.DOTALL)
 EDIT_HELP = (
-    "Modifier une note : tu ne peux rien écrire toi-même. Si (et seulement si) l'étudiant demande d'ajouter, corriger ou "
-    "créer une note, réponds en une phrase puis ajoute un bloc <cq-edit>{JSON}</cq-edit> par changement ; la page le montre "
-    "et l'étudiant choisit « Apply ». JSON : {\"course\": \"<semestre>/<dossier du cours>\", \"note\": \"<id, ou cheat>\", "
-    "\"op\": \"replace\"|\"append\"|\"create\", \"title\": \"<titre, pour create>\", \"old\": \"<texte EXACT et "
-    "unique de la note, pour replace>\", \"new\": \"<nouveau texte Markdown>\"}. Lis la note avant un replace.")
+    "Modifier une note : tu ne peux rien écrire toi-même. Si (et seulement si) l'étudiant demande d'ajouter, corriger, "
+    "effacer ou créer une note, réponds en une phrase puis ajoute un bloc par changement ; la page le montre et l'étudiant "
+    "choisit « Apply ». Format exact (première ligne en JSON, puis le texte BRUT, sans échappement) :\n"
+    "<cq-edit>{\"course\": \"<semestre>/<dossier du cours>\", \"note\": \"<id, ou cheat>\", \"op\": \"replace\"}\n"
+    "<old>texte EXACT et unique de la note</old>\n<new>nouveau texte Markdown (vide pour effacer)</new></cq-edit>\n"
+    "op : replace (avec <old>), append (<new> seul), create (<new> seul, et \"title\" dans le JSON). Lis la note avant un replace.")
 
 
 def _course_dir(root, key):
@@ -857,6 +859,10 @@ def build_system_prompt(root, meta) -> str:
             lines += [f"- Quiz en cours : « {info['quiz_title'] or info['quiz_id']} » ({info['quiz_label']}), "
                       f"cours {info['course_name']} — {scope}",
                       _note_line(entry["quiz"], "Note du cours à relire")]
+            folder = _course_dir(root, info["course_key"])
+            if folder is not None:
+                lines.append(f"- Aussi lisibles : slides du cours ({folder / 'quizzes' / 'slides'}), notes prises dans "
+                             f"l'application ({folder / 'quizzes' / 'notes'}) et cheat sheet ({folder / 'quizzes' / 'cheatsheet.md'})")
         return "\n".join(lines)
 
     lines = [TUTOR_BRIEF, "", "Contexte de la conversation :",
@@ -1105,6 +1111,9 @@ def build_context_block(root, meta, text, page=None):
             qid = _hint_question(entry["quiz"], ctx, text, page, meta)
             lines += _hint_lines(entry["quiz"], qid) if qid else \
                 ["Question concernée : non précisée ; demande à l'étudiant sur quelle question il bloque."]
+            folder = _course_dir(root, ctx.get("course_key"))
+            if folder is not None:
+                lines.append(f"Tu peux aussi lire, dans {folder / 'quizzes'} : slides/, notes/ et cheatsheet.md (rien d'autre).")
         if profile:
             lines.append("Profil de l'étudiant :\n" + profile)
         return "\n".join(lines), qid
