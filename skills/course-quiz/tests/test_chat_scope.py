@@ -113,6 +113,10 @@ class TestWiring(unittest.TestCase):
         self.assertNotIn("HINT_PROMPT", chat)
         self.assertNotIn("DISCUSS_PROMPT", chat)
         self.assertIn('closest("#drawer")', ui)
+        self.assertIn('askRow("Anything to specify first? (optional)"', chat)
+        self.assertIn("askBeforeSaving", chat)
+        self.assertIn("D.drawer.replaceChildren(widthGrip(), ", chat)
+        self.assertIn(".tabbar .pills-front { margin-left: auto; }", (ASSETS / "chat.css").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

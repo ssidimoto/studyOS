@@ -330,6 +330,40 @@
 
   // ---------------------------------------------------------------- tiroir
 
+  /** Poignée du bord gauche : largeur gardée ; double-clic = largeur normale ; flèches au clavier. */
+  const WIDTH_KEY = "course-quiz:width:chat";
+  function setWidth(w, keep) {
+    const root = document.documentElement.style;
+    if (w) root.setProperty("--chat-user", `${Math.round(Math.max(300, Math.min(w, window.innerWidth)))}px`);
+    else root.removeProperty("--chat-user");
+    if (!keep) return;
+    try {
+      if (w) localStorage.setItem(WIDTH_KEY, String(parseInt(root.getPropertyValue("--chat-user"), 10)));
+      else localStorage.removeItem(WIDTH_KEY);
+    } catch (_) { /* stockage refusé : la largeur ne sera pas gardée */ }
+  }
+  function widthGrip() {
+    const grip = el("div", { class: "chat-grip", role: "separator", tabindex: "0", "aria-orientation": "vertical",
+      "aria-label": "Chat width", title: "Drag to resize · double-click to reset" });
+    grip.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      grip.setPointerCapture(e.pointerId);
+      const move = (ev) => setWidth(window.innerWidth - ev.clientX);
+      const up = () => { grip.removeEventListener("pointermove", move); setWidth(D.drawer.getBoundingClientRect().width, true); };
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener("pointerup", up, { once: true });
+    });
+    grip.addEventListener("dblclick", () => setWidth(0, true));
+    grip.addEventListener("keydown", (e) => {
+      const step = e.key === "ArrowLeft" ? 40 : e.key === "ArrowRight" ? -40 : 0;
+      if (!step) return;
+      e.preventDefault();
+      setWidth(D.drawer.getBoundingClientRect().width + step, true);
+    });
+    try { setWidth(Number(localStorage.getItem(WIDTH_KEY)) || 0); } catch (_) { /* largeur normale */ }
+    return grip;
+  }
+
   function build() {
     D.drawer = document.getElementById("drawer");
     D.toggle = document.getElementById("chat-toggle");
@@ -374,7 +408,7 @@
       el("div", { class: "chat-compose-row" },
         el("span", { class: "chat-kbd" }, "Enter: send · Shift+Enter: new line"), D.stop, D.send));
     D.live = el("div", { class: "chat-sr", "aria-live": "polite" });
-    D.drawer.replaceChildren(
+    D.drawer.replaceChildren(widthGrip(), 
       el("header", { class: "chat-head" }, D.back, D.title, D.model, D.add, D.close),
       D.ctx, D.banner, D.body, D.suggest, D.form, D.live);
 
@@ -924,15 +958,44 @@
   }
 
   function decorate(node, text) {
-    node.querySelectorAll(".chat-edit, .chat-edit-bad, .chat-save").forEach((x) => x.remove());
+    node.querySelectorAll(".chat-edit, .chat-edit-bad, .chat-save, .chat-ask").forEach((x) => x.remove());
     const ctx = currentContext();
     if (!ctx || ctx.kind === "hint") return;
     const { text: shown, proposals, unreadable } = extractEdits(text);
     if (S.caps.includes("edit")) for (const p of proposals) node.append(editCard(p));
     if (unreadable) node.append(el("div", { class: "chat-notice warn chat-edit-bad" }, "Claude's suggestion couldn't be read: ask again."));
     if (shown && CQ.notes && CQ.notes.save) {
-      node.append(el("button", { class: "btn small ghost chat-save", type: "button", onclick: (e) => saveReply(e.currentTarget, shown) }, "＋ Save to a note"));
+      node.append(el("button", { class: "btn small ghost chat-save", type: "button", onclick: (e) => (S.caps.includes("edit") ? askBeforeSaving(e.currentTarget, shown) : saveReply(e.currentTarget, shown)) }, "＋ Save to a note"));
     }
+  }
+
+  /** Envoie un message préparé par un bouton, sans toucher à ce que l'étudiant est en train d'écrire. */
+  function sendNow(message) {
+    if (S.stream || S.sending || S.polling || !S.available || !S.chat) { toast("Claude is busy: try again in a moment.", true); return false; }
+    const draft = D.input.value;
+    D.input.value = message;                             // submit() lit et vide le champ avant son premier await
+    submit();
+    D.input.value = draft;
+    autosize();
+    return true;
+  }
+
+  /** Petit champ « précise avant que Claude modifie » + son bouton ; Entrée envoie. */
+  function askRow(placeholder, label, send, ...more) {
+    const input = el("input", { type: "text", class: "chat-ask-input", placeholder, "aria-label": placeholder, maxlength: "500",
+      onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(input.value.trim()); } } });
+    return el("div", { class: "chat-ask" }, input, el("button", { type: "button", class: "btn small ghost", onclick: () => send(input.value.trim()) }, label), ...more);
+  }
+
+  function askBeforeSaving(button, text) {
+    const start = text.replace(/\s+/g, " ").slice(0, 80);
+    const row = askRow("Instructions for Claude: which note, which part, how short…", "Ask Claude", (info) => {
+      const sent = sendNow(`Add your reply that starts with “${start}” to my notes or cheat sheet.${info ? ` My instructions: ${info}` : ""}`);
+      if (sent) row.replaceWith(button);
+    }, el("button", { type: "button", class: "btn small ghost", title: "Copy the reply into a note without changing it",
+      onclick: () => { row.replaceWith(button); saveReply(button, text); } }, "Add as is"));
+    button.replaceWith(row);
+    row.querySelector("input").focus();
   }
 
   function saveReply(button, text) {
@@ -975,7 +1038,11 @@
       } catch (err) { say(`Could not read the notes: ${err.message}`); }
     }
     function ready() {
-      foot.replaceChildren(button("Apply", "solid", apply), button("Discard", "ghost", () => say("Discarded, nothing changed")));
+      foot.replaceChildren(askRow("Anything to specify first? (optional)", "Revise", (info) => {
+        if (!info) return;
+        const what = p.op === "create" ? `the new note “${p.title || "Untitled note"}”` : p.note === "cheat" ? "the cheat sheet" : `the note ${p.note}`;
+        if (sendNow(`Before I apply your change to ${what} (“${p.new.replace(/\s+/g, " ").slice(0, 80)}”), revise it: ${info}`)) say("Replaced by a new suggestion below");
+      }), button("Apply", "solid", apply), button("Discard", "ghost", () => say("Discarded, nothing changed")));
     }
     const changed = () => CQ.emit("notes:changed", { slug: course.slug });
     async function apply() {
