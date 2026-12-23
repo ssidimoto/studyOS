@@ -875,7 +875,7 @@ Sous chaque cours déplié, en tête de `.qlist` : une ligne **Notes** (icône c
 ## Chat : périmètre d'un cours et modification des notes
 
 - Toute conversation liée à un cours (cours, thématique, quiz, résultats, indice) ne lit que ce cours : `claude` reçoit ses seuls dossiers (`--add-dir`), avec `--setting-sources=project` et des refus sur les fichiers du dossier de travail qui parlent de tous les cours (`chat_store.course_scope`, `claude_local.scope_args`). En mode indice : slides, notes et cheat sheet seulement. Le chat général lit tout.
-- Claude n'a aucun outil d'écriture. Il propose `<cq-edit>{course, note, op: replace|append|create, title, old, new}</cq-edit>` ; la page montre une carte, et « Apply » écrit par l'API des notes avec la révision lue à l'instant.
+- Claude n'a aucun outil d'écriture. Il propose `<cq-edit>{course, note, op: replace|append|create, title}<old>…</old><new>…</new></cq-edit>` (JSON pour les métadonnées seulement, texte brut dans les balises ; `new` vide avec `replace` = effacer) ; la page montre une carte, et « Apply » écrit par l'API des notes avec la révision lue à l'instant.
 - `page.ctx.question_id: null` = l'étudiant a retiré l'exercice (pastille ×) : le serveur n'en reprend pas un ancien.
 - `GET /api/ping` → `chat_caps: ["scope", "edit"]` : la page n'affiche « This course only » et les cartes que si le serveur les sait.
 

@@ -6,18 +6,34 @@
 (() => {
   // ---------------------------------------------------------------- propositions de modification de note (fonctions pures)
 
-  /** Réponse de Claude → {text (sans les blocs <cq-edit>, même pas encore refermés), proposals}. */
+  /** Contenu d'une balise <old>/<new> : le texte brut, moins le saut de ligne collé à chaque balise (l'indentation reste).
+   *  Pas de JSON pour le texte : « \\frac » ou « \\beta » y deviendraient des caractères de contrôle. */
+  function tagged(body, name) {
+    const open = body.indexOf(`<${name}>`), close = body.lastIndexOf(`</${name}>`);
+    return open < 0 || close < open ? null : body.slice(open + name.length + 2, close).replace(/^\r?\n/, "").replace(/\r?\n$/, "");
+  }
+
+  function readEdit(body) {
+    try {
+      const at = body.search(/<(old|new)>/);
+      const p = JSON.parse(body.slice(0, at < 0 ? body.length : at).trim());
+      const next = tagged(body, "new"), old = tagged(body, "old");
+      if (!p || !["replace", "append", "create"].includes(p.op) || next === null) return null;
+      if (p.op === "replace" ? !old : !next.trim()) return null;       // replace : « new » vide = effacer
+      return { ...p, old, new: next };
+    } catch (_) { return null; }
+  }
+
+  /** Réponse de Claude → {text (sans les blocs <cq-edit>, même pas encore refermés), proposals, unreadable}. */
   function extractEdits(raw) {
     const proposals = [];
+    let unreadable = 0;
     const text = String(raw || "").replace(/<cq-edit>([\s\S]*?)<\/cq-edit>/g, (_, body) => {
-      try {
-        const p = JSON.parse(body.trim());
-        if (p && ["replace", "append", "create"].includes(p.op) && typeof p.new === "string" && p.new.trim()
-          && (p.op !== "replace" || (typeof p.old === "string" && p.old))) proposals.push(p);
-      } catch (_) { /* bloc illisible : ni carte ni texte brut */ }
+      const p = readEdit(body);
+      if (p) proposals.push(p); else unreadable++;
       return "";
     }).replace(/<cq-edit>[\s\S]*$/, "").replace(/<(c(q(-(e(d(it?)?)?)?)?)?)?$/, "").trim();
-    return { text, proposals };
+    return { text, proposals, unreadable };
   }
 
   /** Markdown d'une note + proposition → {state: "ready", markdown} | {state: "applied"} | {state: "stale", why}. */
@@ -29,9 +45,10 @@
       return { state: "ready", markdown: md.trim() ? `${md.replace(/\n+$/, "")}\n${add}\n` : `${add}\n` };
     }
     const at = md.indexOf(p.old);
-    // « new » contient souvent « old » (une ligne complétée) : on regarde d'abord si c'est déjà fait
-    if (md.includes(p.new) && (at < 0 || p.new.includes(p.old))) return { state: "applied" };
+    // « new » contient souvent « old » (une ligne complétée) : on regarde d'abord si c'est déjà fait. Effacement : « old » absent.
+    if (p.new ? md.includes(p.new) && (at < 0 || p.new.includes(p.old)) : at < 0) return { state: "applied" };
     if (at < 0) return { state: "stale", why: "the text to replace is no longer in the note" };
+    if (!p.new && md[at + p.old.length] === "\n" && (at === 0 || md[at - 1] === "\n")) return { state: "ready", markdown: md.slice(0, at) + md.slice(at + p.old.length + 1) };
     if (md.indexOf(p.old, at + 1) >= 0) return { state: "stale", why: "the text to replace appears more than once" };
     return { state: "ready", markdown: md.slice(0, at) + p.new + md.slice(at + p.old.length) };
   }
@@ -737,7 +754,7 @@
     D.log.hidden = false;
     D.log.replaceChildren(el("p", { class: "chat-empty" }, "Loading…"));
     render();
-    const [r] = await Promise.all([req("GET", `/api/chats/${id}`), loadIndex()]);
+    const [r] = await Promise.all([req("GET", `/api/chats/${id}`), loadIndex(), S.capsReady]);
     if (token !== S.nav) return false;
     if (!r.ok || !r.data || !r.data.chat) {
       if (!quiet) toast(r.status === 404 ? "Conversation not found." : `Could not open the conversation: ${errorText(r)}.`, true);
@@ -907,11 +924,12 @@
   }
 
   function decorate(node, text) {
-    node.querySelectorAll(".chat-edit, .chat-save").forEach((x) => x.remove());
+    node.querySelectorAll(".chat-edit, .chat-edit-bad, .chat-save").forEach((x) => x.remove());
     const ctx = currentContext();
     if (!ctx || ctx.kind === "hint") return;
-    const { text: shown, proposals } = extractEdits(text);
+    const { text: shown, proposals, unreadable } = extractEdits(text);
     if (S.caps.includes("edit")) for (const p of proposals) node.append(editCard(p));
+    if (unreadable) node.append(el("div", { class: "chat-notice warn chat-edit-bad" }, "Claude's suggestion couldn't be read: ask again."));
     if (shown && CQ.notes && CQ.notes.save) {
       node.append(el("button", { class: "btn small ghost chat-save", type: "button", onclick: (e) => saveReply(e.currentTarget, shown) }, "＋ Save to a note"));
     }
@@ -929,7 +947,7 @@
     const course = courseFor(p.course);
     const head = el("div", { class: "chat-edit-head" }, "Suggested change");
     const diff = el("div", { class: "chat-edit-diff" },
-      p.op === "replace" ? el("div", { class: "del" }, p.old) : null, el("div", { class: "add" }, p.new));
+      p.op === "replace" ? el("div", { class: "del" }, p.old) : null, p.new ? el("div", { class: "add" }, p.new) : null);
     const foot = el("div", { class: "chat-edit-foot" });
     const card = el("div", { class: "chat-edit" }, head, diff, foot);
     const say = (t, kind = "muted") => foot.replaceChildren(el("span", { class: kind }, t));
@@ -1404,7 +1422,7 @@
     openContext({ kind: "general" }, null);
   });
 
-  req("GET", "/api/ping").then((r) => {
+  S.capsReady = req("GET", "/api/ping").then((r) => {
     S.caps = (r.ok && r.data && Array.isArray(r.data.chat_caps) && r.data.chat_caps) || [];
     render();
   });
