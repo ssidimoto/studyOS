@@ -129,10 +129,9 @@ function buildViewer({ slug, decks, first, page, frame, title, close }) {
   const pagesEl = el("div", { class: "sl-pages" });
   const scroller = el("div", { class: "sl-scroll", tabindex: "0", "aria-label": "Slide pages" }, pagesEl);
   const head = el("div", { class: "sl-head" },
-    el("div", { class: "sl-row sl-onerow" },
+    el("div", { class: "sl-row sl-onerow" }, title, deckBtn,
       el("div", { class: "sl-tools" }, el("span", { class: "sl-go" }, "Page", goInput, pager),
-        el("span", { class: "sl-zoom" }, zoomOut, zoomInput, zoomIn), full, tab, more),
-      deckBtn, title));
+        el("span", { class: "sl-zoom" }, zoomOut, zoomInput, zoomIn), full, tab, more)));
   const root = el("div", { class: "sl-viewer" }, head, scroller);
 
   let disposed = false, menu = null;
