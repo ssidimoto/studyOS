@@ -21,7 +21,9 @@ Routes (le cours vient du slug de l'URL, via quizlib.find_course : aucun chemin 
                                                    depuis sa dernière écriture et des instantanés existent ; `undo_available` est
                                                    alors faux ; levé par la prochaine écriture du serveur)
   PUT  /api/courses/<slug>/cheatsheet              {markdown, revision} → l'état ; 409 si la révision est périmée (édition manuelle)
-  POST /api/courses/<slug>/cheatsheet/add          {text (1–8000), source:{where, quiz_id?, attempt_id?, question_id?}} → 202 {job}
+  POST /api/courses/<slug>/cheatsheet/add          {text (1–8000), source:{where, quiz_id?, attempt_id?, question_id?, note_id?}} → 202 {job}
+                                                   (where = quiz | correction | chat | note ; pour `note`, la balise de provenance est
+                                                   le TITRE de la note `note_id`, lu côté serveur dans notes/index.json de CE cours)
   GET  /api/courses/<slug>/cheatsheet/jobs/<id>    → {id, state: queued | running | done | failed, section, error, note, revision, …}
   POST /api/courses/<slug>/cheatsheet/undo         {revision?} → restaure le dernier instantané (409 s'il n'y en a pas, si
                                                    `revision` est périmée, ou si la feuille a été modifiée hors du serveur
@@ -73,10 +75,11 @@ MAX_ACTIVE_PER_COURSE = 20       # ajouts en attente ou en cours par cours (au-d
 MAX_JOBS_KEPT = 200              # jobs gardés en mémoire (les plus anciens terminés sont oubliés)
 MAX_TURNS = 2
 STDERR_MAX = 2_000
-WHERE = ("quiz", "correction", "chat")
+WHERE = ("quiz", "correction", "chat", "note")
 ACTIVE = ("queued", "running")
 JOB_ID = re.compile(r"[0-9a-f]{16}")
 ID_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}")
+NOTE_REF = re.compile(r"[a-z0-9]{10}|cheat")                  # id d'une note (quizlib.NOTE_ID) ou « cheat »
 SNAPSHOT_NAME = re.compile(r"^(\d{6,})-(\d{8}-\d{6})\.md$")
 UNAVAILABLE = ("the claude CLI isn't installed on this machine: install Claude Code (or point $QUIZ_CLAUDE_BIN to the "
                "binary) to let Claude file items on the cheat sheet")
@@ -593,7 +596,7 @@ def build_prompt(sheet, excerpt, ctx, nonce) -> str:
         + ". Cette feuille rassemble, de façon structurée, organisée et succincte, ce que l'étudiant veut garder en tête pour réviser.",
         "",
         "## Ta tâche",
-        "L'étudiant vient de sélectionner l'extrait ci-dessous dans son quiz, sa correction ou une conversation avec toi, et "
+        "L'étudiant vient de sélectionner l'extrait ci-dessous dans son quiz, sa correction, une de ses notes ou une conversation avec toi, et "
         "demande de l'ajouter à la feuille. Renvoie la feuille COMPLÈTE mise à jour, avec l'information ajoutée au bon endroit.",
         "",
         "## Feuille actuelle",
@@ -610,7 +613,8 @@ def build_prompt(sheet, excerpt, ctx, nonce) -> str:
         "",
         "## Contexte (pour ranger l'extrait au bon endroit)",
     ]
-    origin = {"quiz": "un quiz", "correction": "la correction d'un quiz", "chat": "une conversation de chat"}.get(ctx.get("where"))
+    origin = {"quiz": "un quiz", "correction": "la correction d'un quiz", "chat": "une conversation de chat",
+              "note": "une des notes de l'étudiant"}.get(ctx.get("where"))
     if origin:
         lines.append(f"- Origine de l'extrait : {origin}.")
     if ctx.get("quiz_title"):
@@ -713,7 +717,9 @@ def _label_of(item):
 
 def build_context(root, course, source) -> dict:
     """Contexte du prompt, lu côté serveur (jamais la clé ni l'explication du quiz) : cours, langue, quiz et question cités
-    par `source` s'ils appartiennent à CE cours, thématiques de tous les quiz du cours, balise de provenance."""
+    par `source` s'ils appartiennent à CE cours, thématiques de tous les quiz du cours, balise de provenance. Un extrait pris
+    dans une note (`where: "note"`) n'a ni quiz ni question : sa balise est le titre de la note `note_id`, lu dans l'index des
+    notes de CE cours (jamais un libellé envoyé par le client ; sans titre trouvé, ni balise)."""
     quizzes = []
     for path in ql.quiz_json_paths(course["dir"]):
         try:
@@ -723,7 +729,8 @@ def build_context(root, course, source) -> dict:
         if isinstance(quiz, dict):
             quizzes.append(quiz)
     quizzes.sort(key=lambda q: str(q.get("created_at") or ""), reverse=True)
-    quiz_id = source.get("quiz_id") or (source.get("attempt_id") or "").split("@")[0] or None
+    from_note = source.get("where") == "note"
+    quiz_id = None if from_note else source.get("quiz_id") or (source.get("attempt_id") or "").split("@")[0] or None
     quiz = next((q for q in quizzes if quiz_id and q.get("id") == quiz_id), None)
     themes = []
     for q in quizzes:
@@ -744,6 +751,10 @@ def build_context(root, course, source) -> dict:
             question = {"id": qid, "prompt": q.get("prompt"), "context": q.get("context"), "theme": theme,
                         "concepts": [names.get(c) or str(c) for c in q.get("concepts") or []]}
     tag_parts = [p for p in (label, qid if question else None) if p]
+    if from_note:
+        title = ql.note_title(course["quizzes_dir"], source.get("note_id"))
+        title = " ".join(strip_unsafe(title or "").replace("*", " ").split())[:80]      # un `*` fermerait l'italique de la balise
+        tag_parts = [title] if title else []
     return {"course": course["name"], "semester": course.get("semester"), "language": language,
             "where": source.get("where"), "quiz_title": quiz.get("title") if quiz else None, "question": question,
             "themes": themes, "tag": f"*({' · '.join(tag_parts)})*" if tag_parts else ""}
@@ -1006,7 +1017,7 @@ def BODY_REQUIRED(method, parts):
 
 
 def parse_source(raw):
-    """source du POST add → dict nettoyé ({where?, quiz_id?, attempt_id?, question_id?}) ; ValueError (anglais) sinon."""
+    """source du POST add → dict nettoyé ({where?, quiz_id?, attempt_id?, question_id?, note_id?}) ; ValueError (anglais) sinon."""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -1017,7 +1028,7 @@ def parse_source(raw):
         if where not in WHERE:
             raise ValueError("source.where must be one of " + ", ".join(WHERE))
         out["where"] = where
-    for key, pattern in (("quiz_id", ID_TEXT), ("attempt_id", ql.ATTEMPT_ID), ("question_id", ql.QID)):
+    for key, pattern in (("quiz_id", ID_TEXT), ("attempt_id", ql.ATTEMPT_ID), ("question_id", ql.QID), ("note_id", NOTE_REF)):
         value = raw.get(key)
         if value in (None, ""):
             continue

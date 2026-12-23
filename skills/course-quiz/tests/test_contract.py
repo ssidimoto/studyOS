@@ -483,7 +483,7 @@ class TestServerV2(unittest.TestCase):
             st, ping = self.req("GET", "/api/ping")
         self.assertEqual((st, ping["app"], ping["api"]), (200, "course-quiz", 4))
         self.assertEqual(ping["features"], ["parts", "themes", "stats", "chat", "autograde", "prefs",
-                                            "slides", "cheatsheet", "trash"])
+                                            "slides", "cheatsheet", "trash", "notes"])
         self.assertEqual(ping["user"], "Ada")
         with mock.patch.dict(os.environ, {"QUIZ_USER_NAME": "  "}):
             self.assertIsNone(self.req("GET", "/api/ping")[1]["user"])

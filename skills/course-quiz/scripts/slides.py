@@ -13,6 +13,11 @@ Ce module fait trois choses :
        /api/quizzes/<id>/slides/<deck>/pages/<n>.png     → page n du deck en PNG (pdftoppm, cache disque)
        /api/quizzes/<id>/slides/<deck>.pdf               → le PDF (Range : 200 / 206 / 416)
      URL canonique seulement : barre finale, « // », « %xx » ou zéros de tête (pages/003.png) → 404.
+     Les mêmes decks, sans passer par un quiz (visionneuse « Course material », tous les decks du cours, pas seulement ceux des
+     semaines d'un quiz ; cours résolu par quizlib.find_course comme la cheat sheet) :
+       /api/courses/<slug>/slides                        → {available, decks (avec rev), reason?, message?, problems?}
+       /api/courses/<slug>/slides/<deck>.pdf             → le PDF (mêmes règles que ci-dessus)
+       /api/courses/<slug>/slides/<deck>/pages/<n>.png   → page n en PNG (mêmes règles : 403 inter-site, URL canonique…)
 
 Ne jamais faire `import serve` ici : serve.py tourne en __main__, l'import créerait une seconde copie (autre WRITE_LOCK).
 Les verrous de ce module sont les siens (par fichier de cache, et un sémaphore pour les rendus simultanés).
@@ -689,17 +694,38 @@ def slides_dir_of(root, entry):
     return ql._under(Path(entry["dir"]).parent / SLIDES_DIR, Path(root).resolve())
 
 
-def course_slides(root, entry):
-    """(résultat de load_manifest, decks utilisables, dossier slides) d'un quiz du scan. Dossier absent ou hors de la
-    racine (lien symbolique sortant) : « no_manifest »."""
-    sdir = slides_dir_of(root, entry)
-    if sdir is None or not sdir.is_dir():           # sans toucher au disque : jamais de chemin prévisible à lire
+def library_at(sdir):
+    """(résultat de load_manifest, decks utilisables, dossier slides) de la bibliothèque `sdir` (<cours>/quizzes/slides, déjà
+    vérifié sous la racine, ou None). Dossier absent : « no_manifest », sans toucher au disque (jamais de chemin prévisible à
+    lire). Partagé par les routes d'un quiz et celles d'un cours."""
+    if sdir is None or not sdir.is_dir():
         return dict(NO_MANIFEST, problems=[]), [], None
     loaded = load_manifest(sdir)
     if not loaded["ok"]:
         return loaded, [], sdir
     decks, missing = usable_decks(sdir, loaded["manifest"])
     return {**loaded, "problems": loaded["problems"] + missing}, decks, sdir
+
+
+def course_slides(root, entry):
+    """(résultat de load_manifest, decks utilisables, dossier slides) d'un quiz du scan. Dossier absent ou hors de la
+    racine (lien symbolique sortant) : « no_manifest »."""
+    return library_at(slides_dir_of(root, entry))
+
+
+def slides_dir_of_course(root, course):
+    """Dossier quizzes/slides d'un cours de quizlib.find_course — jamais plus loin que la racine —, ou None."""
+    return ql._under(Path(course["quizzes_dir"]) / SLIDES_DIR, Path(root).resolve())
+
+
+def with_revs(views, decks, sdir):
+    """Ajoute `rev` à chaque vue de deck (clé d'URL des pages en PNG : cache navigateur d'une heure), si le PDF se lit."""
+    files = {d["id"]: deck_file(sdir, d) for d in decks}
+    for view in views:
+        rev = deck_rev(files[view["id"]]) if files.get(view["id"]) else None
+        if rev:
+            view["rev"] = rev
+    return views
 
 
 def read_attempt(entry, attempt_id):
@@ -735,11 +761,23 @@ def quiz_slides(root, entry, detail=True, parts=None):
                 "decks": [], "questions": {}}
     quiz = entry["quiz"]
     out = build_quiz_slides(quiz, decks, read_note_lines(quiz), loaded["problems"], detail=detail, parts=parts)
-    files = {d["id"]: deck_file(sdir, d) for d in decks}
-    for view in out["decks"]:                         # `rev` : clé d'URL des pages en PNG (cache navigateur d'une heure)
-        rev = deck_rev(files[view["id"]]) if files.get(view["id"]) else None
-        if rev:
-            view["rev"] = rev
+    with_revs(out["decks"], decks, sdir)              # `rev` : clé d'URL des pages en PNG (cache navigateur d'une heure)
+    return out
+
+
+def course_slides_view(root, course):
+    """Réponse de GET /api/courses/<slug>/slides : TOUS les decks utilisables du manifest du cours, dans l'ordre du manifest
+    (sans filtrer par les semaines d'un quiz), chacun avec les champs de la vue d'un quiz + `rev`. Pas de manifest, manifest
+    invalide ou sans deck utilisable : `available: false` avec `reason` (no_manifest | invalid_manifest | no_deck) et `message`
+    (toujours 200). `problems` seulement quand le manifest est lisible."""
+    loaded, decks, sdir = library_at(slides_dir_of_course(root, course))
+    if not loaded["ok"]:
+        return {"available": False, "reason": loaded["code"], "message": loaded["message"], "decks": []}
+    out = {"available": bool(decks), "decks": with_revs([_deck_view(d) for d in decks], decks, sdir)}
+    if not decks:
+        out.update(reason="no_deck", message="No usable slide deck in this course's library.")
+    if loaded["problems"]:
+        out["problems"] = loaded["problems"]
     return out
 
 
@@ -881,36 +919,47 @@ def render_page(pdf, page, dpi, croot):
 # --------------------------------------------------------------------------- routes
 
 def matches(method, parts):
-    """GET /api/quizzes/<id>/slides[/…] (les autres méthodes retombent sur 404 / 405 du serveur)."""
-    return method == "GET" and len(parts) >= 3 and parts[0] == "quizzes" and parts[2] == SLIDES_DIR
+    """GET /api/quizzes/<id>/slides[/…] et GET /api/courses/<slug>/slides[/…] (les autres méthodes retombent sur 404 / 405 du
+    serveur)."""
+    return method == "GET" and len(parts) >= 3 and parts[0] in ("quizzes", "courses") and parts[2] == SLIDES_DIR
 
 
 def handle(h, method, parts):
     if method != "GET":
         return h.error(HTTPStatus.METHOD_NOT_ALLOWED, "method not supported")
-    entry = ql.find_quiz(h.root, parts[1])
-    if not entry or not isinstance(entry["quiz"], dict):
-        return h.error(HTTPStatus.NOT_FOUND, "quiz not found")
+    course = entry = None                             # un cours (/api/courses/<slug>/slides…) ou un quiz (/api/quizzes/<id>/slides…)
+    if parts[0] == "courses":
+        course = ql.find_course(h.root, parts[1])
+        if course is None:
+            return h.error(HTTPStatus.NOT_FOUND, "course not found")
+    else:
+        entry = ql.find_quiz(h.root, parts[1])
+        if not entry or not isinstance(entry["quiz"], dict):
+            return h.error(HTTPStatus.NOT_FOUND, "quiz not found")
     # URL canonique seulement : « / » final, « // », « %xx » ou zéros de tête (pages/003.png) désignaient le même fichier
-    # (et, pour une page, la même entrée de cache) sous plusieurs adresses : 404. Aucun id de quiz ou de deck n'a besoin d'un
-    # caractère codé, donc le chemin brut doit être exactement le chemin reconstitué.
+    # (et, pour une page, la même entrée de cache) sous plusieurs adresses : 404. Aucun id de quiz, de cours ou de deck n'a
+    # besoin d'un caractère codé, donc le chemin brut doit être exactement le chemin reconstitué.
     if urlsplit(h.path).path != "/api/" + "/".join(parts):
         return h.error(HTTPStatus.NOT_FOUND, "not found")
     rest = parts[3:]
     if not rest:
+        if entry is None:
+            return h.send(HTTPStatus.OK, course_slides_view(h.root, course))
         attempt = read_attempt(entry, h.query().get("attempt"))
         return h.send(HTTPStatus.OK, quiz_slides(h.root, entry, detail=attempt is not None,
                                                  parts=ql.attempt_parts(attempt) if attempt is not None else None))
+    sdir = slides_dir_of_course(h.root, course) if entry is None else slides_dir_of(h.root, entry)   # sous la racine, liens suivis
     if len(rest) == 1 and rest[0].endswith(".pdf"):
-        return serve_pdf(h, entry, rest[0][:-4])
+        return serve_pdf(h, sdir, rest[0][:-4])
     if len(rest) == 3 and rest[1] == "pages" and re.fullmatch(r"[1-9][0-9]{0,4}\.png", rest[2]):
-        return serve_page(h, entry, rest[0], int(rest[2][:-4]))
+        return serve_page(h, sdir, rest[0], int(rest[2][:-4]))
     return h.error(HTTPStatus.NOT_FOUND, "not found")
 
 
-def _find_deck(h, entry, deck_id):
-    """(deck, chemin du PDF) du manifest du cours, ou (None, None) après avoir répondu 404."""
-    loaded, decks, sdir = course_slides(h.root, entry)
+def _find_deck(h, sdir, deck_id):
+    """(deck, chemin du PDF) du manifest de la bibliothèque `sdir` (celle d'un quiz ou d'un cours), ou (None, None) après avoir
+    répondu 404."""
+    loaded, decks, sdir = library_at(sdir)
     deck = next((d for d in decks if d["id"] == deck_id), None) if loaded["ok"] and DECK_ID.fullmatch(deck_id) else None
     path = deck_file(sdir, deck) if deck else None
     if path is None:
@@ -967,10 +1016,10 @@ def cross_site(h):
     return False
 
 
-def serve_pdf(h, entry, deck_id):
+def serve_pdf(h, sdir, deck_id):
     # Pas de cross_site() ici : servir un fichier ne coûte presque rien (contrairement au rendu PNG) et le lecteur PDF intégré du
     # navigateur recharge le document par ses propres requêtes (Range) dont l'en-tête Sec-Fetch-Site n'est pas garanti.
-    deck, path = _find_deck(h, entry, deck_id)
+    deck, path = _find_deck(h, sdir, deck_id)
     if deck is None:
         return None
     try:
@@ -985,10 +1034,10 @@ def serve_pdf(h, entry, deck_id):
                                                                      "Content-Disposition": f'inline; filename="{deck["file"]}"'})
 
 
-def serve_page(h, entry, deck_id, page):
+def serve_page(h, sdir, deck_id, page):
     if cross_site(h):                                 # avant tout : ni lecture du manifest, ni pdftoppm, ni cache
         return None
-    deck, path = _find_deck(h, entry, deck_id)
+    deck, path = _find_deck(h, sdir, deck_id)
     if deck is None:
         return None
     if not 1 <= page <= deck["pages"]:
