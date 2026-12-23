@@ -58,6 +58,7 @@
 .nt-item .t .ttl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nt-item .t .ic { width: 13px; height: 13px; color: var(--accent); }
 .nt-item .s { display: block; margin-top: 1px; font-size: 12.5px; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nt-item .s .katex { font-size: 1em; }
 .nt-item .d { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; }
 .nt-item .tg { font-style: normal; color: var(--core); font-weight: 600; }
 .nt-item:hover, .nt-item.ctx { background: var(--soft); }

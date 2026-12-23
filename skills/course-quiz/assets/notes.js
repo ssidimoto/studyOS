@@ -36,6 +36,24 @@ function snippetOf(note) {
   return first ? plainMd(first) : "Empty note";
 }
 
+/** La même ligne en Markdown, pour l'aperçu RENDU (formules, gras, code) : sans marque de titre, de puce ni de lien, une case à
+ *  cocher devient ☐ / ☑, et une formule `$$` sur plusieurs lignes tient sur une seule. */
+function snippetMd(note) {
+  const lines = String(note.markdown || "").split(/\r?\n/).filter((l) => l.trim() && !/^\s*(```|~~~|\|?[-:| ]+\|?\s*$)/.test(l));
+  const bullet = lines.findIndex((l) => /^\s*[-*]\s/.test(l));
+  const at = Math.max(bullet, 0);
+  let line = (lines[at] || "").trim();
+  if (line.startsWith("$$") && line.indexOf("$$", 2) < 0) {
+    const end = lines.findIndex((l, i) => i > at && l.includes("$$"));
+    if (end > at) line = lines.slice(at, end + 1).map((l) => l.trim()).join(" ");
+  }
+  if (bullet >= 0) line = line.replace(/^[-*]\s+/, "").replace(/\s*\*\([^()*]*\)\*\s*$/, "");
+  if (line.startsWith("|")) line = line.split(/(?<!\\)\|/).map((c) => c.trim()).filter(Boolean).join(" · ");
+  line = line.replace(/^(#{1,6}|>)\s+/, "").replace(/^\[ \](?=\s|$)/, "☐").replace(/^\[[xX]\](?=\s|$)/, "☑")
+    .replace(/\[([^\]]+)\]\((?:<[^>]*>|[^()\s]*)\)/g, "$1").replace(/\$\$(.+?)\$\$/g, (m, tex) => `$${tex.trim()}$`);
+  return line || "Empty note";
+}
+
 /** « #exam concepts vrin » → {tags: ["exam"], words: ["concepts", "vrin"]} : #étiquette = filtre par préfixe, le reste = titre ou texte. */
 function parseQuery(q) {
   const toks = String(q || "").trim().split(/\s+/).filter(Boolean);
@@ -110,6 +128,8 @@ function projectMarkdown(src) {
     const quote = /^(?:[ \t]*>[ \t]?)+/.exec(s.slice(a, b));                        // bloc cité : les « > » de chaque ligne aussi
     if (quote) for (const q of s.slice(start, start + m[2].length).matchAll(/^(?:[ \t]*>[ \t]?)+/gm)) hide(start + q.index, start + q.index + q[0].length);
   });
+  const { findTasks } = typeof window !== "undefined" && window.CQ && window.CQ.sheet ? window.CQ.sheet : require("./cheatsheet.js");
+  for (const t of findTasks(s)) { hide(t.at, t.at + t.mark.length); mask(t.at, t.at + t.mark.length); }      // affichées en cases, pas en texte
   each(/`([^`\n]+)`/g, (m, a, b) => {
     hide(a, a + 1); hide(b - 1, b); mask(a, b);
     // dans un tableau, « \| » d'un code en ligne s'affiche « | »
@@ -163,7 +183,7 @@ function sourceRange(src, before, picked) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { projectMarkdown, sourceRange, normTag, plainMd, snippetOf, parseQuery, hasQuery, matchesQuery, ordered, tagCounts, whenLabel, longDate, suggestTitle,
+  module.exports = { projectMarkdown, sourceRange, normTag, plainMd, snippetOf, snippetMd, parseQuery, hasQuery, matchesQuery, ordered, tagCounts, whenLabel, longDate, suggestTitle,
     sourceLabel, highlight, trunc, MAX_TEXT, TAG_MAX };
 }
 if (typeof window === "undefined" || typeof document === "undefined" || !window.CQ) return;
@@ -173,7 +193,7 @@ if (typeof window === "undefined" || typeof document === "undefined" || !window.
 const CQ = window.CQ;
 if (!CQ.sheet || !CQ.ui) { console.error("course-quiz: notes.js needs cheatsheet.js and ui.js"); return; }
 const { el, esc } = CQ.h;
-const { sheetToHtml, rangeMarkdown, locate, navAdapter, notify } = CQ.sheet;
+const { sheetToHtml, setTask, rangeMarkdown, locate, navAdapter, notify } = CQ.sheet;
 
 const narrow = () => (W && W.frame ? W.frame.isNarrow() : window.innerWidth < 1100);
 const load = (k) => { try { return JSON.parse(window.localStorage.getItem(`course-quiz:notes:${k}`)); } catch (_) { return null; } };
@@ -304,7 +324,7 @@ function rowHTML(n, p) {
   const words = p ? p.words : [];
   const tg = n.tags.slice(0, 2).map((t) => `<i class="tg">#${esc(t)}</i>`).join("") + (n.tags.length > 2 ? `<i class="tg">+${n.tags.length - 2}</i>` : "");
   const snip = (() => {
-    if (!words.length) return esc(snippetOf(n));
+    if (!words.length) return CQ.h.mdInline(snippetMd(n));
     const body = plainMd(n.markdown).replace(/\s+/g, " "), low = body.toLowerCase();
     for (const w of words) {
       const i = low.indexOf(w);
@@ -312,7 +332,7 @@ function rowHTML(n, p) {
       const a = Math.max(0, i - 26);
       return `${a ? "…" : ""}${highlight(body.slice(a, i + w.length + 44), words, esc)}${i + w.length + 44 < body.length ? "…" : ""}`;
     }
-    return esc(snippetOf(n));
+    return CQ.h.mdInline(snippetMd(n));
   })();
   return `<div class="nt-item${n.id === W.active ? " cur" : ""}" role="button" tabindex="0" data-act="open-note" data-id="${esc(n.id)}">
     <span class="t">${n.pinned ? IC.pin : ""}<span class="ttl">${highlight(n.title, words, esc)}</span></span>
@@ -663,6 +683,34 @@ async function save(revision) {
   }
 }
 
+let ticks = Promise.resolve();                              // une écriture à la fois : chacune part de la révision précédente
+
+/** Case cochée dans la note affichée → écrite dans son Markdown, sans redessiner (la lecture ne bouge pas). */
+function tick(box) {
+  const n = active(); if (!n) return;
+  const slug = W.slug, id = n.id, index = Number(box.dataset.task), done = box.checked;
+  const here = () => W && !W.closed && W.slug === slug;
+  ticks = ticks.then(async () => {
+    const cached = CACHE.get(slug);
+    const note = (cached && cached.notes.find((x) => x.id === id)) || n;
+    const markdown = setTask(note.markdown, index, done);
+    if (markdown === note.markdown) return;
+    const r = await call("PUT", apiUrl(slug, `/${id}`), { markdown, revision: note.revision });
+    if (r.status === 409) {
+      putNote(slug, r.data);
+      if (here()) drawDoc();
+      CQ.h.toast("The note changed elsewhere. Showing the latest version: tick again.", true);
+      return;
+    }
+    if (!r.ok) throw new Error(errorOf(r));
+    putNote(slug, r.data);
+    if (here()) drawHead();
+  }).catch((err) => {
+    box.checked = !done;
+    CQ.h.toast(`Not saved: ${err.message}`, true);
+  });
+}
+
 // ---------------------------------------------------------------- étiquettes (suggestions) et recherche
 
 function refreshTagSug() {
@@ -751,6 +799,7 @@ function wire(host) {
     }
     if (narrow() && W.panel === "open" && e.target.closest("#docwrap")) { W.panel = "hidden"; draw(); }     // clic sur la note : la colonne qui la recouvrait se referme
   });
+  host.addEventListener("change", (e) => { if (e.target.matches("#nbody input[data-task]")) tick(e.target); });
   host.addEventListener("keydown", (e) => {
     const t = e.target;
     if ((e.key === "Enter" || e.key === " ") && t.matches(".nt-item")) { e.preventDefault(); t.click(); return; }

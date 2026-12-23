@@ -346,7 +346,7 @@ class TestCheatsheetJs(unittest.TestCase):
         res = node("-e", "const m = require(process.argv[1]); process.stdout.write(Object.keys(m).sort().join());",
                    str(ASSETS / "cheatsheet.js"))
         self.assertEqual((res.returncode, res.stdout),
-                         (0, "MAX_TEXT,compact,doneMessage,listHtml,locate,rangeMarkdown,selectionToMarkdown,sheetToHtml,slugify,texSource,withSource"), res.stderr)
+                         (0, "MAX_TEXT,compact,doneMessage,findTasks,listHtml,locate,rangeMarkdown,selectionToMarkdown,setTask,sheetToHtml,slugify,texSource,withSource"), res.stderr)
 
     def test_selection_to_markdown(self):
         self.run_node(SELECTION)
@@ -443,7 +443,7 @@ process.stdout.write("ok");
         # la page de la feuille n'existe plus : notes.js la redirige vers la page du cours et ouvre la fenêtre des notes
         for gone in ("courseHeader", "async function viewSheet(", "keptEdits", "refreshPage", "stopVisibility", "CQ.ui.contextMenu.register", 'CQ.register("cheatsheet"'):
             self.assertNotIn(gone, js, gone)
-        self.assertIn("CQ.sheet = { call, notify, add: addToSheet, locate, rangeMarkdown, selectionToMarkdown, sheetToHtml, navAdapter, MAX_TEXT };", js)
+        self.assertIn("CQ.sheet = { call, notify, add: addToSheet, locate, rangeMarkdown, selectionToMarkdown, sheetToHtml, findTasks, setTask, navAdapter, MAX_TEXT };", js)
         self.assertIn('CQ.notes.open({ slug, id: "cheat", flash: true })', js)       # « View » ouvre la fenêtre, plus de lien vers la page
         self.assertNotIn('href: CQ.nav.cheatsheetUrl(slug)', js)
         # un seul fournisseur « Add to… » dans le clic droit : celui de notes.js (cheat sheet, nouvelle note, autre note)
