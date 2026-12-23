@@ -439,28 +439,33 @@ process.stdout.write("ok");
         js = (ASSETS / "cheatsheet.js").read_text(encoding="utf-8")
         app = (ASSETS / "app.js").read_text(encoding="utf-8")
         self.assertIn("words, courseHead },", app)                              # CQ.h.courseHead : la vraie en-tête de cours (statistiques, archivage)
-        self.assertIn('compact(CQ.h.courseHead(c, "cheatsheet"))', js)          # jamais de null dans replaceChildren
-        self.assertIn("root.replaceChildren(...headerNodes, ...compact(body))", js)               # l'en-tête est gardé pour être remplacé seul (nav:reload)
-        self.assertIn("headerNodes = compact(courseHeader(CQ.nav.findCourse(slug) || c));", js)
-        self.assertIn("if (CQ.ui && CQ.ui.contextMenu) CQ.ui.contextMenu.register(provide);", js)    # ui.js absent : la page reste
-        self.assertIn("if (stopVisibility) stopVisibility();", js)              # un seul écouteur visibilitychange à la fois
-        self.assertIn("keptEdits.get(slug)", js)                                # le texte non enregistré survit à un redessin
-        for needle in ("CQ.ui.contextMenu.register(provide)", 'CQ.register("cheatsheet"', "patchKatex();", 'label: "Add to cheat sheet"',
-                       "onSelect: () => addToSheet(found, text)", "cur: { slug: parts[1] }", "CQ.chat.context()"):
-            self.assertIn(needle, js)
-        self.assertNotIn("onClick: () => addToSheet", js)                      # ui.js appelle onSelect, pas onClick
+        notes = (ASSETS / "notes.js").read_text(encoding="utf-8")
+        # la page de la feuille n'existe plus : notes.js la redirige vers la page du cours et ouvre la fenêtre des notes
+        for gone in ("courseHeader", "async function viewSheet(", "keptEdits", "refreshPage", "stopVisibility", "CQ.ui.contextMenu.register", 'CQ.register("cheatsheet"'):
+            self.assertNotIn(gone, js, gone)
+        self.assertIn("CQ.sheet = { call, notify, add: addToSheet, locate, rangeMarkdown, selectionToMarkdown, sheetToHtml, navAdapter, MAX_TEXT };", js)
+        self.assertIn('CQ.notes.open({ slug, id: "cheat", flash: true })', js)       # « View » ouvre la fenêtre, plus de lien vers la page
+        self.assertNotIn('href: CQ.nav.cheatsheetUrl(slug)', js)
+        # un seul fournisseur « Add to… » dans le clic droit : celui de notes.js (cheat sheet, nouvelle note, autre note)
+        self.assertIn("CQ.ui.contextMenu.register((ctx) => {", notes)
+        self.assertIn('CQ.register("cheatsheet",', notes)
+        self.assertIn("patchKatex();", js)
+        self.assertIn("CQ.chat.context()", notes)
+        self.assertIn('label: "Add to cheat sheet"', notes)
         self.assertNotIn("contextmenu", js.replace("contextMenu", ""))        # un seul écouteur contextmenu global (ui.js)
         self.assertNotIn("innerHTML", js)
         self.assertNotIn("toast(job.note", js)                                  # repli Inbox : un seul message (la raison est l'infobulle de la notification)
         self.assertIn('job.fallback && job.note ? job.note : ""', js)
-        self.assertIn('apiUrl(slug, "/undo"), { revision: S.data.revision }', js)      # le bouton de la page envoie la révision affichée
-        self.assertNotIn('"/undo"), {}', js)
+        self.assertNotIn("Print", js)                                           # plus d'impression, ni de « Undo last change » sur une page
+        self.assertNotIn("@media print", (ASSETS / "cheatsheet.css").read_text(encoding="utf-8"))
         chat = (ASSETS / "chat.js").read_text(encoding="utf-8")
         self.assertIn("CQ.chat = { context:", chat)
         # les pages de cours (« course », « themes », « cheatsheet », ctx.slug) donnent au chat son contexte de cours, pas « general »
         self.assertIn('page.name === "course" || page.name === "themes" || page.name === "cheatsheet"', chat)
         self.assertIn("ctx.course_slug || ctx.slug", chat)
-        self.assertIn("/assets/cheatsheet.js", (ASSETS / "app.html").read_text(encoding="utf-8"))
+        html = (ASSETS / "app.html").read_text(encoding="utf-8")
+        for name in ("cheatsheet", "material", "notes"):
+            self.assertIn(f"/assets/{name}.js", html)
 
 
 if __name__ == "__main__":

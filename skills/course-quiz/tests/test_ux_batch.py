@@ -81,17 +81,18 @@ class TestCheatSheetPageText(unittest.TestCase):
         self.assertRegex(css, r"\.cs-doc \{[^}]*overflow-wrap: anywhere")
         self.assertRegex(css, r"\.cs-toc a \{[^}]*overflow-wrap: anywhere")
 
-    def test_the_header_is_refreshed_when_the_navigation_reloads(self):
-        """Après la suppression d'un quiz, la page de la feuille n'est pas redessinée (texte en cours d'édition) : seul l'en-tête
-        (nombre de quiz, de parties, de thèmes) est remplacé, par l'évènement « nav:reload »."""
-        js, app = read("cheatsheet.js"), read("app.js")
-        self.assertIn('CQ.on("nav:reload", () => { if (refreshHeader) refreshHeader(); });', js)
+    def test_the_notes_count_follows_the_window_and_the_navigation_reload(self):
+        """Le nombre de notes (pastille de la page du cours et ligne du menu) suit la fenêtre des notes sans recharger l'index :
+        notes.js annonce le nombre, app.js retouche les deux pastilles sur place ; un « nav:reload » les redessine depuis l'index."""
+        notes, app = read("notes.js"), read("app.js")
+        self.assertIn("CQ.nav.setNotesCount(slug, hit.notes.length)", notes)
+        body = app[app.index("function setNotesCount("):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("document.querySelectorAll(\"[data-notes-count]\")", body)
+        self.assertIn("c.notes_count = n", body)
+        self.assertIn("e.textContent = String(n)", body)
         self.assertIn('CQ.emit("nav:reload", NAV)', app)
-        body = js[js.index("refreshHeader = () => {"):]
-        body = body[:body.index("\n  };")]
-        self.assertIn("CQ.nav.findCourse(slug)", body)
-        self.assertNotIn("replaceChildren", body)                      # le reste de la page (éditeur) n'est pas touché
-
+        self.assertNotIn("refreshHeader", read("cheatsheet.js"))
 
 if __name__ == "__main__":
     unittest.main()

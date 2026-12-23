@@ -22,7 +22,7 @@ import serve  # noqa: E402
 
 ASSETS = SKILL / "assets"
 NODE = shutil.which("node")
-MODULE_FILES = ("ui", "navigator", "slides", "cheatsheet")
+MODULE_FILES = ("ui", "navigator", "slides", "cheatsheet", "notes")
 
 
 def node(*args, stdin=None):
@@ -34,10 +34,11 @@ class TestShellPage(unittest.TestCase):
         html = (ASSETS / "app.html").read_text(encoding="utf-8")
         css = re.findall(r'<link rel="stylesheet" href="([^"]+)"', html)
         self.assertEqual(css, ["/vendor/katex/katex.min.css", "/assets/style.css", "/assets/chat.css", "/assets/ui.css",
-                               "/assets/navigator.css", "/assets/slides.css", "/assets/cheatsheet.css"])
+                               "/assets/navigator.css", "/assets/slides.css", "/assets/cheatsheet.css", "/assets/notes.css"])
         scripts = re.findall(r'<script defer src="([^"]+)"', html)
         self.assertEqual(scripts, ["/vendor/katex/katex.min.js", "/assets/app.js", "/assets/ui.js", "/assets/chat.js",
-                                   "/assets/navigator.js", "/assets/slides.js", "/assets/cheatsheet.js"])
+                                   "/assets/navigator.js", "/assets/slides.js", "/assets/cheatsheet.js",
+                                   "/assets/material.js", "/assets/notes.js"])
 
     def test_every_referenced_asset_exists(self):
         html = (ASSETS / "app.html").read_text(encoding="utf-8")
@@ -92,7 +93,7 @@ class TestAssetsServed(unittest.TestCase):
     def test_every_js_and_css_of_assets_is_served(self):
         names = sorted(p.name for p in ASSETS.iterdir() if p.is_file() and serve.ASSET_NAME.fullmatch(p.name))
         for expected in ("app.js", "style.css", "chat.js", "chat.css", "ui.js", "ui.css", "navigator.js", "navigator.css",
-                         "slides.js", "slides.css", "cheatsheet.js", "cheatsheet.css"):
+                         "slides.js", "slides.css", "cheatsheet.js", "cheatsheet.css", "notes.js", "notes.css", "material.js"):
             self.assertIn(expected, names)
         for name in names:
             st, body, ctype = self.get(f"/assets/{name}")
@@ -185,7 +186,7 @@ const app = require(process.argv[1]);
 const { CQ } = app;
 // CQ.nav : posé avant le routage, sans accès à NAV tant que rien n'est chargé
 assert.deepStrictEqual(Object.keys(CQ.nav).sort(), ["cheatsheetUrl", "courseOfQuiz", "courseUrl", "findCourse", "get", "go", "partUrl",
-  "quizUrl", "reload", "reroute", "setCur", "themesUrl"]);
+  "quizUrl", "reload", "reroute", "setCur", "setNotesCount", "themesUrl"]);
 assert.strictEqual(CQ.nav.get(), null);
 assert.strictEqual(CQ.nav.findCourse("ma1-x"), null);
 assert.strictEqual(CQ.nav.courseOfQuiz("q"), null);
@@ -240,7 +241,7 @@ class TestAppHooks(unittest.TestCase):
                        'el("aside", { class: "qnav", id: "qnav", "aria-label": "Quiz navigation" })',
                        'CQ.emit("take:update", { quiz, part: k, questions, answered, draft })',
                        'CQ.emit("results:update", { attempt: st.data.attempt, quiz, questions, job: st.job })',
-                       '"data-quiz-id": q.id', 'cheatsheetUrl(c.slug)', 'tab === "cheatsheet"', "setCur(cur)"):
+                       '"data-quiz-id": q.id', "notesCount(c)", "CQ.notes.open({ slug: c.slug })", "setCur(cur)"):
             self.assertIn(needle, APP_SRC)
         self.assertEqual(APP_SRC.count('"data-quiz-id": q.id'), 2)             # billet .tk et .qitem
         self.assertEqual(APP_SRC.count("notify();"), 4)                         # initial, refreshCard, apply, launch

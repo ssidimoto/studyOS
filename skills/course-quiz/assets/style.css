@@ -59,7 +59,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .sem { font-size: 10.5px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--side-mut); padding: 18px 10px 6px; }
 .crs-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 4px; border-radius: 9px; font-size: 14px; font-weight: 600; }
 .crs-row:hover { background: var(--side-hi); }
-.crs.on > .crs-row { background: var(--side-hi); box-shadow: inset 3px 0 0 var(--side-accent); }
+.crs.on > .crs-row { background: color-mix(in srgb, var(--side-accent) 15%, var(--side)); }       /* le cours affiché : une teinte verte, sans barre */
 .crs-row .tw { width: 20px; border: 0; background: transparent; padding: 2px 0; font-size: 10px; color: var(--side-mut); transition: transform .28s cubic-bezier(.3, 0, .1, 1); }
 .crs.open .tw { transform: rotate(90deg); }
 .crs-row .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -158,16 +158,16 @@ h1.t { font: 700 42px/1.08 var(--serif); margin: 6px 0 12px; letter-spacing: -.0
 .pills a.on { background: var(--ink); color: var(--on-ink); }
 .pills a:not(.on):hover { background: var(--soft); }
 .pills a small { font-weight: 700; opacity: .65; }
-/* Page de cours : onglets à gauche, cheat sheet = icône de feuille à droite (courseHead d'app.js). Les .pills du quiz
-   (Concept / Deep dive) ne sont pas dans une .tabbar : rien ne change pour eux. */
-.tabbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 22px; }
+/* Page de cours : les deux vues (Quizzes · Themes) à gauche ; à droite, un second groupe joint « Notes · Course material » de même taille mais
+   au trait gris et sans segment plein (ce ne sont pas des vues de la page : courseHead d'app.js). Les .pills du quiz (Concept / Deep dive)
+   ne sont pas dans une .tabbar : rien ne change pour eux. */
+.tabbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 22px; }
 .tabbar .pills { margin-bottom: 0; }
-.sheet-ico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 38px; height: 38px; border-radius: 10px; color: var(--mut);
-  border: 1.5px solid var(--line); background: transparent; transition: color .12s, border-color .12s, background .12s; }
-.sheet-ico svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.sheet-ico:hover, .sheet-ico:focus-visible { color: var(--ink); border-color: var(--ink); }
-.sheet-ico.on { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
-@media (prefers-reduced-motion: reduce) { .back, .sheet-ico { transition: none; } }
+.pills a[role="button"] { cursor: pointer; user-select: none; }
+.pills.pills-front { border-color: var(--line); }
+.pills-front a + a { border-left: 1.5px solid var(--line); }
+.pills a:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: 999px; }
+@media (prefers-reduced-motion: reduce) { .back { transition: none; } }
 .sec-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 34px 0 14px; border-bottom: 1px solid var(--line); padding-bottom: 7px; }
 .sec-h h2 { font: 700 22px var(--serif); margin: 0; }
 .sec-h small { font-size: 13px; color: var(--mut); font-weight: 600; }

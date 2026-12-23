@@ -1,0 +1,164 @@
+/* course-quiz — notes.css : la fenêtre « Notes » (notes.js), ses menus d'ajout, la barre sous une sélection, et les deux lignes
+   « Notes » / « Course material » du menu de gauche. Variables de style.css (thème sombre automatique). Couches : fenêtre 60
+   (ui.css), menu 70, barre et sélecteur flottants 71, notifications 80. */
+
+/* ---------------------------------------------------------------- icônes et boutons */
+.ic { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.ic.fill { fill: currentColor; stroke: none; }
+.nt-iconbtn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; flex: none; border: 0; border-radius: 8px;
+  background: transparent; color: var(--mut); transition: color .12s, background .12s; cursor: pointer; }
+.nt-iconbtn:hover, .nt-iconbtn:focus-visible { color: var(--ink); background: var(--soft); }
+.nt-iconbtn.on { color: var(--ink); background: var(--soft); }
+.nt-iconbtn[disabled] { cursor: default; }
+.nt-iconbtn[aria-disabled="true"] { opacity: .45; cursor: default; }
+.nt-iconbtn[aria-disabled="true"]:hover { background: transparent; color: var(--mut); }
+.nt-iconbtn.on[data-act="pin"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+
+/* ---------------------------------------------------------------- menu de gauche : deux lignes en tête de la liste d'un cours */
+.nt-entry { display: flex; align-items: center; gap: 9px; padding: 6px 8px; margin: 2px 0 6px; border-radius: 7px; font-size: 13px; font-weight: 600; color: var(--side-ink); cursor: pointer; }
+.nt-entry .ic-w { display: inline-flex; color: var(--side-accent); }
+.nt-entry .ic { width: 16px; height: 16px; }
+.nt-entry .nm { flex: 1; }
+.nt-entry em { font-style: normal; font-size: 11.5px; font-weight: 700; color: var(--side-mut); font-variant-numeric: tabular-nums; }
+.nt-entry:hover { background: var(--side-hi); color: #fff; }
+.nt-entry:focus-visible { outline: 2px solid var(--side-accent); outline-offset: -2px; }
+.nt-material { margin-top: -2px; }
+.nt-sep { height: 1px; background: var(--side-line); margin: 2px 8px 6px; }
+
+/* ---------------------------------------------------------------- pastille « Notes · Course material » de la page du cours */
+.nt-tabnew { display: inline-flex; align-items: center; gap: 7px; }
+.nt-tabnew small { min-width: 18px; text-align: center; padding: 0 5px; border-radius: 99px; background: color-mix(in srgb, currentColor 16%, transparent); font-size: 11px; opacity: 1 !important; }
+
+/* ---------------------------------------------------------------- la fenêtre */
+.cq-modal.notes-modal { width: min(1180px, 100%); height: calc(100vh - 48px); }
+.notes-modal .cq-modal-b { display: flex; padding: 0; overflow: hidden; }
+.nt-host { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.nt-shell { position: relative; flex: 1; min-width: 0; display: grid; grid-template-columns: 296px minmax(0, 1fr); transition: grid-template-columns .24s cubic-bezier(.3, 0, .1, 1); }
+.nt-shell.list-off { grid-template-columns: 46px minmax(0, 1fr); }
+.nt-shell.list-off .nt-list { display: none; }
+.nt-listslot { min-width: 0; overflow: hidden; border-right: 1px solid var(--line); background: color-mix(in srgb, var(--paper) 55%, var(--card)); border-radius: 14px 0 0 14px; }
+.nt-list { width: 296px; height: 100%; display: flex; flex-direction: column; background: var(--card); }
+.nt-lhead { display: flex; align-items: center; gap: 4px; padding: 12px 10px 6px 8px; }
+.nt-lhead h2 { margin: 0; flex: 1; font: 700 19px/1.2 var(--serif); margin-left: 2px; }
+.nt-lhead h2 small { font: 600 12px var(--sans); color: var(--faint); margin-left: 6px; }
+.nt-lact { position: relative; padding: 4px 12px 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.nt-lact .btn { justify-content: center; padding: 7px 12px; font-size: 13.5px; }
+.nt-find { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--faint); }
+.nt-find input { flex: 1; width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13.5px; }
+.nt-find input::placeholder { color: var(--faint); }
+.nt-find:focus-within { border-color: var(--accent); }
+.nt-find .nt-x { border: 0; background: transparent; color: var(--faint); width: 20px; height: 20px; border-radius: 50%; line-height: 1; font-size: 14px; padding: 0; cursor: pointer; }
+.nt-find .nt-x:hover { background: var(--soft); color: var(--ink); }
+.nt-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 20px; }
+.nt-h { padding: 12px 10px 4px; font-size: 10.5px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--mut); }
+.nt-none { padding: 18px 12px; font-size: 13px; color: var(--mut); line-height: 1.5; }
+.nt-item { position: relative; display: block; padding: 9px 12px; border-radius: 9px; margin: 1px 0; cursor: pointer; outline: none; }
+.nt-item:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.nt-item .t { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 600; }
+.nt-item .t .ttl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nt-item .t .ic { width: 13px; height: 13px; color: var(--accent); }
+.nt-item .s { display: block; margin-top: 1px; font-size: 12.5px; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nt-item .d { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; }
+.nt-item .tg { font-style: normal; color: var(--core); font-weight: 600; }
+.nt-item:hover, .nt-item.ctx { background: var(--soft); }
+.nt-item.cur { background: var(--soft); }                                          /* état courant : le fond seul, pas de barre */
+.nt-item mark, .nt-tags mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 .1em; }
+.nt-rename { width: 100%; font: 600 14px var(--sans); color: var(--ink); background: var(--card); border: 1.5px solid var(--accent); border-radius: 6px; padding: 1px 6px; outline: 0; }
+.nt-dots { position: absolute; top: 7px; right: 6px; display: none; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--mut); cursor: pointer; }
+.nt-dots .ic { width: 15px; height: 15px; }
+.nt-item:hover .nt-dots, .nt-item.ctx .nt-dots, .nt-dots:focus-visible { display: inline-flex; }
+.nt-dots:hover { background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--ink); }
+.nt-item:hover .t .ttl, .nt-item.ctx .t .ttl { padding-right: 24px; }
+.nt-rail { width: 46px; height: 100%; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 0; }
+.nt-rail .nt-iconbtn { width: 34px; height: 34px; }
+.nt-rail hr { width: 22px; border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+@media (min-width: 1100px) { .nt-shell:not(.list-off) .nt-rail { display: none; } }
+
+/* suggestions d'étiquettes sous la recherche et sous le champ « Add tag » */
+.nt-sug-pop { position: absolute; z-index: 20; left: 12px; right: 12px; top: calc(100% - 6px); padding: 5px; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 14px 30px -12px var(--shadow); font-size: 13px; max-height: 260px; overflow-y: auto; }
+.nt-sug-pop .cq-mi { padding: 6px 9px; }
+.nt-sug-pop .cq-mi.first { background: var(--soft); }
+.nt-sug-pop .cq-mi .hash { color: var(--core); font-weight: 700; }
+.nt-sug-pop .tip { padding: 6px 9px 4px; font-size: 11.5px; color: var(--mut); border-top: 1px solid var(--line); margin-top: 4px; }
+
+/* écran étroit (< 1100 px) : la colonne se replie en rail et s'ouvre PAR-DESSUS la note */
+@media (max-width: 1099px) {
+  .nt-shell, .nt-shell.list-off { grid-template-columns: 46px minmax(0, 1fr); }
+  .nt-listslot { overflow: visible; background: transparent; }
+  .nt-shell:not(.list-off) .nt-list { position: absolute; z-index: 6; left: 0; top: 0; bottom: 0; background: var(--card); box-shadow: 14px 0 30px -18px var(--shadow); border-right: 1px solid var(--line); animation: nt-slide .2s cubic-bezier(.3, 0, .1, 1); }
+}
+@keyframes nt-slide { from { transform: translateX(-24px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---------------------------------------------------------------- la note */
+.nt-docwrap { height: 100%; overflow: auto; min-width: 0; }
+.nt-doc { max-width: 860px; margin: 0 auto; padding: 22px 56px 110px; }
+@media (max-width: 1099px) { .nt-doc { padding: 22px 28px 90px; } }
+.nt-tools { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 0 0 22px; font-size: 13px; color: var(--mut); }
+.nt-tools .grow { flex: 1; }
+.nt-tools .btn { white-space: nowrap; }
+.nt-titlebox { width: fit-content; min-width: min(300px, 100%); max-width: 100%; border-bottom: 1px solid var(--line); padding: 0 40px 7px 0; }
+.nt-title { margin: 0; font: 700 36px/1.15 var(--serif); letter-spacing: -.01em; outline: 0; overflow-wrap: anywhere; }
+.nt-title[contenteditable="true"]:hover { background: color-mix(in srgb, var(--soft) 60%, transparent); border-radius: 6px; cursor: text; }
+.nt-title[contenteditable="true"]:focus { background: var(--soft); border-radius: 6px; box-shadow: 0 0 0 2px var(--accent); }
+.nt-date { display: flex; align-items: center; gap: 10px; margin: 8px 0 12px; font-size: 13.5px; color: var(--faint); }
+.nt-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 999px; padding: 1px 9px 1px 7px; }
+.nt-badge .ic { width: 12px; height: 12px; }
+
+.nt-tags { position: relative; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 24px; min-height: 26px; }
+.nt-tag { display: inline-flex; align-items: center; gap: 2px; padding: 1px 3px 1px 9px; border-radius: 999px; background: color-mix(in srgb, var(--core) 14%, transparent); color: var(--core); font-size: 12.5px; font-weight: 700; }
+.nt-tag a:hover { text-decoration: underline; }
+.nt-tag button { border: 0; background: transparent; color: inherit; opacity: .55; width: 18px; height: 18px; border-radius: 50%; font-size: 13px; line-height: 1; padding: 0; cursor: pointer; }
+.nt-tag button:hover { opacity: 1; background: color-mix(in srgb, var(--core) 22%, transparent); }
+.nt-tagadd { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px 2px 7px; border: 1px dashed var(--line); border-radius: 999px; background: transparent; color: var(--mut); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.nt-tagadd:hover { color: var(--ink); border-color: var(--faint); }
+.nt-tagadd .ic { width: 12px; height: 12px; }
+.nt-taged { position: relative; display: inline-flex; }
+.nt-taged input { width: 150px; font: 600 12.5px var(--sans); padding: 3px 10px; border: 1.5px solid var(--accent); border-radius: 999px; background: var(--card); color: var(--ink); outline: 0; }
+.nt-taged .nt-sug-pop { left: 0; right: auto; width: 230px; top: calc(100% + 4px); }
+
+.nt-empty { border: 1px dashed var(--line); border-radius: 10px; padding: 22px 26px; max-width: 560px; color: var(--mut); }
+.nt-empty h3 { margin: 0 0 6px; font: 700 18px var(--serif); color: var(--ink); }
+.nt-empty p { margin: 0 0 6px; font-size: 14px; }
+.nt-edit { display: block; width: 100%; min-height: 46vh; resize: vertical; font: 13.5px/1.55 ui-monospace, "SFMono-Regular", Menlo, monospace; tab-size: 2; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.nt-doc .cs-doc { font-size: 15.5px; line-height: 1.6; }
+.nt-doc .cs-doc ul { margin: 3px 0 5px; padding-left: 26px; }
+.nt-doc .cs-doc li { margin: 4px 0; }
+.nt-doc .cs-doc li li { margin: 2px 0; }
+.nt-doc .cs-doc h2.cs-h { font-size: 20px; border-bottom: 0; padding-bottom: 0; margin: 24px 0 6px; }
+.nt-doc .cs-doc h2.cs-h:first-child { margin-top: 0; }
+.nt-added { animation: nt-flash 2.4s ease-out; border-radius: 4px; }
+@keyframes nt-flash { 0%, 40% { background: var(--flash); } 100% { background: transparent; } }
+
+/* ---------------------------------------------------------------- menus d'ajout, sélecteur de note, barre sous la sélection */
+.cq-mi .ic { width: 15px; height: 15px; color: var(--mut); }
+.cq-mi-ic { display: inline-flex; flex: none; margin-right: -6px; }
+.cq-ph { padding: 6px 10px 3px; font-size: 10.5px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--mut); }
+.cq-mi small { color: var(--faint); font-size: 11.5px; }
+.nt-pop { position: fixed; left: 0; top: 0; width: 320px; padding: 6px; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 18px 40px -14px var(--shadow), 0 2px 6px rgba(0, 0, 0, .08); font: 13.5px/1.35 var(--sans); animation: cq-pop .1s ease-out; }
+.nt-pop-s { display: flex; align-items: center; gap: 8px; padding: 7px 9px; margin-bottom: 4px; border-bottom: 1px solid var(--line); color: var(--faint); }
+.nt-pop-s input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 14px; }
+.nt-pop-l { max-height: 300px; overflow-y: auto; }
+.nt-pop .cq-mi.first { background: var(--soft); }
+.nt-pill { position: fixed; left: 0; top: 0; display: inline-flex; align-items: center; gap: 2px; padding: 4px; background: var(--ink); color: var(--on-ink); border-radius: 11px;
+  box-shadow: 0 12px 28px -10px var(--shadow); font: 600 12.5px var(--sans); animation: cq-pop .1s ease-out; }
+.nt-pill .l { padding: 0 8px 0 7px; color: var(--on-ink-mut); font-weight: 600; font-size: 11.5px; }
+.nt-pill button { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--on-ink); padding: 5px 9px; border-radius: 8px; font: inherit; cursor: pointer; }
+.nt-pill button:hover { background: color-mix(in srgb, var(--on-ink) 14%, transparent); }
+.nt-pill .ic { width: 14px; height: 14px; color: inherit; }
+.nt-pill button + button { border-left: 1px solid color-mix(in srgb, var(--on-ink) 18%, transparent); border-radius: 0 8px 8px 0; }
+.nt-pill::after { content: ""; position: absolute; left: var(--ax, 24px); top: -5px; width: 10px; height: 10px; background: var(--ink); transform: rotate(45deg); border-radius: 2px; }
+
+.nt-field { display: block; margin: 4px 0 12px; }
+.nt-field > span { display: block; font-size: 12px; font-weight: 700; color: var(--mut); margin-bottom: 4px; }
+.nt-field input { width: 100%; font: 600 16px var(--serif); padding: 8px 11px; border: 1.5px solid var(--ink); border-radius: 8px; background: var(--card); color: var(--ink); outline: 0; }
+.nt-field input:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
+.nt-sug { margin: -6px 0 12px; font-size: 12px; color: var(--claude-ink); }
+.nt-quote { background: var(--soft); border-radius: 6px; padding: 9px 13px; font-size: 13.5px; color: var(--expl); margin: 0 0 12px; }
+.nt-quote em { color: var(--mut); }
+.nt-dest { font-size: 12.5px; color: var(--mut); margin: 0 0 8px; }
+
+@media (max-width: 640px) { .cq-modal.notes-modal { width: 100%; height: 100%; } }
+@media (prefers-reduced-motion: reduce) { .nt-shell, .nt-pop, .nt-pill, .nt-added { animation: none; transition: none; } }

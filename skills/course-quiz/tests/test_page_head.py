@@ -1,5 +1,5 @@
 """En-têtes de page : flèche de retour discrète (icône seule), placée dans la marge à gauche du titre, onglets du cours
-(Quizzes / Themes) et cheat sheet en icône de feuille.
+(Quizzes / Themes) et, à droite, la pastille jointe « Notes · Course material ».
 
 Les fonctions d'app.js (back, titleRow, courseHead) sont exécutées sous node avec un faux DOM minimal et sérialisées en HTML ;
 la mise en page (marge, grille, focus) ne se voit que dans un navigateur : le CSS est contrôlé par son texte.
@@ -21,6 +21,8 @@ APP = APP_JS.read_text(encoding="utf-8")
 CSS = (ASSETS / "style.css").read_text(encoding="utf-8")
 CHAT_CSS = (ASSETS / "chat.css").read_text(encoding="utf-8")
 CHEAT = (ASSETS / "cheatsheet.js").read_text(encoding="utf-8")
+NOTES = (ASSETS / "notes.js").read_text(encoding="utf-8")
+NOTES_CSS = (ASSETS / "notes.css").read_text(encoding="utf-8")
 
 
 def run_node(script):
@@ -42,14 +44,14 @@ class FEl extends FNode {
   constructor(tag) { super(); this.tag = tag; this.attrs = {}; this.childNodes = []; this.className = ""; this.innerHTML = null; }
   append(...kids) { for (const k of kids) this.childNodes.push(k instanceof FNode ? k : new FText(k)); }
   setAttribute(k, v) { this.attrs[k] = String(v); }
-  addEventListener() {}
+  addEventListener(type, fn) { this.ls = this.ls || {}; this.ls[type] = fn; }
 }
 global.Node = FNode;
 global.document = { createElement: (t) => new FEl(t), createTextNode: (t) => new FText(t) };
 const cls = (n) => n.className.split(/\s+/).filter(Boolean);
 const kids = (n) => n.childNodes.filter((k) => k instanceof FEl);
 const textOf = (n) => (n instanceof FText ? n.t : n.childNodes.map(textOf).join(""));
-const course = { slug: "ma1-x", name: "X <b>", semester: "Ma1", quizzes: [], mastery: {} };
+const course = { slug: "ma1-x", name: "X <b>", semester: "Ma1", quizzes: [], mastery: {}, notes_count: 5 };
 """
 
 BACK_AND_TITLEROW = HARNESS + r"""
@@ -80,7 +82,10 @@ assert.deepStrictEqual(row.childNodes, [a, h1]);
 """
 
 COURSE_HEAD = HARNESS + r"""
-for (const tab of ["quiz", "themes", "cheatsheet", undefined]) {
+const calls = [];
+app.CQ.notes = { open: (o) => calls.push(["notes", o]) };            // posés par notes.js et material.js (scripts chargés après app.js)
+app.CQ.material = { open: (o) => calls.push(["material", o]) };
+for (const tab of ["quiz", "themes", undefined]) {
   const head = app.courseHead(course, tab);
   assert.ok(Array.isArray(head) && head.every((n) => n instanceof FNode), "jamais de valeur vide");
   assert.deepStrictEqual(head.map((n) => cls(n)[0]), ["titlerow", "lede", "tabbar"], String(tab));
@@ -96,9 +101,9 @@ for (const tab of ["quiz", "themes", "cheatsheet", undefined]) {
   assert.strictEqual(textOf(over), "Ma1 · course");
   assert.deepStrictEqual(cls(h1), ["t"]);
   assert.strictEqual(textOf(h1), "X <b>");
-  // onglets : seulement Quizzes et Themes ; la feuille est une icône à droite
-  assert.deepStrictEqual(kids(bar).map((n) => n.tag), ["nav", "a"]);
-  const [nav, sheet] = kids(bar);
+  // à gauche : les deux vues (Quizzes, Themes) ; à droite : un second groupe joint
+  assert.deepStrictEqual(kids(bar).map((n) => n.tag), ["nav", "nav"]);
+  const [nav, front] = kids(bar);
   assert.deepStrictEqual(cls(nav), ["pills"]);
   assert.strictEqual(nav.attrs["aria-label"], "Course sections");
   const tabs = kids(nav);
@@ -109,16 +114,38 @@ for (const tab of ["quiz", "themes", "cheatsheet", undefined]) {
     assert.strictEqual(cls(n).includes("on"), i === onTab, `${tab} : onglet ${i}`);
     assert.strictEqual(n.attrs["aria-current"], i === onTab ? "page" : undefined);
   });
-  // icône de la cheat sheet : nom accessible, même route, « active » seulement sur sa page
-  assert.strictEqual(sheet.attrs.href, "/c/ma1-x/cheatsheet");
-  assert.strictEqual(sheet.attrs.title, "Cheat sheet");
-  assert.strictEqual(sheet.attrs["aria-label"], "Cheat sheet");
-  assert.ok(cls(sheet).includes("sheet-ico"));
-  assert.deepStrictEqual(sheet.childNodes, [], "icône seule : aucun texte");
-  assert.ok(/^<svg\b[^>]*aria-hidden="true"/.test(sheet.innerHTML), sheet.innerHTML);
-  assert.strictEqual(cls(sheet).includes("on"), tab === "cheatsheet");
-  assert.strictEqual(sheet.attrs["aria-current"], tab === "cheatsheet" ? "page" : undefined);
+  // Notes · Course material : même taille que les onglets, jamais « sélectionnés », sans lien (boutons)
+  assert.deepStrictEqual(cls(front), ["pills", "pills-front"]);
+  assert.strictEqual(front.attrs["aria-label"], "Notes and course material");
+  const [notes, material] = kids(front);
+  assert.deepStrictEqual([notes, material].map((n) => n.tag), ["a", "a"]);
+  for (const n of [notes, material]) {
+    assert.strictEqual(n.attrs.role, "button");
+    assert.strictEqual(n.attrs.tabindex, "0");
+    assert.strictEqual(n.attrs.href, undefined, "pas de lien : un bouton");
+    assert.ok(!cls(n).includes("on") && n.attrs["aria-current"] === undefined);
+  }
+  assert.ok(cls(notes).includes("nt-tabnew"));
+  assert.strictEqual(textOf(notes), "Notes5");                        // le nombre de notes (cheat sheet comprise) dans une pastille
+  assert.strictEqual(kids(notes)[0].attrs["data-notes-count"], "ma1-x");
+  assert.strictEqual(textOf(material), "Course material");
+  assert.ok(!head.some((n) => /sheet-ico/.test(n.className)), "plus d'icône de feuille");
 }
+// un clic ouvre la fenêtre / le visualiseur ; Entrée aussi
+const hb = app.courseHead(course, "quiz")[2];
+const [nt, mt] = kids(kids(hb)[1]);
+assert.ok(nt.attrs.title && mt.attrs.title);
+const ev = (key) => ({ key, preventDefault() { this.stopped = true; } });
+nt.ls.click(ev());
+mt.ls.click(ev());
+nt.ls.keydown(ev("Enter"));
+mt.ls.keydown(ev(" "));
+nt.ls.keydown(ev("a"));                                              // une autre touche ne fait rien
+assert.deepStrictEqual(calls.slice(-4), [["notes", { slug: "ma1-x" }], ["material", { slug: "ma1-x" }], ["notes", { slug: "ma1-x" }], ["material", { slug: "ma1-x" }]]);
+// notes.js / material.js absents (script en erreur) : la pastille n'apparaît pas, le reste de l'en-tête reste intact
+delete app.CQ.notes; delete app.CQ.material;
+const bare = app.courseHead(course, "quiz")[2];
+assert.deepStrictEqual(kids(bare).map((n) => n.tag), ["nav"]);
 """
 
 
@@ -153,14 +180,13 @@ class TestPageHeadSource(unittest.TestCase):
         self.assertNotIn("`← ${label}`", APP)
         self.assertEqual(len(re.findall(r'class: "back"', APP)), 1, "un seul producteur de .back : back()")
         self.assertNotIn("← Home", CHEAT)
-        self.assertNotIn('class: "back", href: "/" }, "←', CHEAT)
+        self.assertNotIn("← Home", NOTES)
 
     def test_pages_without_a_title_keep_the_inline_arrow(self):
         """Erreur, « Page not found », cours introuvable : pas de titlerow, la flèche reste seule en tête de page."""
         self.assertIn('pageEl(back("/", "Home"), el("div", { class: "empty" }, "Page not found."))', APP)
         self.assertIn('pageEl(back("/", "Home"), el("div", { class: "empty error" }, `Error: ${err.message}`))', APP)
         self.assertIn('pageEl(back("/", "Home"), el("div", { class: "empty" }, `Course not found: "${slug}".`))', APP)
-        self.assertIn('backLink("/", "Home"),\n      el("div", { class: "empty" }, `Course not found: "${slug}".`)', CHEAT)
 
     def test_quiz_part_tabs_are_untouched(self):
         """Concept / Deep dive : même nav.pills (refreshPills la retrouve en tête de la liste), hors de .tabbar."""
@@ -172,13 +198,20 @@ class TestPageHeadSource(unittest.TestCase):
         self.assertIn(".pills { display: inline-flex; border: 1.5px solid var(--ink); border-radius: 999px; overflow: hidden; margin-bottom: 22px; }", CSS)
         self.assertIn(".tabbar .pills { margin-bottom: 0; }", CSS)
 
-    def test_cheatsheet_page_uses_the_same_header(self):
-        self.assertIn('compact(CQ.h.courseHead(c, "cheatsheet"))', CHEAT)
-        fallback = CHEAT[CHEAT.index("function courseHeader("):CHEAT.index("async function viewSheet(")]
-        self.assertIn("backLink(", fallback)
-        self.assertNotIn('"Cheat sheet")', fallback.replace('title: "Cheat sheet"', "").replace('"aria-label": "Cheat sheet"', ""),
-                         "plus d'onglet « Cheat sheet » : seulement l'icône")
-        self.assertIn('class: "sheet-ico on"', fallback)
+    def test_course_head_has_no_sheet_icon_and_the_pill_is_wired(self):
+        head = APP[APP.index("function courseHead("):]
+        head = head[:head.index("\n}\n")]
+        self.assertNotIn("sheet-ico", head)
+        self.assertNotIn("SHEET", APP)
+        self.assertIn('el("nav", { class: "pills pills-front", "aria-label": "Notes and course material" }', head)
+        self.assertIn("CQ.notes.open({ slug: c.slug })", head)
+        self.assertIn("CQ.material.open({ slug: c.slug })", head)
+        self.assertIn('"data-notes-count": c.slug', head)
+        # le repli /c/<slug>/cheatsheet n'est plus une page : retour à la page du cours (notes.js ouvre ensuite la fenêtre)
+        fb = APP[APP.index("function viewCheatsheetFallback("):]
+        self.assertIn("go(courseUrl(slug), { replace: true })", fb[:fb.index("\n}\n")])
+        self.assertNotIn("courseHeader", CHEAT)
+        self.assertNotIn("viewSheet(app", CHEAT)
 
     def test_back_css(self):
         back = css_block(".back {")
@@ -200,24 +233,25 @@ class TestPageHeadSource(unittest.TestCase):
         self.assertIn(".titlerow > h1.t { grid-area: title; margin-bottom: 0; }", CSS)
         self.assertIn("margin-bottom: 12px", css_block(".titlerow {"))
 
-    def test_tabbar_and_sheet_icon_css(self):
+    def test_tabbar_and_front_pill_css(self):
         bar = css_block(".tabbar {")
         self.assertIn("display: flex", bar)
         self.assertIn("justify-content: space-between", bar)
-        ico = css_block(".sheet-ico {")
-        for want in ("width: 38px", "height: 38px", "color: var(--mut)", "border: 1.5px solid var(--line)"):
-            self.assertIn(want, ico)
-        self.assertIn(".sheet-ico:hover, .sheet-ico:focus-visible { color: var(--ink); border-color: var(--ink); }", CSS)
-        self.assertIn(".sheet-ico.on { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }", CSS)
-        self.assertRegex(CSS, r"@media \(prefers-reduced-motion: reduce\) \{ \.back, \.sheet-ico \{ transition: none; \} \}")
+        self.assertNotIn("sheet-ico", CSS)
+        # le second groupe : trait gris (le même jeton que « Archive course »), un séparateur gris, pas de segment plein
+        self.assertIn(".pills.pills-front { border-color: var(--line); }", CSS)
+        self.assertIn(".pills-front a + a { border-left: 1.5px solid var(--line); }", CSS)
+        self.assertNotRegex(css_block(".pills.pills-front {"), r"background")
         self.assertRegex(CSS, r"@media print \{[^@]*\.tabbar")
+        self.assertRegex(CSS, r"\.crs\.on > \.crs-row \{ background: color-mix\(in srgb, var\(--side-accent\) 15%, var\(--side\)\);")
+        self.assertNotIn("inset 3px 0 0 var(--side-accent)", CSS)                  # plus de barre à gauche du cours courant
 
     def test_no_hardcoded_color_and_no_mock_names(self):
-        for sel in (".back {", ".back svg {", ".titlerow {", ".tabbar {", ".sheet-ico {", ".sheet-ico svg {", ".sheet-ico.on {"):
+        for sel in (".back {", ".back svg {", ".titlerow {", ".tabbar {", ".pills.pills-front {"):
             block = css_block(sel)
             self.assertNotRegex(block, r"#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(", sel)
-        for text in (APP, CSS, CHEAT):
-            self.assertNotRegex(text, r"\bmk-")
+        for text in (APP, CSS, CHEAT, NOTES, NOTES_CSS):
+            self.assertNotRegex(text, r"\bmk-|\bnv-[abc]\b|--mk-")
 
 
 if __name__ == "__main__":

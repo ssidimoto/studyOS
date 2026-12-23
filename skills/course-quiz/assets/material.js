@@ -1,0 +1,244 @@
+"use strict";
+/* course-quiz — material.js : « Course material », le visualiseur des slides d'un cours ENTIER (tous les decks de sa bibliothèque,
+   en entier), ouvert par la pastille « Course material » de la page du cours et la ligne du même nom du menu. Même fenêtre que le
+   visualiseur de la correction (slides.js : .slides-modal, mêmes pages sombres, même zoom), mais sans question ni plage citée.
+   API serveur : scripts/slides.py, routes par cours (schema.md, « Slides du cours ») :
+     GET /api/courses/<slug>/slides                              → {available, decks, reason?, message?}
+     GET /api/courses/<slug>/slides/<deck>/pages/<n>.png?dpi=N   → une page en image
+     GET /api/courses/<slug>/slides/<deck>.pdf                   → le PDF (lien « Open PDF at page N »)
+   Expose CQ.material = {open({slug, deck?, page?})}. Fonctions pures exportées pour les tests node. */
+
+(() => {
+
+// ------------------------------------------------------------------ fonctions pures
+
+/** « W07 » · « W01–W03 » · « W01, W03, W05 » : semaines couvertes par un deck (entiers ≥ 1, triés, sans doublon). */
+function weekLabel(weeks) {
+  const w = [...new Set((Array.isArray(weeks) ? weeks : []).filter((x) => Number.isInteger(x) && x >= 1))].sort((a, b) => a - b);
+  if (!w.length) return "";
+  const f = (n) => `W${String(n).padStart(2, "0")}`;
+  if (w.length === 1) return f(w[0]);
+  return w.every((x, i) => i === 0 || x === w[i - 1] + 1) ? `${f(w[0])}–${f(w[w.length - 1])}` : w.map(f).join(", ");
+}
+
+/** Page demandée → entier dans [1, pages] (texte non numérique : 1). */
+function clampPage(n, pages) {
+  const v = Math.trunc(Number(n));
+  if (!Number.isFinite(v)) return 1;
+  return Math.max(1, Math.min(Math.max(1, pages | 0), v));
+}
+
+/** Deck à ouvrir : celui qu'on demande, sinon le dernier regardé, sinon le dernier de la liste (la semaine la plus avancée). */
+function pickDeck(decks, wanted, remembered) {
+  const list = Array.isArray(decks) ? decks : [];
+  return list.find((d) => d.id === wanted) || list.find((d) => d.id === remembered) || list[list.length - 1] || null;
+}
+
+const pageUrl = (slug, deck, n, dpi) => `/api/courses/${encodeURIComponent(slug)}/slides/${encodeURIComponent(deck.id)}/pages/${n}.png?dpi=${dpi}${deck.rev ? `&v=${encodeURIComponent(deck.rev)}` : ""}`;
+const pdfUrl = (slug, deck, page) => `/api/courses/${encodeURIComponent(slug)}/slides/${encodeURIComponent(deck.id)}.pdf${deck.rev ? `?v=${encodeURIComponent(deck.rev)}` : ""}#page=${page}`;
+
+/** Phrase montrée quand il n'y a rien à afficher (réponse de /slides). */
+function unavailableText(info) {
+  if (info && info.message) return info.message;
+  return "No slides have been added for this course yet.";
+}
+
+if (typeof module !== "undefined") module.exports = { weekLabel, clampPage, pickDeck, pageUrl, pdfUrl, unavailableText };
+if (typeof window === "undefined" || typeof document === "undefined" || !window.CQ) return;
+
+// ------------------------------------------------------------------ navigateur
+
+const CQ = window.CQ;
+if (!CQ.ui || !CQ.slides) { console.error("course-quiz: material.js needs ui.js and slides.js"); return; }
+const { el, api } = CQ.h;
+const ZOOM = CQ.slides.zoom;
+const REMEMBER = "course-quiz:material:";
+const remembered = (slug) => { try { return window.localStorage.getItem(REMEMBER + slug); } catch (_) { return null; } };
+const remember = (slug, id) => { try { window.localStorage.setItem(REMEMBER + slug, id); } catch (_) { /* le choix ne vaut que pour cette fenêtre */ } };
+
+const CHEV = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg>';
+
+/** Ouvre la fenêtre « Course material » (devant la page). `deck` : id d'un deck ; `page` : page de ce deck (1 par défaut). */
+function open({ slug, deck = null, page = 1 } = {}) {
+  const course = CQ.nav.findCourse(slug);
+  if (!course) return null;
+  const body = el("div", { class: "sl-body" }, el("p", { class: "sl-msg muted", role: "status" }, "Loading slides…"));
+  let viewer = null, closed = false, stopDark = () => {};
+  const modal = CQ.ui.modal({ title: `Course material · ${course.name}`, body, wide: true, actions: [{ label: "Close" }],
+    onClose: () => { closed = true; stopDark(); if (viewer) viewer.dispose(); } });
+  modal.dialog.classList.add("slides-modal");
+  stopDark = CQ.slides.followDark(modal.dialog);          // les pages suivent le thème de l'OS, en direct
+  api("GET", `/api/courses/${encodeURIComponent(slug)}/slides`).then((info) => info, (err) => ({ available: false, message: `Slides could not be loaded (${err.message}).`, decks: [] }))
+    .then((info) => {
+      if (closed) return;
+      const first = pickDeck(info.decks, deck, remembered(slug));
+      if (!info.available || !first) {
+        modal.dialog.classList.add("compact");
+        body.replaceChildren(el("div", { class: "sl-msg" }, el("p", { class: "sl-big" }, "No course material to show."), el("p", { class: "muted" }, unavailableText(info))));
+        return;
+      }
+      viewer = buildViewer({ slug, decks: info.decks, first, page });
+      body.replaceChildren(viewer.el);
+      viewer.start();
+    });
+  return modal;
+}
+
+function buildViewer({ slug, decks, first, page }) {
+  const st = { deck: first, zoom: 1, page: 1 };
+  const byId = new Map(decks.map((d) => [d.id, d]));
+
+  const deckBtn = el("button", { type: "button", class: "sl-deckbtn", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": "Slide deck" });
+  const pager = el("span", { class: "sl-pager", "aria-live": "polite" });
+  const pdfLink = el("a", { class: "btn small ghost sl-pdf", target: "_blank", rel: "noopener" }, "Open PDF at page 1");
+  const goInput = el("input", { type: "number", min: "1", inputmode: "numeric", "aria-label": "Go to page", class: "sl-goinput" });
+  const zoomLabel = el("span", { class: "sl-zoom-l", "aria-live": "polite" }, "100%");
+  const mk = (label, text, fn) => el("button", { type: "button", class: "btn small ghost", "aria-label": label, title: label, onclick: fn }, text);
+  const zoomOut = mk("Zoom out (−)", "−", () => zoomTo(ZOOM.step(st.zoom, -1)));
+  const zoomIn = mk("Zoom in (+)", "+", () => zoomTo(ZOOM.step(st.zoom, 1)));
+  const zoomFit = mk("Fit to width (0)", "Fit", () => zoomTo(1));
+  const pagesEl = el("div", { class: "sl-pages" });
+  const scroller = el("div", { class: "sl-scroll", tabindex: "0", "aria-label": "Slide pages" }, pagesEl);
+  const head = el("div", { class: "sl-head" },
+    el("div", { class: "sl-row" }, deckBtn, el("span", { class: "sl-ctx" }, "Full deck"), el("span", { class: "grow" }), pager, pdfLink),
+    el("div", { class: "sl-row" }, el("label", { class: "sl-go" }, "Go to page ", goInput), el("span", { class: "grow" }),
+      el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn, zoomFit)));
+  const root = el("div", { class: "sl-viewer" }, head, scroller);
+
+  let disposed = false, menu = null;
+  let ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const io = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting) { io.unobserve(e.target); loadFigure(e.target); }
+  }, { root: scroller, rootMargin: "700px 0px" }) : null;
+
+  const dpi = () => ZOOM.dpi(st.zoom);
+
+  function loadFigure(fig) {
+    const n = Number(fig.dataset.page);
+    const token = fig.dataset.tok = String(Number(fig.dataset.tok || 0) + 1);
+    fig.dataset.req = "1";
+    fig.classList.remove("err");
+    fig.querySelector(".sl-err")?.remove();
+    const mine = ctl;
+    fetch(pageUrl(slug, st.deck, n, dpi()), { signal: mine ? mine.signal : undefined }).then(async (r) => {
+      if (!r.ok) {
+        let why = `HTTP ${r.status}`;
+        try { why = (await r.json()).error || why; } catch (_) { /* corps non JSON */ }
+        throw new Error(why);
+      }
+      return r.blob();
+    }).then((blob) => {
+      if (fig.dataset.tok !== token || disposed || !fig.isConnected) return;
+      let img = fig.querySelector("img");
+      if (!img) {
+        img = el("img", { alt: `Slide ${n}`, decoding: "async" });
+        img.addEventListener("load", () => { fig.classList.remove("err"); fig.classList.add("done"); });
+        img.addEventListener("error", () => showError(fig, n, "the image could not be decoded"));
+        fig.prepend(img);
+      }
+      const old = img.dataset.blob, url = URL.createObjectURL(blob);
+      img.dataset.blob = url;
+      img.src = url;
+      if (old) URL.revokeObjectURL(old);
+    }, (err) => {
+      if (fig.dataset.tok !== token || (err && err.name === "AbortError")) return;
+      showError(fig, n, err instanceof TypeError ? "network error" : err.message);
+    });
+  }
+  function showError(fig, n, why) {
+    fig.classList.add("err");
+    fig.classList.remove("done");
+    fig.querySelector(".sl-err")?.remove();
+    fig.append(el("div", { class: "sl-err", role: "alert" }, el("span", {}, `Couldn't render page ${n}${why ? ` (${why})` : ""}.`),
+      el("button", { type: "button", class: "btn small", onclick: () => loadFigure(fig) }, "Retry")));
+  }
+  const releaseImages = () => { for (const img of pagesEl.querySelectorAll("img[data-blob]")) URL.revokeObjectURL(img.dataset.blob); };
+
+  /** Page affichée : la première dont le bas dépasse le haut de la zone (offsetTop : la fenêtre s'ouvre avec une animation d'échelle). */
+  const current = () => {
+    for (const f of pagesEl.children) if (f.offsetTop + f.offsetHeight - scroller.scrollTop > 60) return Number(f.dataset.page);
+    return st.deck.pages;
+  };
+  function paintPager() {
+    if (!scroller.isConnected) return;
+    st.page = current();
+    pager.textContent = `Page ${st.page} / ${st.deck.pages}`;
+    pdfLink.textContent = `Open PDF at page ${st.page}`;
+    pdfLink.href = pdfUrl(slug, st.deck, st.page);
+  }
+  function jump(n) {
+    const fig = pagesEl.querySelector(`.sl-page[data-page="${clampPage(n, st.deck.pages)}"]`);
+    if (fig) scroller.scrollTop = fig.offsetTop - 12;
+    paintPager();
+  }
+
+  function paintDeck() {
+    deckBtn.replaceChildren(el("b", { class: "sl-wk" }, weekLabel(st.deck.weeks) || ""), el("span", { class: "sl-deck-t" }, st.deck.title || st.deck.id),
+      el("small", {}, `${st.deck.pages} page${st.deck.pages === 1 ? "" : "s"}`), el("span", { class: "sl-chev", html: CHEV }));
+    goInput.max = String(st.deck.pages);
+    goInput.value = "";
+  }
+  function showDeck(deck, at = 1) {
+    st.deck = deck;
+    remember(slug, deck.id);
+    io?.disconnect();
+    if (ctl) { ctl.abort(); ctl = new AbortController(); }    // les pages de l'ancien deck ne sont plus attendues
+    releaseImages();
+    paintDeck();
+    pagesEl.replaceChildren(...Array.from({ length: deck.pages }, (_, i) => {
+      const n = i + 1;
+      const fig = el("figure", { class: "sl-page", "data-page": n },
+        el("div", { class: "sl-ph" }, el("span", { class: "sl-spin", "aria-hidden": "true" })), el("figcaption", { class: "sl-cap" }, `Page ${n}`));
+      if (io) io.observe(fig); else loadFigure(fig);
+      return fig;
+    }));
+    applyZoom();
+    scroller.scrollTop = 0;
+    if (at > 1) jump(at); else paintPager();
+  }
+
+  function openDeckMenu() {
+    const r = deckBtn.getBoundingClientRect();
+    const items = decks.map((d) => ({ label: `${weekLabel(d.weeks) ? `${weekLabel(d.weeks)} · ` : ""}${d.title || d.id}`, hint: `${d.pages} pages`, onSelect: () => { if (d.id !== st.deck.id) showDeck(byId.get(d.id)); } }));
+    deckBtn.setAttribute("aria-expanded", "true");
+    menu = CQ.ui.menu(r.left, r.bottom + 6, items, { label: "Slide decks", onClose: () => { deckBtn.setAttribute("aria-expanded", "false"); menu = null; } });
+    if (!menu) return;
+    menu.el.classList.add("sl-decklist");
+    const rows = [...menu.el.querySelectorAll(".cq-mi")], at = decks.findIndex((d) => d.id === st.deck.id);
+    if (rows[at]) { rows[at].setAttribute("aria-selected", "true"); rows[at].scrollIntoView({ block: "nearest" }); }
+    menu.el.style.minWidth = `${Math.min(r.width, 520)}px`;
+  }
+
+  function applyZoom() {
+    pagesEl.style.setProperty("--sl-zoom", String(st.zoom));
+    zoomLabel.textContent = `${Math.round(st.zoom * 100)}%`;
+    zoomOut.disabled = st.zoom <= ZOOM.levels[0];
+    zoomIn.disabled = st.zoom >= ZOOM.levels[ZOOM.levels.length - 1];
+  }
+  function zoomTo(z) {
+    if (z === st.zoom) return;
+    const before = dpi();
+    st.zoom = z;
+    applyZoom();
+    if (dpi() !== before) for (const fig of pagesEl.querySelectorAll("figure.sl-page[data-req]")) loadFigure(fig);
+  }
+
+  deckBtn.addEventListener("click", () => (menu ? CQ.ui.closeMenu(true) : openDeckMenu()));
+  deckBtn.addEventListener("keydown", (e) => { if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !menu) { e.preventDefault(); openDeckMenu(); } });
+  goInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); jump(goInput.value); } });
+  scroller.addEventListener("scroll", () => { clearTimeout(paintPager.t); paintPager.t = setTimeout(paintPager, 60); }, { passive: true });
+  root.addEventListener("keydown", (e) => {
+    if (e.target instanceof Element && e.target.closest("input, textarea")) return;
+    if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomTo(ZOOM.step(st.zoom, 1)); }
+    else if (e.key === "-") { e.preventDefault(); zoomTo(ZOOM.step(st.zoom, -1)); }
+    else if (e.key === "0") { e.preventDefault(); zoomTo(1); }
+  });
+  return {
+    el: root,
+    start() { showDeck(st.deck, clampPage(page, st.deck.pages)); scroller.focus({ preventScroll: true }); },
+    dispose() { disposed = true; io?.disconnect(); clearTimeout(paintPager.t); if (ctl) ctl.abort(); releaseImages(); },
+  };
+}
+
+CQ.material = { open };
+})();

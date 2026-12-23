@@ -480,7 +480,10 @@ function back(href, label) {
   return el("a", { class: "back", href, "aria-label": `Back to ${label}`, title: label, html: ARROW });
 }
 
-const SHEET = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M10 13h6M10 17h6"/></svg>';
+/* Icônes des deux lignes du cours dans le menu de gauche (Notes : crayon ; Course material : écran de présentation). */
+const ICON = (inner) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${inner}</svg>`;
+const NOTE_ICON = ICON('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>');
+const SLIDES_ICON = ICON('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/>');
 
 /* Bloc « flèche + titre » d'une page : div.titlerow > [flèche, sur-titre (.over, facultatif), h1.t]. La flèche est placée en
    premier dans le DOM (premier élément focusable de la page) ; style.css la dessine dans la marge à gauche de la première
@@ -573,7 +576,15 @@ function renderSide(cur = CUR) {
         typeof p === "number" ? el("span", { class: "pc", title: "course mastery" }, `${Math.round(p)}%`) : null,
         el("button", { class: "arch", type: "button", title: "Archive this course", "aria-label": `Archive ${c.name}`,
           onclick: () => setArchived(c.slug, true) }, "⤓")].filter(Boolean));
-    wrap.children[0].replaceChildren(...(c.quizzes || []).map((q) => {
+    // « Notes » et « Course material » : deux lignes en tête de la liste du cours (dans le bloc qui se déplie), puis un trait
+    const entries = [
+      CQ.notes ? el("a", { class: "nt-entry", title: "Notes and cheat sheet of this course", ...pressable(() => CQ.notes.open({ slug: c.slug })) },
+        el("span", { class: "ic-w", html: NOTE_ICON }), el("span", { class: "nm" }, "Notes"), el("em", { "data-notes-count": c.slug }, String(notesCount(c)))) : null,
+      CQ.material ? el("a", { class: "nt-entry nt-material", title: "Slides of this course", ...pressable(() => CQ.material.open({ slug: c.slug })) },
+        el("span", { class: "ic-w", html: SLIDES_ICON }), el("span", { class: "nm" }, "Course material")) : null,
+    ].filter(Boolean);
+    if (entries.length) entries.push(el("div", { class: "nt-sep" }));
+    wrap.children[0].replaceChildren(...entries, ...(c.quizzes || []).map((q) => {
         const n = partsDone(q);
         return el("a", { class: `qitem${cur.quiz_id === q.id ? " cur" : ""}`, "data-quiz-id": q.id, href: partUrl(q.id, nextPart(q)), title: q.title || q.label,
           "aria-current": cur.quiz_id === q.id ? "page" : null },
@@ -592,6 +603,15 @@ function renderSide(cur = CUR) {
         el("button", { type: "button", onclick: () => setArchived(c.slug, false) }, "Restore")))
       : el("div", { class: "arow" }, el("span", {}, "No archived courses."))) : null));
   placeNodes(side, nodes);
+}
+
+/* Nombre de notes d'un cours (cheat sheet comprise), tenu à jour par la fenêtre des notes : l'index n'est pas rechargé, les deux
+   pastilles (en-tête et menu) sont retouchées sur place. */
+function setNotesCount(slug, n) {
+  const c = NAV ? findCourse(slug) : null;
+  if (!c || !Number.isInteger(n) || c.notes_count === n) return;
+  c.notes_count = n;
+  for (const e of document.querySelectorAll("[data-notes-count]")) if (e.getAttribute("data-notes-count") === slug) e.textContent = String(n);
 }
 
 /* Archivage côté serveur (PUT /api/prefs) : le cours disparaît du menu et de l'accueil, sa page reste accessible. */
@@ -804,6 +824,12 @@ async function viewHome(app, commit) {
 
 // ------------------------------------------------------------------ page de cours (/c/<slug>) et thématiques
 
+/** Attributs d'un <a> sans href qui se comporte comme un bouton (Entrée et Espace l'activent) : ni lien suivi par go(), ni « # » dans l'adresse. */
+const pressable = (fn) => ({ role: "button", tabindex: "0", onclick: (e) => { e.preventDefault(); fn(); },
+  onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); } } });
+/** Notes d'un cours, cheat sheet comprise (elle compte toujours) : `notes_count` de l'index. */
+const notesCount = (c) => (Number.isInteger(c && c.notes_count) && c.notes_count >= 1 ? c.notes_count : 1);
+
 /** En-tête d'un cours : TABLEAU de nœuds sans valeur vide (la bannière « archivé » et le bouton d'archivage sont
     facultatifs). Un module qui l'étale dans replaceChildren(...) ne doit jamais recevoir de null : replaceChildren le
     convertit en texte « null » (el() les filtre, pas replaceChildren). */
@@ -826,21 +852,21 @@ function courseHead(c, tab) {
       stat(themesOf(c).length, themesOf(c).length === 1 ? "theme" : "themes"),
       el("span", { class: "grow" }),
       archived ? null : el("button", { class: "btn ghost", type: "button", onclick: () => setArchived(c.slug, true) }, "⤓ Archive course")),
-    // deux onglets à gauche ; la cheat sheet est une icône de feuille à droite (« active » sur sa page : aucun onglet ne l'est alors)
+    // deux onglets (les vues du cours) à gauche ; à droite, un second groupe joint, même taille mais sans segment plein : Notes (une fenêtre devant
+    // la page) et Course material (le visualiseur de slides du cours) ne sont pas des vues de la page, donc jamais « sélectionnés »
     el("div", { class: "tabbar" },
       el("nav", { class: "pills", "aria-label": "Course sections" },
         tabLink("quiz", courseUrl(c.slug), "Quizzes"), tabLink("themes", themesUrl(c.slug), "Themes")),
-      el("a", { class: `sheet-ico${tab === "cheatsheet" ? " on" : ""}`, href: cheatsheetUrl(c.slug), title: "Cheat sheet", "aria-label": "Cheat sheet",
-        "aria-current": tab === "cheatsheet" ? "page" : null, html: SHEET })),
+      CQ.notes || CQ.material ? el("nav", { class: "pills pills-front", "aria-label": "Notes and course material" },
+        CQ.notes ? el("a", { class: "nt-tabnew", title: "Notes and cheat sheet of this course", ...pressable(() => CQ.notes.open({ slug: c.slug })) },
+          "Notes", el("small", { "data-notes-count": c.slug }, String(notesCount(c)))) : null,
+        CQ.material ? el("a", { title: "Slides of this course", ...pressable(() => CQ.material.open({ slug: c.slug })) }, "Course material") : null) : null),
   ].filter(Boolean);
 }
 
-/* Page /c/<slug>/cheatsheet quand aucun module ne l'a enregistrée (cheatsheet.js absent ou en erreur). */
+/* Page /c/<slug>/cheatsheet quand aucun module ne l'a enregistrée (notes.js absent ou en erreur) : la page du cours. */
 function viewCheatsheetFallback(app, slug) {
-  const c = findCourse(slug);
-  if (!c) return courseMissing(app, slug);
-  document.title = `Cheat sheet — ${c.name}`;
-  app.replaceChildren(pageEl(...courseHead(c, "cheatsheet"), el("div", { class: "empty" }, "The cheat sheet is not available yet.")));
+  go(courseUrl(slug), { replace: true });
 }
 
 function courseMissing(app, slug) {
@@ -1825,6 +1851,7 @@ CQ.nav = {
   findCourse: (slug) => (NAV ? findCourse(slug) : null),
   courseOfQuiz: (quizId) => (NAV && NAV.byQuiz.get(quizId)) || null,   // [course, quiz] ou null
   setCur,                                                   // met un cours / quiz en avant : {slug, quiz_id}
+  setNotesCount,                                            // nombre de notes d'un cours, cheat sheet comprise : (slug, n)
   async reload() { await loadNav(true); renderSide(CUR); CQ.emit("nav:reload", NAV); return NAV; },   // « nav:reload » : une page qui garde son état (cheat sheet) remet son en-tête à jour
   reroute: () => route(),                                   // réaffiche la page courante
   go: (url, opts) => go(url, opts),                         // change de page sans recharger : go(url, {replace})
@@ -1973,7 +2000,7 @@ async function route({ nav = null } = {}) {
       if (custom.route.view.length < 3) commit();          // module sans commit : page quittée avant qu'il ne dessine
       await custom.route.view(app, custom.ctx, commit);
     } else if (parts.length === 3 && parts[0] === "c" && parts[2] === "cheatsheet") {
-      // repli : cheatsheet.js enregistre normalement cette page (CQ.register) ; sans lui, pas de « Page not found »
+      // repli : notes.js enregistre normalement cette page (CQ.register) ; sans lui, pas de « Page not found »
       setCur({ slug: parts[1] });
       page = { name: "cheatsheet", ctx: { slug: parts[1] } };
       commit();

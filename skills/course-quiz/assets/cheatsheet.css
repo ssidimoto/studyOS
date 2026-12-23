@@ -76,14 +76,3 @@
   .cs-note, .cs-pending::before, .cs-note.busy .cs-dot { animation: none; }
 }
 
-/* ---------------------------------------------------------------- impression : la feuille seule, sur deux colonnes */
-@media print {
-  .cs-tools, .cs-toc, .cs-notes, .cs-edit-acts, .cs-alert, .cs-page .lede { display: none !important; }
-  .cs-page { max-width: none; padding: 0; }
-  .cs-wrap { display: block; }
-  .cs-doc { column-count: 2; column-gap: 1.4rem; font-size: 10pt; line-height: 1.4; }
-  .cs-doc h2.cs-h { font-size: 13pt; margin-top: 12px; break-after: avoid; }
-  .cs-doc h3.cs-h, .cs-doc h4.cs-h { break-after: avoid; }
-  .cs-doc li, .cs-doc .cs-code, .cs-doc .table-wrap { break-inside: avoid; }
-  .cs-doc .math-display { overflow: visible; }
-}
