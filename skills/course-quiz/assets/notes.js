@@ -177,6 +177,7 @@ const IC = {
   edit: SV('<path d="M12 20h9"/><path d="M16.5 3.5l4 4L8 20H4v-4z"/>'),
   full: SV('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>'),
   tab: SV('<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5H5V6h5"/>'),
+  chat: SV('<path d="M4 5h16v11H10l-5 4v-4H4z"/>'),
   clip: SV('<rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2V7a2 2 0 00-2-2h-2"/>'),
 };
 
@@ -246,6 +247,7 @@ function tagsHTML(n) {
 }
 const pinTitle = (n) => (n.cheat ? "The cheat sheet is always pinned" : n.pinned ? "Unpin" : "Pin to the top");
 const toolsHTML = (n) => `<div class="nt-tools" id="nt-toolsrow"><span>${n.revision && n.revision !== "0" ? `Updated ${esc(whenLabel(n.updated_at))}` : "Not started yet"}</span><span class="grow"></span>
+      ${CQ.chat ? `<button class="nt-iconbtn" type="button" data-act="chat" aria-label="Chat about this course" title="Chat about this course">${IC.chat}</button>` : ""}
       <button class="nt-iconbtn${W.edit ? " on" : ""}" type="button" data-act="edit" aria-label="Edit" title="Edit"${W.edit ? " disabled" : ""}>${IC.edit}</button>
       <button class="nt-iconbtn" type="button" data-act="copy" aria-label="Copy as Markdown" title="Copy as Markdown">${IC.clip}</button>
       ${W.edit || (W.frame && W.frame.standalone) ? "" : `<button class="nt-iconbtn" type="button" data-act="full" aria-label="Full screen" title="Full screen">${IC.full}</button>
@@ -692,6 +694,7 @@ const ACT = {
   new: () => newNote(),
   "panel-toggle": () => { W.panel = W.panel === "hidden" ? "open" : "hidden"; draw(); },
   edit: () => startEdit(),
+  chat: () => CQ.emit("chat:course", { slug: W.slug }),
   full: () => W.frame.setFull(!W.frame.isFull()),
   newtab: () => window.open(`${CQ.nav.courseUrl(W.slug)}?window=notes&note=${encodeURIComponent(active().id)}`, "_blank", "noopener"),
   save: () => save(W.conflict ? W.conflict.revision : W.base),
@@ -1019,6 +1022,13 @@ CQ.on("cheatsheet:update", ({ slug }) => {
   if (W && !W.closed && W.slug === slug && !W.edit) loadInto(W, { quiet: true });
 });
 
+CQ.on("notes:changed", ({ slug }) => {                      // une note modifiée depuis le chat
+  const hit = CACHE.get(slug);
+  if (hit) hit.at = 0;
+  if (W && !W.closed && W.slug === slug) loadInto(W, { quiet: true });
+  else fetchNotes(slug, { force: true }).then(() => announce(slug), () => {});
+});
+
 // ---------------------------------------------------------------- page /c/<slug>/cheatsheet : l'ancienne adresse ouvre la fenêtre sur la cheat sheet
 
 CQ.register("cheatsheet",
@@ -1041,5 +1051,11 @@ CQ.on("page", ({ name, ctx }) => {                            // « Open in new 
   setTimeout(() => open({ slug: ctx.slug, id: new URLSearchParams(location.search).get("note") }), 0);
 });
 
-CQ.notes = { open, isOpen: () => !!(W && !W.closed), prefetch, normTag, whenLabel };
+/** « Save to a note » d'une réponse du chat : le même sélecteur que sous une sélection. */
+function saveText({ slug, name, text }, x, y) {
+  if (text.length > MAX_TEXT) { CQ.h.toast(`Too long to add (${text.length} / ${MAX_TEXT}).`, true); return; }
+  openPicker({ slug, name, text, from: null, label: "Claude", found: { slug, name, source: { where: "chat" } } }, x, y);
+}
+
+CQ.notes = { open, isOpen: () => !!(W && !W.closed), prefetch, normTag, whenLabel, save: saveText, hasDraft: (slug, id) => kept.has(`${slug}:${id}`) };
 })();

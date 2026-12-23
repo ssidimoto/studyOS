@@ -354,6 +354,7 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
     const veto = (reason) => { try { return typeof canClose === "function" && canClose(reason) === false; } catch (err) { console.error("course-quiz: modal canClose failed", err); return false; } };
     function onKey(e) {
       if (!top()) return;
+      if (e.target instanceof Element && e.target.closest("#drawer")) return;     // on écrit dans le chat, à côté de la fenêtre
       if (openMenu || document.querySelector(".cq-float")) return;   // un menu ou un panneau flottant ouvert au-dessus gère lui-même Échap et Tab
       if (e.key === "Escape") {
         if (veto("escape")) return;                  // la fenêtre a quelque chose à régler d'abord (champ en cours, texte non enregistré…)
@@ -368,7 +369,7 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
       else if (!dialog.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
     }
     function onFocusIn(e) {
-      if (top() && !dialog.contains(e.target) && !(e.target instanceof Element && e.target.closest(".cq-menu, .cq-float"))) {
+      if (top() && !dialog.contains(e.target) && !(e.target instanceof Element && e.target.closest(".cq-menu, .cq-float, #drawer"))) {
         (focusables(dialog)[0] || dialog).focus();
       }
     }
@@ -411,7 +412,8 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
         const move = (ev) => {
           const dx = ev.clientX - x;
           if (!w && Math.abs(dx) < 3) return;
-          w = Math.round(clamp(start + (side === "e" ? 2 : -2) * dx, MIN, window.innerWidth - 32));
+          const box = getComputedStyle(modal.el);            // la place restante à côté du chat ouvert
+          w = Math.round(clamp(start + (side === "e" ? 2 : -2) * dx, MIN, modal.el.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight)));
           apply(w);
         };
         const up = () => { h.removeEventListener("pointermove", move); h.removeEventListener("lostpointercapture", up); if (w) write(w); };

@@ -45,7 +45,8 @@ INDEX_VERSION = 1
 TEMPLATE = ql.SKILL_DIR / "assets" / "chat-workspace" / "CLAUDE.md"
 # sha256 des CLAUDE.md du tuteur livrés auparavant (réponses en français) : une copie intacte est mise à jour
 OLD_TEMPLATE_SHA256 = frozenset({"028866a91533878d39caba267d7509e35cc6341553dd8d88495bac2e5248fd4b",
-                                 "f85b22345a95405b75c6735d55967d9f8d14ca8f0e748906e4a492c28a9837ea"})
+                                 "f85b22345a95405b75c6735d55967d9f8d14ca8f0e748906e4a492c28a9837ea",
+                                 "e8579ddc9e62927ad9b64017eeab78bb480060421a3274af86cd9838acaca225"})
 KINDS = ("general", "course", "quiz", "attempt", "theme", "question", "hint")
 MODES = ("tutor", "hint")
 MAX_TITLE = 120
@@ -423,6 +424,99 @@ def _load_attempt(path):
     return attempt if isinstance(attempt, dict) else None
 
 
+EDIT_BLOCK = re.compile(r"<cq-edit>.*?(?:</cq-edit>|\Z)", re.DOTALL)
+EDIT_HELP = (
+    "Modifier une note : tu ne peux rien écrire toi-même. Si (et seulement si) l'étudiant demande d'ajouter, corriger ou "
+    "créer une note, réponds en une phrase puis ajoute un bloc <cq-edit>{JSON}</cq-edit> par changement ; la page le montre "
+    "et l'étudiant choisit « Apply ». JSON : {\"course\": \"<semestre>/<dossier du cours>\", \"note\": \"<id, ou cheat>\", "
+    "\"op\": \"replace\"|\"append\"|\"create\", \"title\": \"<titre, pour create>\", \"old\": \"<texte EXACT et "
+    "unique de la note, pour replace>\", \"new\": \"<nouveau texte Markdown>\"}. Lis la note avant un replace.")
+
+
+def _course_dir(root, key):
+    """Dossier du cours `key`, seulement si c'est un des cours sous root (jamais un chemin construit d'après la requête)."""
+    for _, folder in ql._course_dirs(Path(root)):
+        if folder.relative_to(Path(root)).as_posix() == key:
+            return folder
+    return None
+
+
+def _inside_vault(path):
+    try:
+        real = path.resolve()
+        real.relative_to(Path(ql.VAULT).resolve())
+    except (OSError, ValueError):
+        return None
+    return real
+
+
+def _vault_notes(root):
+    """{clé de cours: {notes du vault nommées par ses quiz, et le dossier du vault de même nom s'il existe}}."""
+    out = {}
+    for _, folder in ql._course_dirs(Path(root)):
+        key = folder.relative_to(Path(root)).as_posix()
+        out[key] = set()
+        same = _inside_vault(Path(ql.VAULT) / key)
+        if same is not None and same.is_dir():
+            out[key].add(same)
+    for key, course in _courses(root).items():
+        for entry in course["entries"]:
+            source = entry["quiz"].get("source")
+            note = source.get("note") if isinstance(source, dict) else None
+            if isinstance(note, str) and note:
+                real = _inside_vault(Path(ql.VAULT) / note)
+                if real is not None and real.is_file():
+                    out.setdefault(key, set()).add(real)
+    return out
+
+
+def course_scope(root, meta):
+    """Ce qu'une conversation liée à un cours a le droit de lire : {key, dir, note_dirs, note_files}. None : chat général
+    (tout). Cours introuvable : périmètre VIDE (rien), jamais tout."""
+    ctx = meta["context"]
+    if ctx.get("kind") == "general":
+        return None
+    key = ctx.get("course_key")
+    scope = {"key": key, "dir": _course_dir(root, key), "note_dirs": [], "note_files": []}
+    if scope["dir"] is None:
+        return scope
+    notes = _vault_notes(root)
+    others = [p for k, ps in notes.items() if k != key for p in ps]
+    vault = Path(ql.VAULT).resolve()
+    for path in sorted(notes.get(key, ())):
+        folder = path if path.is_dir() else path.parent
+        # un dossier n'est ouvert en entier que s'il ne contient la note d'aucun autre cours
+        if folder != vault and not any(folder == o or folder in o.parents for o in others):
+            if folder not in scope["note_dirs"]:
+                scope["note_dirs"].append(folder)
+        elif path.is_file():
+            scope["note_files"].append(path)
+    return scope
+
+
+def _note_titles(folder):
+    """« id — titre » des notes de l'application d'un cours."""
+    out = ["cheat — Cheat sheet"]
+    try:
+        index = json.loads((Path(folder) / "quizzes" / "notes" / "index.json").read_text(encoding="utf-8"))
+        out += [f"{i} — {_one_line(m.get('title'), MAX_TITLE)}" for i, m in index["notes"].items() if re.fullmatch(r"[a-z0-9]{10}", i)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return out[:60]
+
+
+def _scope_lines(root, scope):
+    if scope is None:
+        return ["Périmètre : toute l'application (tous les cours).", EDIT_HELP]
+    if scope["dir"] is None:
+        return ["Périmètre : cours introuvable, aucun fichier accessible."]
+    places = [str(scope["dir"])] + [str(p) for p in scope["note_dirs"] + scope["note_files"]]
+    return [f"Périmètre : le cours {scope['key']} UNIQUEMENT ({' ; '.join(places)}). Les autres cours te sont fermés : "
+            "si on t'en parle, renvoie vers leur chat ou le chat général.",
+            f"Notes de ce cours (id — titre ; fichiers quizzes/notes/<id>.md, cheat = quizzes/cheatsheet.md) : "
+            f"{' ; '.join(_note_titles(scope['dir']))}", EDIT_HELP]
+
+
 def resolve_context(root, context) -> dict:
     """Valide et normalise un context de chat (Invalid → 400, NotFound → 404) en y ajoutant des libellés utiles."""
     if not isinstance(context, dict):
@@ -437,6 +531,8 @@ def resolve_context(root, context) -> dict:
         key = _req_str(context, "course_key")
         theme_id = _req_str(context, "theme_id") if kind == "theme" else None
         course = _courses(root).get(key)
+        if course is None and kind == "course" and _course_dir(root, key) is not None:    # cours sans quiz (notes, slides)
+            course = {"id": None, "name": key.rsplit("/", 1)[-1], "semester": None, "entries": []}
         if course is None:
             raise NotFound("course not found")
         out = {"kind": kind, "course_key": key, "course_id": course["id"], "course_name": course["name"],
@@ -778,6 +874,8 @@ def build_system_prompt(root, meta) -> str:
                 lines.append(f"- Cours {folder.name} ({key}) : aucun quiz (notes ou slides seulement)")
     elif kind in ("course", "theme"):
         course = _courses(root).get(ctx.get("course_key"))
+        if course is None and _course_dir(root, ctx.get("course_key")) is not None:
+            course = {"key": ctx["course_key"], "name": ctx.get("course_name"), "entries": []}
         if course is None:
             lines += _missing("Cours")
         else:
@@ -929,11 +1027,14 @@ def _hint_question(quiz, ctx, text, page, meta):
     part = ctx.get("part")
     valid = {q["id"] for q in _questions(quiz) if part is None or q.get("part") == part}
     pctx = (page or {}).get("ctx") or {}
+    removed = "question_id" in pctx and pctx["question_id"] is None
     if pctx.get("quiz_id") in (None, ctx.get("quiz_id")) and pctx.get("question_id") in valid:
         return pctx["question_id"]
     for m in reversed(QID_MENTION.findall(text)):
         if m.upper() in valid:
             return m.upper()
+    if removed:
+        return None
     return next((qid for qid in (meta.get("last_question_id"), ctx.get("question_id")) if qid in valid), None)
 
 
@@ -986,7 +1087,13 @@ def build_context_block(root, meta, text, page=None):
     lines = [f"Date : {datetime.now():%Y-%m-%d %H:%M}"]
     if page:
         lines.append(f"Page affichée : {page['name'] or '?'} {_dumps(page['ctx'])}")
-    profile = _profile(root, ctx.get("course_key"))
+    scope = course_scope(root, meta)
+    if scope is not None and page:                       # une page d'un AUTRE cours n'apporte rien à ce chat
+        shown = page["ctx"].get("quiz_id") or str(page["ctx"].get("attempt_id") or "").split("@")[0]
+        entry = ql.find_quiz(root, shown) if shown else None
+        if entry is not None and _course_of(root, entry)[0] != scope["key"]:
+            page = None
+    profile = _profile(root, ctx.get("course_key")) if scope is None or ctx.get("course_key") else ""
     pctx = (page or {}).get("ctx") or {}
 
     if meta["mode"] == "hint":
@@ -1002,6 +1109,7 @@ def build_context_block(root, meta, text, page=None):
             lines.append("Profil de l'étudiant :\n" + profile)
         return "\n".join(lines), qid
 
+    lines += _scope_lines(root, scope)
     if profile:
         lines.append("Profil de l'étudiant :\n" + profile)
     if kind == "general":
@@ -1031,9 +1139,11 @@ def build_context_block(root, meta, text, page=None):
         quiz = found[0]["quiz"]
         att = _computed(quiz, attempt)
         lines += _attempt_summary(found[0], attempt_id, att)
-        if kind == "question" and attempt_id == ctx.get("attempt_id"):
-            q = _question(quiz, ctx.get("question_id")) or {}
-            lines += _question_lines(quiz, att, ctx.get("question_id"), q.get("part") in passed_parts(found[0]))
+        qid = pctx["question_id"] if "question_id" in pctx else ctx.get("question_id") if kind == "question" else None
+        if isinstance(qid, str) and kind in ("attempt", "question") and attempt_id == ctx.get("attempt_id"):
+            q = _question(quiz, qid)
+            if q is not None:
+                lines += _question_lines(quiz, att, qid, q.get("part") in passed_parts(found[0]))
     elif ctx.get("attempt_id"):
         lines.append(f"Tentative {ctx['attempt_id']} introuvable : peut-être supprimée.")
     return "\n".join(lines), None
@@ -1059,11 +1169,12 @@ def prepare_turn(root, chat_id, text, page=None) -> dict:
     system_prompt = build_system_prompt(root, meta)
     block, qid = build_context_block(root, meta, text, page)
     block = _escape_ctx(block)
-    if qid and qid != meta.get("last_question_id"):
+    removed = bool(page) and "question_id" in page["ctx"] and page["ctx"]["question_id"] is None
+    if qid != meta.get("last_question_id") and (qid or (removed and meta["mode"] == "hint")):
         _update_meta(root, chat_id, lambda m: m.update(last_question_id=qid))
     return {"chat_id": chat_id, "session_id": chat_id, "cwd": str(cwd),
             "prompt": f"<cq-context>\n{block}\n</cq-context>\n\n{text}", "system_prompt": system_prompt,
-            "title": meta["title"], "mode": meta["mode"], "first": first}
+            "title": meta["title"], "mode": meta["mode"], "first": first, "scope": course_scope(root, meta)}
 
 
 def record_turn(root, chat_id, *, user_text, reply_text, persisted, cost_usd=None, error=None) -> dict | None:
@@ -1071,7 +1182,7 @@ def record_turn(root, chat_id, *, user_text, reply_text, persisted, cost_usd=Non
 
     Renvoie les métadonnées à jour, ou None si le chat est inconnu (sans lever).
     """
-    reply = reply_text.strip() if isinstance(reply_text, str) else ""
+    reply = EDIT_BLOCK.sub("", reply_text).strip() if isinstance(reply_text, str) else ""
     user = _strip_context(user_text).strip() if isinstance(user_text, str) else ""
     code = error.get("code") if isinstance(error, dict) else error
     cost = float(cost_usd) if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool) and cost_usd >= 0 else 0.0

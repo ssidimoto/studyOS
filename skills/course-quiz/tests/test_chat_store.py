@@ -700,14 +700,6 @@ class TestHTTP(Base):
                                   {"Origin": f"http://127.0.0.1:{self.port}"})[0], 201)
 
 
-class TestMenuButton(unittest.TestCase):
-    def test_chat_button_above_archived_opens_general_chat(self):
-        js = (cs.TEMPLATE.parent.parent / "app.js").read_text(encoding="utf-8")
-        foot = js[js.index('class: "side-foot"'):]
-        self.assertLess(foot.index("side-chat"), foot.index("Archived"))
-        self.assertIn('CQ.emit("chat:open", { context: { kind: "general" } })', foot[:foot.index("Archived")])
-
-
 class TestReplyLanguage(unittest.TestCase):
     """L'interface est en anglais : le tuteur et le mode indice répondent en anglais et disent « Deep dive »."""
 

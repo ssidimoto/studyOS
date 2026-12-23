@@ -180,6 +180,26 @@ def hint_deny_rules(root, cwd) -> list[str]:
             deny_rule(root, "/**/attempts/**"), deny_rule(cwd, "/chats.json")]
 
 
+def scope_args(scope, hint, cwd) -> list[str]:
+    """Chat lié à un cours : ses dossiers seulement. En mode indice, ni les quiz ni les tentatives : slides, notes et
+    cheat sheet. Le dossier de travail (toujours lisible) garde des traces de tous les cours : refusées."""
+    args, folders, files = [], [], list(scope["note_files"])
+    if scope["dir"] is not None:
+        if hint:
+            quizzes = Path(scope["dir"]) / "quizzes"
+            folders += [p for p in (quizzes / "slides", quizzes / "notes") if p.is_dir() and not p.is_symlink()]
+            sheet = quizzes / "cheatsheet.md"
+            if sheet.is_file() and not sheet.is_symlink():
+                files.append(sheet)
+        else:
+            folders.append(scope["dir"])
+    for folder in folders + list(scope["note_dirs"]):
+        args.append(f"--add-dir={_abs(folder)}")
+    args += [f"--allowedTools={deny_rule(f)}" for f in files]
+    args += [f"--disallowedTools={deny_rule(cwd, tail)}" for tail in ("/chats.json", "/prefs.json", "/backups/**", "/slides-cache/**")]
+    return args
+
+
 def build_command(bin_path, turn: dict, model: str, root=None) -> list[str]:
     """Ligne de commande claude pour un tour préparé par chat_store.prepare_turn.
 
@@ -191,11 +211,15 @@ def build_command(bin_path, turn: dict, model: str, root=None) -> list[str]:
     hint = turn.get("mode") == "hint"
     cmd = [str(bin_path), "-p", "--output-format=stream-json", "--verbose", "--include-partial-messages",
            f"--model={model or DEFAULT_MODEL}", "--tools=Read,Glob,Grep", "--permission-mode=dontAsk",
-           "--strict-mcp-config", "--disable-slash-commands", f"--max-turns={MAX_TURNS}"]
+           "--strict-mcp-config", "--disable-slash-commands", "--setting-sources=project", f"--max-turns={MAX_TURNS}"]
     if EFFORT:
         cmd.append(f"--effort={EFFORT}")
-    for folder in ([ql.VAULT] if hint else [root_dir, ql.VAULT]):  # mode indice : pas d'accès à la racine EPFL
-        cmd.append(f"--add-dir={_abs(folder)}")
+    scope = turn.get("scope")
+    if scope is None:                                    # chat général (l'indice a toujours un périmètre)
+        for folder in ([ql.VAULT] if hint else [root_dir, ql.VAULT]):
+            cmd.append(f"--add-dir={_abs(folder)}")
+    else:
+        cmd += scope_args(scope, hint, turn.get("cwd") or ".")
     if hint:
         cmd += [f"--disallowedTools={rule}" for rule in hint_deny_rules(root_dir, turn.get("cwd") or ".")]
     if turn.get("first"):
