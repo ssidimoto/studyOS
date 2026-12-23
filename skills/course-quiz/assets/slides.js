@@ -12,8 +12,8 @@
    rend la fenêtre (CQ.ui.modal), ou `false` — directement ou par une Promise — quand il n'y a rien à montrer pour cette
    question (pas de bibliothèque, pas de deck, pages hors du deck) : l'appelant (navigator.js, « To review ») défile alors
    jusqu'à la carte ; `explain: true` ouvre au contraire une fenêtre qui dit pourquoi. Sans manifest, le texte « Reread: … »
-   d'origine reste tel quel. Pages sombres : quand l'OS est en sombre, les images des pages sont inversées par un filtre CSS
-   (classe `sl-dark` de la fenêtre) ; un bouton « Dark pages » de la fenêtre l'annule, le choix est gardé dans localStorage.
+   d'origine reste tel quel. Pages sombres : les images des pages suivent le thème de l'OS / du navigateur, en direct (filtre CSS
+   posé par la classe `sl-dark` de la fenêtre) ; il n'y a plus de bouton ni de préférence.
    Fonctions pures exportées (module.exports) et testées sous node ; la résolution titre → deck → pages se fait côté serveur
    (slides.py : parse_pages y est le jumeau de parsePages). */
 
@@ -273,22 +273,13 @@ function offReason(chip, info, qi) {
   return unavailableText(info, qi);
 }
 
-const DARK_KEY = "course-quiz:slides:dark";
-/** Préférence « pages sombres » telle que gardée dans localStorage : "1" → true, "0" → false, tout le reste (absente, illisible) → null. */
-function parseDarkPref(raw) {
-  return raw === "1" || raw === true ? true : raw === "0" || raw === false ? false : null;
-}
-
-/** Les pages s'affichent-elles en sombre ? Seulement quand l'OS est en sombre (`osDark`) ; sans préférence (`pref` null ou
- *  indéfinie), par défaut oui ; le bouton « Dark pages » la met à faux (pages d'origine) ou à vrai. */
-function darkPagesOn(pref, osDark) {
-  return !!osDark && pref !== false;
-}
+/** Les pages s'affichent-elles en sombre ? Exactement quand l'OS (ou le navigateur) est en sombre. */
+const darkPagesOn = (osDark) => !!osDark;
 
 if (typeof module !== "undefined") {
   module.exports = { parsePages, fmtPages, mergeRanges, pdfPage, clipRange, shortenTitle, shortHead, chipsFor, dpiFor, stepZoom,
     tabsFor, tabForHint, viewable, chipAvailable, droppedNotes, missingNotes, unavailableText, sourceLinkText, offReason,
-    parseDarkPref, darkPagesOn, DARK_KEY, ZOOMS };
+    darkPagesOn, ZOOMS };
 }
 
 // ------------------------------------------------------------------ navigateur
@@ -386,12 +377,18 @@ CQ.on("results:card", ({ card, q, quiz, attempt }) => {
 
 // ---------------------------------------------------------------- pages sombres
 
-const MOON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>';
 /** L'OS est-il en sombre ? matchMedia (écouté en direct), ou null quand le navigateur n'en a pas (tests node : pas de pages sombres). */
 const darkQuery = () => { try { return typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null; } catch (_) { return null; } };
-/** Préférence mémorisée (true / false / null = pas de choix) ; localStorage indisponible ou refusé (navigation privée) : null. */
-const readDarkPref = () => { try { return parseDarkPref(window.localStorage.getItem(DARK_KEY)); } catch (_) { return null; } };
-const writeDarkPref = (on) => { try { window.localStorage.setItem(DARK_KEY, on ? "1" : "0"); } catch (_) { /* le choix ne vaut que pour cette fenêtre */ } };
+
+/** Pose (et tient à jour en direct) la classe `sl-dark` de la fenêtre selon le thème de l'OS ; renvoie la fonction qui arrête le suivi. */
+function followDark(dialog) {
+  const mq = darkQuery();
+  const paint = () => dialog.classList[darkPagesOn(mq && mq.matches) ? "add" : "remove"]("sl-dark");
+  paint();
+  if (!mq) return () => {};
+  if (mq.addEventListener) mq.addEventListener("change", paint); else if (mq.addListener) mq.addListener(paint);
+  return () => { if (mq.removeEventListener) mq.removeEventListener("change", paint); else if (mq.removeListener) mq.removeListener(paint); };
+}
 
 /** Ouvre la fenêtre des slides d'une question : open({quiz, question, attempt?, range?, prefix?, explain?}).
  *  `range` = [a, b] tel que cité dans la note et `prefix` = son préfixe de deck (null = aucun) : l'onglet qui les contient
@@ -450,14 +447,6 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   const zoomOut = mkBtn("Zoom out (−)", "−", () => zoomTo(stepZoom(st.zoom, -1)));
   const zoomIn = mkBtn("Zoom in (+)", "+", () => zoomTo(stepZoom(st.zoom, 1)));
   const zoomFit = mkBtn("Fit to width (0)", "Fit", () => zoomTo(1));
-  // Pages sombres : seulement quand l'OS est en sombre (le bouton n'existe alors qu'à l'écran) ; la classe `sl-dark` de la fenêtre porte
-  // le filtre (slides.css), pour que le bouton puisse l'annuler. Ne touche que les images des pages (ni .sl-ph ni .sl-err).
-  const mq = darkQuery();
-  st.pref = readDarkPref();
-  st.os = !!(mq && mq.matches);
-  const darkBtn = el("button", { type: "button", class: "btn small ghost sl-dark-btn", "aria-pressed": "false",
-    title: "Show the slide pages in dark colours (your choice is remembered)", onclick: () => { st.pref = !darkPagesOn(st.pref, st.os); writeDarkPref(st.pref); paintDark(); } },
-  el("span", { class: "sl-dark-ic", "aria-hidden": "true", html: MOON }), el("span", {}, "Dark pages"));
   const pagesEl = el("div", { class: "sl-pages" });
   const prevBtn = el("button", { type: "button", class: "btn small ghost sl-more", onclick: () => extend(-1) });
   const nextBtn = el("button", { type: "button", class: "btn small ghost sl-more", onclick: () => extend(1) });
@@ -467,7 +456,7 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
   const notes = [...droppedNotes(qinfo, info.decks), ...missingNotes(qinfo)];
   const head = el("div", { class: "sl-head" },
     el("div", { class: "sl-row" }, deckSel, context, el("span", { class: "grow" }), pager, pdfLink),
-    el("div", { class: "sl-row" }, tabBar, el("span", { class: "grow" }), darkBtn, el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn, zoomFit)),
+    el("div", { class: "sl-row" }, tabBar, el("span", { class: "grow" }), el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn, zoomFit)),
     notes.length ? el("p", { class: "sl-note", role: "note" }, `${notes.join("; ")}.`) : null);
   const root = el("div", { class: "sl-viewer" }, head, scroller);
 
@@ -625,14 +614,6 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
     if (dpiFor(z) !== dpi) for (const fig of pagesEl.querySelectorAll("figure.sl-page[data-req]")) loadFigure(fig);
   }
 
-  function paintDark() {
-    const on = darkPagesOn(st.pref, st.os);
-    darkBtn.hidden = !st.os;
-    darkBtn.setAttribute("aria-pressed", String(on));
-    if (on) modal.dialog.classList.add("sl-dark"); else modal.dialog.classList.remove("sl-dark");
-  }
-
-  const onOsScheme = (e) => { st.os = !!(e && e.matches); paintDark(); };
   function onKey(e) {
     if (e.target instanceof Element && e.target.closest("select, input, textarea")) return;
     if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomTo(stepZoom(st.zoom, 1)); }
@@ -642,17 +623,15 @@ function buildViewer({ quiz, info, question, tabs, hint, prefix, modal }) {
 
   scroller.addEventListener("scroll", () => { clearTimeout(onScroll.t); onScroll.t = setTimeout(onScroll, 60); }, { passive: true });
   root.addEventListener("keydown", onKey);
-  if (mq) { if (mq.addEventListener) mq.addEventListener("change", onOsScheme); else if (mq.addListener) mq.addListener(onOsScheme); }
-  paintDark();
+  const stopDark = followDark(modal.dialog);
   return {
     el: root,
     start() { rebuild(); scroller.focus({ preventScroll: true }); },
     dispose() {
-      disposed = true; io?.disconnect(); clearTimeout(onScroll.t); if (ctl) ctl.abort(); releaseImages();
-      if (mq) { if (mq.removeEventListener) mq.removeEventListener("change", onOsScheme); else if (mq.removeListener) mq.removeListener(onOsScheme); }
+      disposed = true; io?.disconnect(); clearTimeout(onScroll.t); if (ctl) ctl.abort(); releaseImages(); stopDark();
     },
   };
 }
 
-CQ.slides = { open, canOpen, load, chipsFor };
+CQ.slides = { open, canOpen, load, chipsFor, followDark, zoom: { step: stepZoom, dpi: dpiFor, levels: ZOOMS } };
 })();

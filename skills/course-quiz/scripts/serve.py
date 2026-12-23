@@ -8,7 +8,7 @@ Usage: serve.py [--root ~/Documents/EPFL] [--port 8765] [--open]
 Les modules stats, chat_store et claude_local reçoivent le Handler et utilisent son API publique :
 send, send_bytes, send_ranged, error, read_json, host_ok, origin_ok, path_parts, query, start_stream, stream_line, root.
 
-Modules d'API (API_MODULES, ex. slides et cheatsheet) : un module `scripts/<nom>.py` est chargé à la demande, ignoré
+Modules d'API (API_MODULES : slides, cheatsheet et notes) : un module `scripts/<nom>.py` est chargé à la demande, ignoré
 s'il n'existe pas encore, et ajoute ses routes sans toucher à ce fichier. Protocole : `matches(method, parts) -> bool`
 et `handle(h, method, parts) -> None`, où `parts` = segments du chemin APRÈS « api » (ex. ["quizzes", "<id>", "slides"]),
 `h` = le Handler ; attribut facultatif `BODY_REQUIRED` (cf. Handler.body_problem). Les modules sont consultés avant les
@@ -65,14 +65,17 @@ MIME = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-
 MAX_BODY = 1_000_000
 WRITE_LOCK = threading.Lock()
 API_VERSION = 4
-FEATURES = ["parts", "themes", "stats", "chat", "autograde", "prefs", "slides", "cheatsheet", "trash"]
-API_MODULES = ("slides", "cheatsheet")
+FEATURES = ["parts", "themes", "stats", "chat", "autograde", "prefs", "slides", "cheatsheet", "trash", "notes"]
+API_MODULES = ("slides", "cheatsheet", "notes")
 # Routes revendiquées par chaque module (segments après « api », « * » = n'importe quel segment, préfixe seulement) :
 # sert à répondre 500 sur ces routes quand le module est cassé (on ne peut pas lui demander matches()). À tenir à jour
-# avec les routes du module ; un module sans entrée ici n'est signalé que dans /api/ping et le journal.
+# avec les routes du module ; un module sans entrée ici n'est signalé que dans /api/ping et le journal. Une valeur est soit
+# UN motif (tuple de chaînes : ("courses", "*", "notes")), soit PLUSIEURS (tuple de tuples, ex. slides : les routes d'un quiz
+# et celles d'un cours).
 API_MODULE_ROUTES = {
-    "slides": ("quizzes", "*", "slides"),
+    "slides": (("quizzes", "*", "slides"), ("courses", "*", "slides")),
     "cheatsheet": ("courses", "*", "cheatsheet"),
+    "notes": ("courses", "*", "notes"),
 }
 API_MODULE_DIR = Path(__file__).resolve().parent
 SEGMENT = re.compile(r"[A-Za-z0-9_.:-]{1,120}")
@@ -171,10 +174,19 @@ def load_api_module(name):
         return mod
 
 
+def route_patterns(name):
+    """Motifs de routes que le module <name> déclare dans API_MODULE_ROUTES : liste de tuples (vide s'il n'en déclare aucun).
+    La valeur est un motif (("courses", "*", "notes")) ou plusieurs ((("quizzes", "*", "slides"), ("courses", "*", "slides")))."""
+    declared = API_MODULE_ROUTES.get(name)
+    if not declared:
+        return []
+    return [tuple(declared)] if all(isinstance(p, str) for p in declared) else [tuple(p) for p in declared]
+
+
 def route_claimed(name, rest):
-    """Le module <name> déclare-t-il la route `rest` (segments après « api ») dans API_MODULE_ROUTES ?"""
-    pattern = API_MODULE_ROUTES.get(name)
-    return bool(pattern) and len(rest) >= len(pattern) and all(p in ("*", r) for p, r in zip(pattern, rest))
+    """Le module <name> déclare-t-il la route `rest` (segments après « api ») dans API_MODULE_ROUTES ? Un seul motif suffit."""
+    return any(pattern and len(rest) >= len(pattern) and all(p in ("*", r) for p, r in zip(pattern, rest))
+               for pattern in route_patterns(name))
 
 
 def api_module_for(method, rest, log=None):

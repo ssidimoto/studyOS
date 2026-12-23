@@ -1,12 +1,13 @@
 "use strict";
-/* course-quiz — cheatsheet.js : « Add to cheat sheet » (clic droit sur du texte sélectionné dans un quiz, une correction ou
-   le chat) et page /c/<slug>/cheatsheet. API serveur : scripts/cheatsheet.py (/api/courses/<slug>/cheatsheet…), contrat dans
-   schema.md, « Cheat sheet ».
+/* course-quiz — cheatsheet.js : « Add to cheat sheet » (extrait envoyé à Claude, qui le range par thème) et ce que la fenêtre des
+   notes (notes.js) lui emprunte : sélection → Markdown, feuille → HTML, notifications. API serveur : scripts/cheatsheet.py
+   (/api/courses/<slug>/cheatsheet…), contrat dans schema.md, « Cheat sheet ». La page /c/<slug>/cheatsheet et le menu du clic droit
+   vivent dans notes.js depuis que la feuille est une note parmi d'autres.
 
    Trois parties :
    1. fonctions pures (exportées pour les tests node) : selectionToMarkdown, sheetToHtml, locate, doneMessage… ;
-   2. entrée du menu contextuel (CQ.ui.contextMenu.register), envoi de l'extrait, notification « Adding… → Added to … · View · Undo » ;
-   3. page du cours (CQ.register) : rendu Markdown + KaTeX, sommaire, édition (PUT avec révision), copie, annulation.
+   2. envoi de l'extrait, notification « Adding… → Added to … · View · Undo » (View ouvre la fenêtre des notes) ;
+   3. CQ.sheet : ce que notes.js utilise (call, notify, add, locate, rangeMarkdown, sheetToHtml, navAdapter).
 
    KaTeX : app.js rend les formules avec `output: "html"`, donc sans MathML ni <annotation encoding="application/x-tex"> :
    la source TeX ne se relit nulle part dans le DOM. patchKatex() enveloppe katex.renderToString (script defer chargé après
@@ -396,7 +397,7 @@ if (typeof window === "undefined" || typeof document === "undefined" || !window.
 
 // ------------------------------------------------------------------ navigateur
 const CQ = window.CQ;
-const { el, md, mdInline, esc, toast } = CQ.h;
+const { el } = CQ.h;
 const apiUrl = (slug, tail = "") => `/api/courses/${encodeURIComponent(slug)}/cheatsheet${tail}`;
 
 /** fetch qui ne lève pas sur un statut HTTP (api() d'app.js perd le statut : on a besoin du 409). */
@@ -461,15 +462,15 @@ function notify() {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-let refreshPage = null;                                       // posé par la page de la feuille : recharge son contenu
-let refreshHeader = null;                                     // posé par la page de la feuille : remet son en-tête de cours à jour (sans toucher à l'éditeur)
-let stopVisibility = null;                                    // retire l'écouteur visibilitychange de la page de la feuille affichée
-const keptEdits = new Map();                                  // slug → {base, draft} : texte en cours d'édition, jamais enregistré
 
 function changed(slug, revision) {
   CQ.emit("cheatsheet:update", { slug, revision });
-  if (refreshPage) refreshPage(slug);
 }
+
+/** « View » d'une notification : la fenêtre des notes s'ouvre sur la cheat sheet, devant la page où l'on est. */
+const viewSheet = (slug) => ({ label: "View", onClick: () => {
+  if (CQ.notes && CQ.notes.open) CQ.notes.open({ slug, id: "cheat", flash: true }); else CQ.nav.go(CQ.nav.cheatsheetUrl(slug));
+} });
 
 async function undoAdd(note, slug, job) {
   note.set("busy", "Undoing…");
@@ -477,10 +478,10 @@ async function undoAdd(note, slug, job) {
     const r = await call("POST", apiUrl(slug, "/undo"), { revision: job.revision });
     if (!r.ok) {
       note.set("err", r.status === 409 ? "Can't undo: the cheat sheet changed since. Open the cheat sheet to undo or edit." : errorOf(r),
-        [{ label: "View", href: CQ.nav.cheatsheetUrl(slug) }]);
+        [viewSheet(slug)]);
       return;
     }
-    note.set("ok", "Removed from the cheat sheet.", [{ label: "View", href: CQ.nav.cheatsheetUrl(slug) }], 6000);
+    note.set("ok", "Removed from the cheat sheet.", [viewSheet(slug)], 6000);
     changed(slug, r.data.revision);
   } catch (err) {
     note.set("err", `Couldn't undo: ${err.message}`);
@@ -499,11 +500,11 @@ async function addToSheet({ slug, name, source }, text) {
     let fails = 0;
     for (;;) {
       await sleep(POLL_MS);
-      if (Date.now() - started > POLL_MAX_MS) { note.set("err", "Still waiting for Claude: check the cheat sheet page later.", [{ label: "View", href: CQ.nav.cheatsheetUrl(slug) }]); return; }
+      if (Date.now() - started > POLL_MAX_MS) { note.set("err", "Still waiting for Claude: check the cheat sheet page later.", [viewSheet(slug)]); return; }
       let job;
       try {
         const p = await call("GET", apiUrl(slug, `/jobs/${id}`));
-        if (p.status === 404) { note.set("err", "Lost track of this addition (the server restarted?). Check the cheat sheet.", [{ label: "View", href: CQ.nav.cheatsheetUrl(slug) }]); return; }
+        if (p.status === 404) { note.set("err", "Lost track of this addition (the server restarted?). Check the cheat sheet.", [viewSheet(slug)]); return; }
         if (!p.ok) throw new Error(errorOf(p));
         job = p.data;
         fails = 0;
@@ -521,7 +522,7 @@ async function addToSheet({ slug, name, source }, text) {
         return;
       } else if (job.state === "done") {
         const done = doneMessage(job);
-        const actions = [{ label: "View", href: CQ.nav.cheatsheetUrl(slug) }];
+        const actions = [viewSheet(slug)];
         if (done.canUndo) actions.push({ label: "Undo", onClick: () => undoAdd(note, slug, job) });
         // repli Inbox : la notification dit déjà « Added to “Inbox” — … discarded » ; la raison précise (nombre de lignes…) est son
         // infobulle. Un second message (toast central) répétait la même chose et cachait la barre de soumission.
@@ -562,240 +563,8 @@ function rangeMarkdown(range) {
   return selectionToMarkdown(range.cloneContents());
 }
 
-const shorten = (s, n = 28) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+// ---------------------------------------------------------------- pour notes.js (menu « Add to… », fenêtre des notes)
 
-function provide({ target, selection, selectionRange }) {
-  if (!selection || !selection.trim() || !selectionRange || !target || !target.closest) return null;
-  const inChat = !!target.closest("#drawer");
-  const region = document.getElementById(inChat ? "drawer" : "app");
-  if (!region || (!inChat && !target.closest("#app")) || !region.contains(selectionRange.commonAncestorContainer)) return null;
-  const anc = selectionRange.commonAncestorContainer;
-  const host = anc.nodeType === 1 ? anc : anc.parentElement;
-  const card = host && host.closest ? host.closest("section.qq, section.ann") : null;
-  const found = locate({ inChat, page: CQ.page, chat: inChat && CQ.chat ? CQ.chat.context() : null,
-    qid: card && card.id, nav: navAdapter() });
-  if (!found) return null;
-  const text = rangeMarkdown(selectionRange);
-  if (!text) return null;
-  if (text.length > MAX_TEXT) {
-    return [{ label: "Add to cheat sheet", hint: `selection too long (${text.length} / ${MAX_TEXT})`, disabled: true }];
-  }
-  return [{ label: "Add to cheat sheet", hint: shorten(found.name), onSelect: () => addToSheet(found, text) }];
-}
-if (CQ.ui && CQ.ui.contextMenu) CQ.ui.contextMenu.register(provide);       // ui.js absent ou en erreur : la page de la feuille reste disponible
-
-// ---------------------------------------------------------------- page /c/<slug>/cheatsheet
-
-const when = (iso) => (iso ? CQ.h.dateFr(iso) : "—");
-
-/** Flèche de retour (icône seule) : celle d'app.js (CQ.h.back) si elle existe, sinon une flèche de texte de même classe. */
-const backLink = (href, label) => (typeof CQ.h.back === "function" ? CQ.h.back(href, label)
-  : el("a", { class: "back", href, "aria-label": `Back to ${label}`, title: label }, "←"));
-
-/** En-tête de cours : celui de la page du cours si app.js l'expose (CQ.h.courseHead), sinon un en-tête équivalent
-    (flèche de retour, deux onglets Quizzes / Themes, la feuille est l'icône « active » à droite). */
-function courseHeader(c) {
-  if (typeof CQ.h.courseHead === "function") return compact(CQ.h.courseHead(c, "cheatsheet"));
-  return [
-    backLink("/", "Home"),
-    el("div", { class: "over" }, [c.semester, "course"].filter(Boolean).join(" · ")),
-    el("h1", { class: "t" }, c.name),
-    el("div", { class: "tabbar" },
-      el("nav", { class: "pills", "aria-label": "Course sections" },
-        el("a", { href: CQ.nav.courseUrl(c.slug) }, "Quizzes"), el("a", { href: CQ.nav.themesUrl(c.slug) }, "Themes")),
-      el("a", { class: "sheet-ico on", href: CQ.nav.cheatsheetUrl(c.slug), title: "Cheat sheet", "aria-label": "Cheat sheet", "aria-current": "page" }, "▤")),
-  ];
-}
-
-async function viewSheet(app, ctx, commit) {
-  const slug = ctx.slug;
-  const c = CQ.nav.findCourse(slug);
-  if (!c) {
-    if (!commit()) return;
-    document.title = "Course not found — course-quiz";
-    app.replaceChildren(el("div", { class: "page" }, backLink("/", "Home"),
-      el("div", { class: "empty" }, `Course not found: "${slug}".`)));
-    return;
-  }
-  // La feuille est lue avant de quitter la page affichée : pas de « Loading… » entre les deux.
-  let first = null, firstError = null;
-  try {
-    const r = await call("GET", apiUrl(slug));
-    if (r.ok) first = r.data; else firstError = errorOf(r);
-  } catch (err) { firstError = err.message; }
-  if (!commit()) return;
-  document.title = `Cheat sheet — ${c.name}`;
-  const S = { data: first, editing: false, base: 0, draft: "", conflict: null, busy: false, error: firstError, restored: false };
-  // La page est redessinée par l'archivage du cours (setArchived → route()) ou par CQ.nav.reroute() : le texte déjà saisi mais pas
-  // enregistré revient dans l'éditeur, avec la révision sur laquelle il était fondé (une feuille changée entre-temps → 409 à
-  // l'enregistrement, et l'éditeur propose de garder ou d'écraser : rien ne se perd en silence).
-  const kept = keptEdits.get(slug);
-  if (kept) Object.assign(S, { editing: true, base: kept.base, draft: kept.draft, restored: true });
-  const root = el("div", { class: "page cs-page" });
-  app.replaceChildren(root);
-  let timer = 0;
-  const alive = () => root.isConnected;
-
-  async function load({ quiet = false } = {}) {
-    try {
-      const r = await call("GET", apiUrl(slug));
-      if (!r.ok) throw new Error(errorOf(r));
-      if (!alive()) return;
-      S.data = r.data;
-      S.error = null;
-    } catch (err) {
-      if (!alive()) return;
-      S.error = err.message;
-    }
-    if (!(S.editing && quiet)) draw();            // pas de redessin sous les doigts : le textarea garderait ni focus ni curseur
-    follow();
-  }
-  function follow() {
-    clearTimeout(timer);
-    if (S.data && S.data.pending > 0) timer = setTimeout(() => { if (alive()) load({ quiet: true }); }, 2000);   // suit les ajouts en cours
-  }
-  refreshPage = (s) => { if (s === slug && alive()) load({ quiet: true }); };
-  // Un seul écouteur à la fois : viewSheet est rappelé à chaque réaffichage de la page (archivage, CQ.nav.reroute), et
-  // l'ancien écouteur ne se serait retiré qu'au prochain changement de visibilité.
-  if (stopVisibility) stopVisibility();
-  const onVisible = () => {
-    if (!alive()) { document.removeEventListener("visibilitychange", onVisible); return; }
-    if (!document.hidden && !S.editing) load({ quiet: true });
-  };
-  stopVisibility = () => document.removeEventListener("visibilitychange", onVisible);
-  document.addEventListener("visibilitychange", onVisible);
-
-  const button = (label, onclick, opts = {}) => el("button", { type: "button", class: `btn small ${opts.solid ? "solid" : "ghost"}`,
-    disabled: !!opts.disabled, title: opts.title || null, onclick }, label);
-
-  async function save(revision) {
-    S.busy = true; draw();
-    try {
-      const r = await call("PUT", apiUrl(slug), { markdown: S.draft, revision });
-      if (r.status === 409) { S.conflict = r.data; return; }
-      if (!r.ok) throw new Error(errorOf(r));
-      S.data = r.data; S.editing = false; S.conflict = null; S.error = null; S.restored = false;
-      keptEdits.delete(slug);
-      toast("Cheat sheet saved.");
-    } catch (err) {
-      S.error = err.message;
-    } finally {
-      S.busy = false; draw();
-    }
-  }
-
-  /** « Undo last change » : envoie la révision AFFICHÉE (un ajout terminé ou une édition faite ailleurs depuis le chargement
-   *  → 409, la page se recharge et rien n'est défait : on n'annule jamais ce que l'étudiant n'a pas vu). */
-  async function undoLast() {
-    S.busy = true; draw();
-    try {
-      const r = await call("POST", apiUrl(slug, "/undo"), { revision: S.data.revision });
-      if (r.status === 409) {
-        if (typeof r.data.markdown === "string") S.data = r.data; else await load({ quiet: true });
-        throw new Error(r.data.external_edit
-          ? "The cheat sheet was edited outside the app since its last change here, so nothing was undone. Save an edit (or add something) first: that keeps a restore point."
-          : typeof r.data.markdown === "string"
-            ? "The cheat sheet changed since you opened this page: it was reloaded and nothing was undone. Check it, then undo again if you still want to."
-            : "Nothing to undo.");
-      }
-      if (!r.ok) throw new Error(errorOf(r));
-      S.data = r.data; S.error = null;
-      toast("Last change undone.");
-    } catch (err) {
-      S.error = err.message;
-    } finally {
-      S.busy = false; draw();
-    }
-  }
-
-  const copyMarkdown = async (text) => toast((CQ.ui && CQ.ui.copy && (await CQ.ui.copy(text))) ? "Markdown copied." : "Copy failed.", false);
-
-  function editor() {
-    const area = el("textarea", { class: "cs-edit", spellcheck: "false", "aria-label": "Cheat sheet (Markdown)", rows: "24" });
-    area.value = S.draft;
-    area.addEventListener("input", () => { S.draft = area.value; keptEdits.set(slug, { base: S.base, draft: S.draft }); });
-    area.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); save(S.conflict ? S.conflict.revision : S.base); } });
-    const parts = [];
-    if (S.restored && !S.conflict) {
-      parts.push(el("div", { class: "cs-alert", role: "status" }, "Restored your unsaved edit. Save it, or cancel to drop it."));
-    }
-    if (S.conflict) {
-      parts.push(el("div", { class: "cs-alert", role: "alert" },
-        el("b", {}, "The cheat sheet changed elsewhere since you opened it."),
-        " An addition may have finished, or it was edited in another tab. Your text is kept below.",
-        el("div", { class: "cs-alert-acts" },
-          button("Overwrite with my version", () => save(S.conflict.revision), { solid: true, disabled: S.busy }),
-          button("Discard mine, show the latest", () => { S.data = S.conflict; S.editing = false; S.conflict = null; S.restored = false; keptEdits.delete(slug); draw(); }, { disabled: S.busy }),
-          button("Copy my text", () => copyMarkdown(S.draft)))));
-    }
-    parts.push(area,
-      el("div", { class: "cs-edit-acts" },
-        button("Save", () => save(S.conflict ? S.conflict.revision : S.base), { solid: true, disabled: S.busy || !!S.conflict, title: "Ctrl+Enter" }),
-        button("Cancel", () => { S.editing = false; S.conflict = null; S.restored = false; keptEdits.delete(slug); draw(); }, { disabled: S.busy }),
-        el("span", { class: "muted" }, "Markdown: ## headings, - bullets, $…$ formulas. The previous version stays available with “Undo last change”.")));
-    return parts;
-  }
-
-  function viewer(markdown) {
-    if (!markdown.trim()) {
-      return el("div", { class: "cs-empty" }, el("h2", {}, "Your cheat sheet is empty"),
-        el("p", {}, "Select any text in a quiz question, a correction or the chat, right-click, and choose ",
-          el("b", {}, "Add to cheat sheet"), ". Claude files it under the right heading here, as short bullet points."),
-        el("p", { class: "muted" }, "You can also write it yourself with Edit."));
-    }
-    const { html, toc } = sheetToHtml(markdown, { md, mdInline, esc });
-    const doc = el("article", { class: "cs-doc md", html });
-    if (toc.length < 2) return doc;
-    return el("div", { class: "cs-wrap" }, doc,
-      el("nav", { class: "cs-toc", "aria-label": "Sections of the cheat sheet" }, el("h2", {}, "Contents"),
-        el("ol", {}, toc.map((t) => el("li", {}, el("a", { href: `#${t.id}`, html: t.html }))))));
-  }
-
-  let headerNodes = [];
-  // Le nombre de quiz, de parties et de thèmes de l'en-tête vient de CQ.nav : après une suppression de quiz (la page n'est volontairement
-  // pas redessinée, le texte en cours d'édition y reste) il n'était plus à jour. Seul l'en-tête est remplacé.
-  refreshHeader = () => {
-    const fresh = CQ.nav.findCourse(slug);
-    const first = headerNodes[0];
-    if (!fresh || !alive() || !first || first.parentNode !== root) return;
-    const nodes = compact(courseHeader(fresh));
-    first.before(...nodes);
-    headerNodes.forEach((n) => n.remove());
-    headerNodes = nodes;
-  };
-
-  function draw() {
-    const d = S.data;
-    const body = [];
-    if (S.error) body.push(el("div", { class: "cs-alert err", role: "alert" }, S.error));
-    if (!d) {
-      body.push(S.error ? "" : el("p", { class: "muted" }, "Loading…"));
-    } else if (S.editing) {
-      body.push(...editor());
-    } else {
-      const pending = d.pending > 0 ? el("span", { class: "cs-pending" }, `Adding ${d.pending} item${d.pending === 1 ? "" : "s"}…`) : null;
-      body.push(el("div", { class: "cs-tools tools" },
-        el("span", {}, d.revision ? `Updated ${when(d.updated_at)}` : "Not started yet"), pending, el("span", { class: "grow" }),
-        button("Edit", () => { S.editing = true; S.base = d.revision; S.draft = d.markdown; S.conflict = null; draw(); }, { disabled: S.busy }),
-        button("Copy markdown", () => copyMarkdown(d.markdown), { disabled: !d.markdown.trim() }),
-        button("Print", () => window.print(), { disabled: !d.markdown.trim() }),
-        button("Undo last change", undoLast, { disabled: S.busy || !d.undo_available,
-          title: d.external_edit ? "The sheet was edited outside the app: save an edit (or add something) first to keep a restore point"
-            : "Restores the version before the last addition or edit" })),
-        viewer(d.markdown));
-    }
-    headerNodes = compact(courseHeader(CQ.nav.findCourse(slug) || c));
-    root.replaceChildren(...headerNodes, ...compact(body));
-  }
-
-  draw();
-  follow();
-}
-
-CQ.on("nav:reload", () => { if (refreshHeader) refreshHeader(); });
-
-CQ.register("cheatsheet",
-  (parts) => (parts[0] === "c" && parts.length === 3 && parts[2] === "cheatsheet" && parts[1] ? { slug: parts[1], cur: { slug: parts[1] } } : null),
-  viewSheet);
+CQ.sheet = { call, notify, add: addToSheet, locate, rangeMarkdown, selectionToMarkdown, sheetToHtml, navAdapter, MAX_TEXT };
 
 })();

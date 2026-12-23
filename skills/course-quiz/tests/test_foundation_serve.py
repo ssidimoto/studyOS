@@ -307,8 +307,16 @@ class TestApiModules(ServerCase):
             self.assertFalse(serve.route_claimed("m", []))
             self.assertFalse(serve.route_claimed("unknown", ["quizzes", "q1", "slides"]))
         self.assertTrue(serve.route_claimed("slides", ["quizzes", "q1", "slides"]))
+        self.assertTrue(serve.route_claimed("slides", ["courses", "ma1-x", "slides", "d.pdf"]))         # slides : deux motifs
         self.assertTrue(serve.route_claimed("cheatsheet", ["courses", "ma1-x", "cheatsheet", "jobs", "j1"]))
         self.assertFalse(serve.route_claimed("cheatsheet", ["courses", "ma1-x", "quizzes"]))
+        self.assertTrue(serve.route_claimed("notes", ["courses", "ma1-x", "notes", "abcdefghij", "append"]))
+        self.assertFalse(serve.route_claimed("notes", ["courses", "ma1-x", "cheatsheet"]))
+        with mock.patch.object(serve, "API_MODULE_ROUTES", {"m": (("quizzes", "*", "slides"), ("courses", "*", "slides"))}):
+            self.assertTrue(serve.route_claimed("m", ["quizzes", "q1", "slides"]))                       # plusieurs motifs : un seul suffit
+            self.assertTrue(serve.route_claimed("m", ["courses", "c1", "slides", "d"]))
+            self.assertFalse(serve.route_claimed("m", ["courses", "c1", "notes"]))
+            self.assertFalse(serve.route_claimed("m", ["quizzes", "q1"]))
 
     def test_module_added_later_is_picked_up(self):
         """Pas de cache négatif : un module écrit après le démarrage est vu sans redémarrer."""
@@ -506,7 +514,7 @@ class TestBuiltinDelete(ServerCase):
     def test_real_registry_has_no_fake_modules(self):
         """Avec les vrais API_MODULES, l'absence de scripts/slides.py ou cheatsheet.py ne casse aucune route."""
         serve.reset_api_modules()
-        self.assertEqual(serve.API_MODULES, ("slides", "cheatsheet"))
+        self.assertEqual(serve.API_MODULES, ("slides", "cheatsheet", "notes"))
         self.assertEqual(self.req("GET", "/api/ping")[0], 200)
 
 

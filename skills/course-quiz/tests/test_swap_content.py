@@ -434,21 +434,18 @@ CQ.nav.go("/q/q2/concept#A4"); await settle();
 assert.strictEqual(win.jumped, "A4");
 """, "/q/q1")
 
-    def test_cheatsheet_waits_and_keeps_unsaved_edit(self):
+    def test_old_cheatsheet_address_lands_on_the_course_page(self):
+        """La page de la feuille n'existe plus : /c/<slug>/cheatsheet remplace l'adresse par celle du cours (notes.js, absent ici, ouvre
+        ensuite la fenêtre des notes sur la feuille ; sans lui, le repli d'app.js suffit). Pas d'entrée d'historique en plus."""
         self.run_js(r"""
 await boot();
-hold = /cheatsheet/;
-const before = h1();
-click(link(app, "/c/c1/cheatsheet")); await settle();
-assert.strictEqual(app.querySelector(".cs-page"), null);          // pas de « Loading… »
-assert.strictEqual(h1(), before);
-await release();
-assert.match(app.querySelector(".cs-page").textContent, /Sheet body/);
-click(app.querySelectorAll("button").find((b) => b.textContent === "Edit"));
-type("unsaved edit");
-click(link(side, "/")); await settle();
-travel(-1); await settle();
-assert.strictEqual(app.querySelector("textarea").value, "unsaved edit");
+const before = entries.length;
+CQ.nav.go("/c/c1/cheatsheet"); await settle();
+assert.strictEqual(new URL(loc.href).pathname, "/c/c1");
+assert.strictEqual(h1(), "Course one");
+assert.strictEqual(app.querySelector(".cs-page"), null);
+assert.strictEqual(entries.length, before + 1);                     // une seule entrée pour la navigation, la redirection la remplace
+assert.ok(entries[entries.length - 1].url.endsWith("/c/c1"));
 """, "/c/c1")
 
     def test_overlays_close_and_server_errors(self):

@@ -195,6 +195,11 @@ class TestAnnouncedFeaturesAreServed(unittest.TestCase):
         for name in ("slides.js", "slides.css"):
             st_a, body, _ = self.http.get(f"/assets/{name}")
             checks.append((f"/assets/{name}", st_a == 200 and len(body) > 200))
+        st_c, course, _ = self.http.get(f"/api/courses/{SLUG}/slides")                       # les mêmes decks, au niveau du cours
+        checks.append(("GET /api/courses/<slug>/slides", st_c == 200 and course.get("available") is True and course["decks"][0]["id"] == "w01-intro"
+                       and bool(course["decks"][0].get("rev"))))
+        st_cp, cpdf, chdr = self.http.get(f"/api/courses/{SLUG}/slides/w01-intro.pdf", {"Range": "bytes=0-7"})
+        checks.append(("le PDF d'un deck est servi par la route du cours", st_cp == 206 and cpdf == b"%PDF-1.4" and "bytes 0-7/" in chdr["Content-Range"]))
         return checks
 
     def probe_cheatsheet(self):
@@ -207,6 +212,24 @@ class TestAnnouncedFeaturesAreServed(unittest.TestCase):
             checks.append((f"/assets/{name}", st_a == 200 and len(body) > 200))
         return checks
 
+    def probe_notes(self):
+        st, listing, _ = self.http.get(f"/api/courses/{SLUG}/notes")
+        checks = [("GET /api/courses/<slug>/notes : la cheat sheet est toujours là", st == 200 and listing["notes"][0]["id"] == "cheat"
+                   and listing["notes"][0]["cheat"] is True and listing["count"] == len(listing["notes"]))]
+        st_new, note, _ = self.http.call("POST", f"/api/courses/{SLUG}/notes", {"title": "Probe", "markdown": "text"})
+        checks.append(("POST …/notes crée une note", st_new == 201 and note["title"] == "Probe" and len(note["id"]) == 10))
+        if st_new == 201:
+            st_a, appended, _ = self.http.call("POST", f"/api/courses/{SLUG}/notes/{note['id']}/append", {"text": "more"})
+            st_p, patched, _ = self.http.call("PATCH", f"/api/courses/{SLUG}/notes/{note['id']}", {"tags": ["probe"]})
+            st_d, deleted, _ = self.http.call("DELETE", f"/api/courses/{SLUG}/notes/{note['id']}")
+            checks += [("POST …/append ajoute une puce", st_a == 200 and appended["note"]["markdown"].endswith("- more\n")),
+                       ("PATCH …/notes/<id> change les tags", st_p == 200 and patched["tags"] == ["probe"]),
+                       ("DELETE …/notes/<id> déplace la note à la corbeille", st_d == 200 and deleted["deleted"] == note["id"])]
+        st_i, index, _ = self.http.get("/api/index")
+        checks.append(("/api/index porte notes_count", st_i == 200 and all(isinstance(c.get("notes_count"), int) and c["notes_count"] >= 1
+                                                                           for c in index["courses"])))
+        return checks
+
     def probe_trash(self):
         st, res, _ = self.http.call("DELETE", f"/api/quizzes/{Q2}")        # W02 est jetable : un 404 « quiz inconnu » ne prouverait rien
         trashed = Path(res["trashed_to"]) if st == 200 else None
@@ -217,7 +240,7 @@ class TestAnnouncedFeaturesAreServed(unittest.TestCase):
                 ("le quiz n'est plus servi", self.http.get(f"/api/quizzes/{Q2}")[0] == 404)]
 
     PROBES = {"parts": probe_parts, "themes": probe_themes, "stats": probe_stats, "chat": probe_chat, "autograde": probe_autograde,
-              "prefs": probe_prefs, "slides": probe_slides, "cheatsheet": probe_cheatsheet, "trash": probe_trash}
+              "prefs": probe_prefs, "slides": probe_slides, "cheatsheet": probe_cheatsheet, "trash": probe_trash, "notes": probe_notes}
 
     def test_every_announced_feature_has_a_probe(self):
         """Une fonction ajoutée à serve.FEATURES sans sonde ici fait échouer le test : on ne peut plus annoncer sans prouver."""
@@ -280,19 +303,25 @@ def stats_errors(http):
 
 class TestSingleContextMenuListener(unittest.TestCase):
     def test_only_ui_js_listens_to_contextmenu(self):
-        """Les fournisseurs (corbeille : app.js, cheat sheet : cheatsheet.js) s'inscrivent dans le registre de ui.js ; un
-        second écouteur global ferait deux menus (ou un menu natif écrasé) sur la même carte."""
+        """Les fournisseurs (corbeille : app.js, « Add to… » : notes.js) s'inscrivent dans le registre de ui.js ; un second écouteur
+        GLOBAL ferait deux menus (ou un menu natif écrasé) sur la même carte. Seule exception : le menu d'une ligne de la colonne
+        des notes, posé sur l'hôte de la fenêtre (notes.js) ; il appelle preventDefault et ui.js ne fait rien d'un évènement déjà pris."""
         listeners = {}
         for path in sorted(ASSETS.glob("*.js")):
             src = path.read_text(encoding="utf-8")
             n = len(re.findall(r"""addEventListener\(\s*["']contextmenu["']""", src)) + len(re.findall(r"\boncontextmenu\b", src))
             if n:
                 listeners[path.name] = n
-        self.assertEqual(listeners, {"ui.js": 1})
+        self.assertEqual(listeners, {"notes.js": 1, "ui.js": 1})
+        notes = (ASSETS / "notes.js").read_text(encoding="utf-8")
+        self.assertIn('host.addEventListener("contextmenu"', notes)              # sur l'hôte de la fenêtre, jamais sur document
+        self.assertNotIn("document.addEventListener(\"contextmenu\"", notes)
+        self.assertIn("if (e.defaultPrevented) return;", (ASSETS / "ui.js").read_text(encoding="utf-8"))
 
     def test_providers_register_through_the_registry(self):
-        for name in ("app.js", "cheatsheet.js"):
+        for name in ("app.js", "notes.js"):
             self.assertIn("CQ.ui.contextMenu.register(", (ASSETS / name).read_text(encoding="utf-8"), name)
+        self.assertNotIn("contextMenu.register", (ASSETS / "cheatsheet.js").read_text(encoding="utf-8"))
 
     def test_menu_priority_rules(self):
         """Règles du menu natif conservé (champ de saisie, sans sélection) : ui.decideMenu, sous node."""

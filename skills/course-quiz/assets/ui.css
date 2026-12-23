@@ -1,6 +1,6 @@
 /* course-quiz — ui.css : menu contextuel et boîtes de dialogue de ui.js (CQ.ui). Variables de style.css (thème sombre
-   automatique). Couches : tiroir de chat 15, boîte de dialogue 60, menu 70 (un menu peut s'ouvrir dans une boîte),
-   toast 80 (le message d'erreur d'une action de boîte doit rester visible). */
+   automatique). Couches : tiroir de chat 15, boîte de dialogue 60, menu 70 (un menu peut s'ouvrir dans une boîte), panneau flottant
+   .cq-float 71, toast 80 (le message d'erreur d'une action de boîte doit rester visible). */
 .toast { z-index: 80; }
 
 /* ---------------------------------------------------------------- menu contextuel */
@@ -18,7 +18,9 @@
 .cq-mi.danger:hover, .cq-mi.danger:focus-visible { background: var(--red-soft); }
 .cq-mi[aria-disabled="true"] { color: var(--faint); cursor: default; }
 .cq-mi[aria-disabled="true"]:hover { background: transparent; }
+.cq-mi.act { background: var(--soft); }                                      /* l'item dont le sous-menu est ouvert */
 .cq-sep { height: 1px; margin: 5px 6px; background: var(--line); }
+.cq-float { z-index: 71; }                                                 /* barre sous une sélection, sélecteur de note : au-dessus des menus (70) */
 
 /* ---------------------------------------------------------------- boîte de dialogue */
 .cq-overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 24px 16px;

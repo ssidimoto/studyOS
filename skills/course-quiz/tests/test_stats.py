@@ -156,7 +156,8 @@ class TestStatsBuild(unittest.TestCase):
         self.assertEqual((t["slug"], t["id"], t["name"], t["semester"]), ("ma1-test", "test", "Test course", "Ma1"))
         self.assertEqual(self.legacy["slug"], "ba3-legacy")
         self.assertEqual(set(t), {"key", "slug", "id", "name", "semester", "kpis", "mastery", "trend", "weakest",
-                                  "keywords", "themes", "quizzes"})
+                                  "keywords", "themes", "quizzes", "notes_count"})
+        self.assertEqual(t["notes_count"], 1)                          # la cheat sheet, toujours présente ; les notes sont comptées par quizlib.notes_count
         self.assertEqual([q["id"] for q in t["quizzes"]], [W01, W02])
         q = self.quiz(t, W01)
         self.assertEqual({k: q[k] for k in ("title", "label", "created_at", "keywords", "themes", "questions",

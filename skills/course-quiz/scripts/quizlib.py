@@ -39,9 +39,10 @@ RUBRIC_ID = re.compile(r"^r\d{1,2}$")
 ATTEMPT_ID = re.compile(r"^[a-z0-9-]+@\d{8}-\d{6}(?:-\d+)?$")
 MAX_TEXT = 10_000
 SKIP_DIRS = {".obsidian", ".git", ".trash", "node_modules", ".claude"}
-# Noms de dossier de <cours>/quizzes/ qui ne sont PAS des quiz : slides (PDF copiés), corbeille, cheat sheet et son
-# historique. Jamais un label de quiz ; tout nom qui commence par « . » ou « cheatsheet » l'est aussi.
-RESERVED_LABELS = {"slides", ".trash", "cheatsheet", ".cheatsheet-history"}
+# Noms de dossier de <cours>/quizzes/ qui ne sont PAS des quiz : slides (PDF copiés), notes (Markdown de l'étudiant),
+# corbeille, cheat sheet et son historique. Jamais un label de quiz ; tout nom qui commence par « . » ou « cheatsheet »
+# l'est aussi.
+RESERVED_LABELS = {"slides", "notes", ".trash", "cheatsheet", ".cheatsheet-history"}
 # Format de contenu d'un quiz (champ facultatif `quiz.content_style`, schema.md) : 2 = nouveaux quiz (explication complète
 # qui remplace la réponse modèle à l'affichage, aucune question sur une image des slides) ; absent ou 1 = ancien format.
 CONTENT_STYLE = 2
@@ -86,9 +87,9 @@ def check_label(label):
     if not slugify(label):
         raise ValueError(f"label invalide « {shown} » : au moins une lettre ou un chiffre est requis")
     if is_reserved_label(label):
-        raise ValueError(f"label « {label} » réservé : un quiz ne peut s'appeler ni slides, ni cheatsheet…, ni commencer par "
-                         "« . » (ces dossiers de quizzes/ contiennent les slides, la cheat sheet et la corbeille) — "
-                         "choisir un autre --label")
+        raise ValueError(f"label « {label} » réservé : un quiz ne peut s'appeler ni slides, ni notes, ni cheatsheet…, ni "
+                         "commencer par « . » (ces dossiers de quizzes/ contiennent les slides, les notes, la cheat sheet "
+                         "et la corbeille) — choisir un autre --label")
     return label
 
 
@@ -2128,16 +2129,19 @@ def quiz_changed(entry, attempt):
 def index(root=EPFL_ROOT):
     """Résumé JSON cours → quiz → tentatives (alimente l'index et la barre latérale de l'interface)."""
     courses = {}
+    quizzes_dirs = {}                          # clé du cours → dossier quizzes/ SCANNÉ (jamais déduit de `key`, texte de quiz.json)
     for entry in scan(root):
         quiz, qdir = entry["quiz"], entry["dir"]
         rel = str(qdir.relative_to(root))
         if quiz is None:
             key = str(qdir.parent.parent.relative_to(root))
+            quizzes_dirs.setdefault(key, qdir.parent)
             courses.setdefault(key, {"key": key, "name": key, "semester": None, "quizzes": []})["quizzes"].append(
                 {"id": None, "dir": rel, "error": entry["error"], "attempts": []})
             continue
         course = quiz.get("course") or {}
         key = course.get("dir") or str(qdir.parent.parent.relative_to(root))
+        quizzes_dirs.setdefault(key, qdir.parent)
         c = courses.setdefault(key, {"key": key, "id": course.get("id"), "name": course.get("name") or key,
                                      "semester": course.get("semester"), "quizzes": []})
         attempts, time_total = [], 0
@@ -2176,8 +2180,12 @@ def index(root=EPFL_ROOT):
             "time_s": time_total, "attempts": attempts,
         })
     out = sorted(courses.values(), key=lambda c: (c.get("semester") or "~", c["name"]))
+    root_real = Path(root).resolve()
     for c in out:
         c["quizzes"].sort(key=lambda q: q.get("dir") or "")
+        # notes_count : la cheat sheet (toujours là) + les notes ; un listage, aucune lecture de texte (voir notes_count)
+        folder = quizzes_dirs.get(c["key"])
+        c["notes_count"] = notes_count(folder) if folder is not None and _under(folder, root_real) else 1
     return {"schema_version": SCHEMA_VERSION, "root": str(root), "generated_at": now_iso(), "courses": out}
 
 
@@ -2273,6 +2281,70 @@ def find_course(root, slug):
         return {"key": key, "id": match[1], "name": name, "semester": match[0], "dir": course_dir,
                 "quizzes_dir": quizzes_dir}
     return None
+
+
+# --------------------------------------------------------------------------- notes d'un cours (lecture seule)
+# Écriture et routes : scripts/notes.py. Ici seulement ce que d'autres modules lisent sans l'importer (index() pour le
+# compte, cheatsheet.py pour la provenance d'un extrait) : un notes.py cassé ne doit pas toucher /api/index ni la cheat sheet.
+
+NOTES_DIR = "notes"                      # <cours>/quizzes/notes : index.json + <id>.md (+ .trash/)
+NOTES_INDEX = "index.json"
+NOTE_ID = re.compile(r"^[a-z0-9]{10}$")
+MAX_NOTES_INDEX_BYTES = 2_000_000
+
+
+def read_notes_index(quizzes_dir):
+    """Contenu brut de <quizzes_dir>/notes/index.json : l'objet JSON, ou {} s'il est absent, illisible, trop gros, invalide
+    (JSON, imbrication démesurée, pas un objet) ou s'il sort de quizzes/ par un lien symbolique. Ne lève JAMAIS : /api/index,
+    la provenance de la cheat sheet et notes.py (qui valide ensuite champ par champ) en dépendent."""
+    try:
+        base = Path(quizzes_dir).resolve()
+        real = (base / NOTES_DIR / NOTES_INDEX).resolve()
+        if not real.is_relative_to(base) or not real.is_file() or real.stat().st_size > MAX_NOTES_INDEX_BYTES:
+            return {}
+        data = json.loads(real.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def notes_entries(index):
+    """{id: entrée} des notes que déclare un index brut : seuls les ids bien formés (NOTE_ID) dont l'entrée est un objet."""
+    notes = index.get("notes") if isinstance(index, dict) else None
+    if not isinstance(notes, dict):
+        return {}
+    return {k: v for k, v in notes.items() if isinstance(k, str) and NOTE_ID.fullmatch(k) and isinstance(v, dict)}
+
+
+def note_ids_on_disk(quizzes_dir):
+    """Ids des fichiers <id>.md de quizzes/notes/ (un seul listage). Vide si le dossier manque, n'est pas un dossier ou sort
+    de quizzes/ par un lien symbolique."""
+    try:
+        base = Path(quizzes_dir).resolve()
+        folder = (base / NOTES_DIR).resolve()
+        if not folder.is_relative_to(base):
+            return set()
+        with os.scandir(folder) as it:
+            return {e.name[:-3] for e in it if e.name.endswith(".md") and NOTE_ID.fullmatch(e.name[:-3]) and e.is_file()}
+    except OSError:
+        return set()
+
+
+def notes_count(quizzes_dir):
+    """1 (la cheat sheet, toujours présente) + nombre de notes du cours : entrées de l'index qui ont leur fichier .md (un
+    fichier sans entrée, ou une entrée sans fichier, est ignoré). Un listage et la lecture d'un petit JSON, jamais du texte."""
+    return 1 + len(set(notes_entries(read_notes_index(quizzes_dir))) & note_ids_on_disk(quizzes_dir))
+
+
+def note_title(quizzes_dir, note_id):
+    """Titre de la note `note_id` de CE cours (entrée de l'index ET fichier présent), sinon None."""
+    if not isinstance(note_id, str) or not NOTE_ID.fullmatch(note_id):
+        return None
+    entry = notes_entries(read_notes_index(quizzes_dir)).get(note_id)
+    title = entry.get("title") if entry else None
+    if not isinstance(title, str) or not title.strip() or note_id not in note_ids_on_disk(quizzes_dir):
+        return None
+    return title.strip()
 
 
 # --------------------------------------------------------------------------- corbeille

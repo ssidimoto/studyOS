@@ -12,7 +12,8 @@ Forme de build(root) :
   {schema_version: 1, generated_at, levels: {maitrise: 80, en_cours: 50}, kpis: Kpis, errors: [{path, error}],
    semesters: [{key, label, kpis, courses: [Course]}]}
   M  = {score, max, pending, graded_max, percent, level} ; MP = M + {by_part: {core: M, deep: M}}
-  Course = {key, slug, id, name, semester, kpis, mastery: MP, trend, weakest, keywords, themes, quizzes}
+  Course = {key, slug, id, name, semester, kpis, mastery: MP, trend, weakest, keywords, themes, quizzes, notes_count}
+    (notes_count : 1 + nombre de notes du cours, comme `courses[].notes_count` de /api/index ; la page du cours et le menu de gauche n'ont que /api/stats)
   Course.quizzes[] = {id, title, label, created_at, keywords, themes, questions, max_points, attempts, parts, mastery,
            time_s} ; time_s = temps total passé sur le quiz (somme de quizlib.attempt_time sur toutes ses tentatives,
            durées inconnues ou peu fiables ignorées) ; Kpis.study_time_s en est la somme sur le périmètre
@@ -532,7 +533,8 @@ def _course(key, qds):
 def build(root) -> dict:
     """Agrégats (pages de cours, thématiques) pour tous les quiz sous root (forme : docstring du module)."""
     root = Path(root)
-    errors, by_course = [], {}
+    errors, by_course, quizzes_dirs = [], {}, {}
+    root_real = root.resolve()
     for entry in ql.scan(root):
         if entry["quiz"] is None:
             errors.append({"path": _rel(entry["path"], root), "error": entry["error"]})
@@ -543,11 +545,16 @@ def build(root) -> dict:
             errors.append({"path": _rel(entry["path"], root), "error": f"quiz illisible ({type(exc).__name__}: {exc})"})
             continue
         by_course.setdefault(qd["course_key"], []).append(qd)
+        quizzes_dirs.setdefault(qd["course_key"], entry["dir"].parent)       # le dossier quizzes/ SCANNÉ (jamais déduit du texte de quiz.json)
 
     semesters = {}
     for key, qds in by_course.items():
         try:
             course, k = _course(key, qds)
+            # notes_count : la cheat sheet (toujours là) + les notes du cours, comme dans /api/index ; la page du cours et le menu de gauche
+            # n'ont que ces statistiques (pastille « Notes ⑤ » dès le chargement, sans ouvrir la fenêtre)
+            folder = quizzes_dirs.get(key)
+            course["notes_count"] = ql.notes_count(folder) if folder is not None and ql._under(folder, root_real) else 1
         except Exception as exc:  # garde-fou : un cours incohérent ne casse pas les statistiques
             errors.append({"path": key, "error": f"cours illisible ({type(exc).__name__}: {exc})"})
             continue

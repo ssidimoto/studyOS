@@ -1,9 +1,9 @@
 "use strict";
 /* course-quiz — ui.js : briques d'interface partagées, exposées par CQ.ui, pour que chaque module (suppression de
    quiz, cheat sheet, slides, navigateur…) n'écrive pas la sienne :
-     CQ.ui.menu(x, y, items, opts)   menu contextuel accessible → {el, close}
+     CQ.ui.menu(x, y, items, opts)   menu contextuel accessible (un item peut ouvrir un sous-menu : `submenu`) → {el, close}
      CQ.ui.closeMenu()
-     CQ.ui.modal({title, body, actions, wide, onClose, labelledby}) → {el, close(), setBody()}
+     CQ.ui.modal({title, body, actions, wide, onClose, labelledby, canClose}) → {el, close(), setBody()}
      CQ.ui.confirm({title, body, confirmLabel, cancelLabel, danger}) → Promise<boolean>
      CQ.ui.contextMenu.register(provider) → fonction qui désinscrit
      CQ.ui.copy(text) → Promise<boolean>
@@ -125,13 +125,18 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
     const previous = document.activeElement;
     const nodes = [];
     const root = el("div", { class: "cq-menu", role: "menu", tabindex: "-1", "aria-label": opts.label || "Actions" });
+    let sub = null;                              // {el, nodes, owner} : sous-menu ouvert (un seul à la fois)
+    let subTimer = 0;
     for (const it of list) {
       if (it.separator) { root.append(el("div", { class: "cq-sep", role: "separator" })); continue; }
+      const hasSub = typeof it.submenu === "function" || Array.isArray(it.submenu);
       const b = el("button", {
         type: "button", role: "menuitem", tabindex: "-1", class: `cq-mi${it.danger ? " danger" : ""}`,
-        "aria-disabled": it.disabled ? "true" : null,
-      }, el("span", { class: "cq-mi-l" }, it.label), it.hint ? el("span", { class: "cq-mi-h" }, it.hint) : null);
-      b.addEventListener("click", () => { if (!it.disabled) choose(it); });
+        "aria-disabled": it.disabled ? "true" : null, "aria-haspopup": hasSub ? "menu" : null, "aria-expanded": hasSub ? "false" : null,
+      }, el("span", { class: "cq-mi-l" }, it.label), hasSub ? el("span", { class: "cq-mi-h" }, "▸") : it.hint ? el("span", { class: "cq-mi-h" }, it.hint) : null);
+      b.addEventListener("click", () => { if (it.disabled) return; if (hasSub) openSub(b, it, true); else choose(it); });
+      if (hasSub && !it.disabled) b.addEventListener("mouseenter", () => { clearTimeout(subTimer); subTimer = setTimeout(() => openSub(b, it, false), 140); });
+      else b.addEventListener("mouseenter", () => { clearTimeout(subTimer); if (sub) closeSub(); });
       if (!it.disabled) nodes.push(b);
       root.append(b);
     }
@@ -155,34 +160,81 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onAway);
       window.removeEventListener("blur", onAway);
+      clearTimeout(subTimer);
+      if (sub) { sub.el.remove(); sub = null; }
       root.remove();
       if (restoreFocus) restore(previous);
       if (typeof opts.onClose === "function") opts.onClose();
+    }
+    /** Ouvre le sous-menu d'un item, à droite de la ligne (à gauche s'il n'y a pas la place). `focus` : clavier ou clic, le focus passe au premier item. */
+    function openSub(owner, it, focus) {
+      if (sub && sub.owner === owner) { if (focus) sub.nodes[0]?.focus(); return; }
+      closeSub();
+      const items = tidyItems(((typeof it.submenu === "function" ? it.submenu() : it.submenu) || []).filter(validItem));
+      if (!items.some((x) => !x.separator)) return;
+      const subNodes = [];
+      const box = el("div", { class: "cq-menu cq-sub", role: "menu", tabindex: "-1", "aria-label": it.label });
+      for (const x of items) {
+        if (x.separator) { box.append(el("div", { class: "cq-sep", role: "separator" })); continue; }
+        const row = el("button", { type: "button", role: "menuitem", tabindex: "-1", class: `cq-mi${x.danger ? " danger" : ""}`, "aria-disabled": x.disabled ? "true" : null },
+          el("span", { class: "cq-mi-l" }, x.label), x.hint ? el("span", { class: "cq-mi-h" }, x.hint) : null);
+        row.addEventListener("click", () => { if (!x.disabled) choose(x); });
+        if (!x.disabled) subNodes.push(row);
+        box.append(row);
+      }
+      box.style.visibility = "hidden";
+      document.body.append(box);
+      const r = owner.getBoundingClientRect();
+      const w = box.offsetWidth, h = box.offsetHeight, vw = window.innerWidth;
+      const pos = placeMenu(r.right + 4 + w + MENU_MARGIN > vw ? r.left - w - 4 : r.right + 4, r.top - 6, w, h, vw, window.innerHeight);
+      box.style.left = `${pos.left}px`;
+      box.style.top = `${pos.top}px`;
+      if (pos.maxHeight) box.style.maxHeight = `${pos.maxHeight}px`;
+      box.style.visibility = "";
+      box.addEventListener("mousedown", (e) => e.preventDefault());
+      owner.setAttribute("aria-expanded", "true");
+      owner.classList.add("act");
+      sub = { el: box, nodes: subNodes, owner };
+      if (focus) subNodes[0]?.focus();
+    }
+    function closeSub(refocus = false) {
+      clearTimeout(subTimer);
+      if (!sub) return;
+      const owner = sub.owner;
+      sub.el.remove();
+      sub = null;
+      owner.setAttribute("aria-expanded", "false");
+      owner.classList.remove("act");
+      if (refocus) owner.focus();
     }
     function choose(it) {
       close(true);                               // le focus revient d'abord à la page : une modale ouverte ensuite le retrouve
       try { if (typeof it.onSelect === "function") it.onSelect(); } catch (err) { console.error("course-quiz: menu item failed", err); }
     }
-    const onOutside = (e) => { if (!root.contains(e.target)) close(false); };
-    const onScroll = (e) => { if (!root.contains(e.target)) close(false); };
+    const inside = (n) => root.contains(n) || (sub && sub.el.contains(n));
+    const onOutside = (e) => { if (!inside(e.target)) close(false); };
+    const onScroll = (e) => { if (!inside(e.target)) close(false); };
     const onAway = () => close(false);
-    const move = (step) => {
-      if (!nodes.length) return;
-      const i = nodes.indexOf(document.activeElement);
-      nodes[i < 0 ? (step > 0 ? 0 : nodes.length - 1) : (i + step + nodes.length) % nodes.length].focus();
+    const move = (list, step) => {
+      if (!list.length) return;
+      const i = list.indexOf(document.activeElement);
+      list[i < 0 ? (step > 0 ? 0 : list.length - 1) : (i + step + list.length) % list.length].focus();
     };
     function onKey(e) {
       const stop = () => { e.preventDefault(); e.stopPropagation(); };
+      const inSub = !!sub && sub.nodes.includes(document.activeElement);
+      const list = inSub ? sub.nodes : nodes;
       switch (e.key) {
-        case "Escape": stop(); close(true); break;
-        case "ArrowDown": stop(); move(1); break;
-        case "ArrowUp": stop(); move(-1); break;
-        case "Home": stop(); nodes[0]?.focus(); break;
-        case "End": stop(); nodes[nodes.length - 1]?.focus(); break;
+        case "Escape": stop(); if (inSub) closeSub(true); else close(true); break;
+        case "ArrowDown": stop(); move(list, 1); break;
+        case "ArrowUp": stop(); move(list, -1); break;
+        case "Home": stop(); list[0]?.focus(); break;
+        case "End": stop(); list[list.length - 1]?.focus(); break;
+        case "ArrowRight": { const at = document.activeElement; if (!inSub && nodes.includes(at) && at.getAttribute("aria-haspopup") === "menu") { stop(); at.click(); } break; }
+        case "ArrowLeft": if (inSub) { stop(); closeSub(true); } break;
         case "Tab": close(true); break;
         case "Enter": case " ": {
-          const at = nodes.indexOf(document.activeElement);
-          if (at >= 0) { stop(); document.activeElement.click(); }
+          if (list.indexOf(document.activeElement) >= 0) { stop(); document.activeElement.click(); }
           break;
         }
         default: break;
@@ -253,7 +305,7 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
    *  sauf si keepOpen ou si onClick renvoie false ; une promesse est attendue (bouton désactivé le temps de l'attente ;
    *  rejetée : la modale reste ouverte et l'erreur s'affiche). onClose(raison) : "escape" | "overlay" | "action" | "api". */
   function modal(opts = {}) {
-    const { title = "", body = null, actions = [], wide = false, onClose = null, labelledby = null } = opts;
+    const { title = "", body = null, actions = [], wide = false, onClose = null, labelledby = null, canClose = null } = opts;
     const previous = document.activeElement;
     const uid = `cq-modal-${++seq}`;
     const titleEl = title ? el("h2", { class: "cq-modal-h", id: `${uid}-t` }, title) : null;
@@ -299,9 +351,14 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
       if (typeof onClose === "function") { try { onClose(reason); } catch (err) { console.error("course-quiz: modal onClose failed", err); } }
     }
     const top = () => stack[stack.length - 1] === api;
+    const veto = (reason) => { try { return typeof canClose === "function" && canClose(reason) === false; } catch (err) { console.error("course-quiz: modal canClose failed", err); return false; } };
     function onKey(e) {
       if (!top()) return;
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close("escape"); return; }
+      if (openMenu || document.querySelector(".cq-float")) return;   // un menu ou un panneau flottant ouvert au-dessus gère lui-même Échap et Tab
+      if (e.key === "Escape") {
+        if (veto("escape")) return;                  // la fenêtre a quelque chose à régler d'abord (champ en cours, texte non enregistré…)
+        e.preventDefault(); e.stopPropagation(); close("escape"); return;
+      }
       if (e.key !== "Tab") return;
       const nodes = focusables(dialog);
       if (!nodes.length) { e.preventDefault(); dialog.focus(); return; }
@@ -311,13 +368,13 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
       else if (!dialog.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
     }
     function onFocusIn(e) {
-      if (top() && !dialog.contains(e.target) && !(e.target instanceof Element && e.target.closest(".cq-menu"))) {
+      if (top() && !dialog.contains(e.target) && !(e.target instanceof Element && e.target.closest(".cq-menu, .cq-float"))) {
         (focusables(dialog)[0] || dialog).focus();
       }
     }
     let downOnOverlay = false;
     overlay.addEventListener("mousedown", (e) => { downOnOverlay = e.target === overlay; });
-    overlay.addEventListener("click", (e) => { if (e.target === overlay && downOnOverlay) close("overlay"); downOnOverlay = false; });
+    overlay.addEventListener("click", (e) => { if (e.target === overlay && downOnOverlay && !veto("overlay")) close("overlay"); downOnOverlay = false; });
 
     setBody(body);
     closeMenu();

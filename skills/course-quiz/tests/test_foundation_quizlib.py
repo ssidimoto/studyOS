@@ -48,12 +48,12 @@ def run_cli(*args):
 
 class TestReservedLabels(unittest.TestCase):
     def test_is_reserved_label(self):
-        for label in ("slides", "Slides", "SLIDES", ".trash", ".cheatsheet-history", ".anything", ".", "cheatsheet",
-                      "Cheatsheet", "cheatsheet-old", "cheatsheet.md", "cheatsheet2"):
+        for label in ("slides", "Slides", "SLIDES", "notes", "Notes", "NOTES", ".trash", ".cheatsheet-history", ".anything", ".",
+                      "cheatsheet", "Cheatsheet", "cheatsheet-old", "cheatsheet.md", "cheatsheet2"):
             self.assertTrue(ql.is_reserved_label(label), label)
-        for label in ("W01", "W01-v2", "W01-W07-terms", "slides2", "my-slides", "my-cheatsheet", "trash", "", None, 3):
+        for label in ("W01", "W01-v2", "W01-W07-terms", "slides2", "my-slides", "my-cheatsheet", "trash", "notes2", "my-notes", "", None, 3):
             self.assertFalse(ql.is_reserved_label(label), repr(label))
-        self.assertEqual(ql.RESERVED_LABELS, {"slides", ".trash", "cheatsheet", ".cheatsheet-history"})
+        self.assertEqual(ql.RESERVED_LABELS, {"slides", "notes", ".trash", "cheatsheet", ".cheatsheet-history"})
 
     def test_slot_refuses_reserved_label(self):
         tmp = Path(tempfile.mkdtemp())
@@ -116,6 +116,9 @@ class TestReservedDirsIgnored(unittest.TestCase):
         (quizzes / ".cheatsheet-history").mkdir()
         (quizzes / ".cheatsheet-history" / "20260101-000000.md").write_text("# old", encoding="utf-8")
         shutil.copy(cls.qdir / "quiz.json", quizzes / ".cheatsheet-history" / "quiz.json")
+        (quizzes / "notes").mkdir()
+        (quizzes / "notes" / "index.json").write_text('{"version": 1, "notes": {}}', encoding="utf-8")
+        shutil.copy(cls.qdir / "quiz.json", quizzes / "notes" / "quiz.json")
         (quizzes / "cheatsheet.md").write_text("# Cheat sheet", encoding="utf-8")
         (quizzes / "cheatsheet").mkdir()
         shutil.copy(cls.qdir / "quiz.json", quizzes / "cheatsheet" / "quiz.json")
