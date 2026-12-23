@@ -243,3 +243,9 @@
 .chat-grip::after { content: ""; position: absolute; left: 2px; top: 50%; width: 4px; height: 44px; margin-top: -22px; border-radius: 4px; background: var(--line); }
 .chat-grip:hover::after, .chat-grip:focus-visible::after { background: var(--accent); }
 @media (max-width: 640px) { .drawer { width: 100vw; } .chat-grip { display: none; } }
+
+.chat-svg { display: inline-flex; flex: none; vertical-align: -.18em; }
+.chat-svg svg { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.chat-icon .chat-svg svg { width: 18px; height: 18px; }
+.chat-scope, .chat-hint-note { display: inline-flex; align-items: center; gap: .3rem; }
+.chat-scope[hidden], .chat-hint-note[hidden] { display: none; }

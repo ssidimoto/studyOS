@@ -71,7 +71,23 @@
     general: [], course: ["course_key"], quiz: ["quiz_id", "part"], attempt: ["attempt_id"],
     theme: ["course_key", "theme_id"], question: ["attempt_id", "question_id"], hint: ["quiz_id", "part"],
   };
-  const TOOL_ICON = { Read: "📖", Grep: "🔎", Glob: "🗂️", LS: "📁", WebFetch: "🌐", WebSearch: "🌐" };
+  // icônes au trait (24×24, couleur du texte) : pas d'emoji dans l'interface du chat
+  const PATHS = {
+    history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.4"/><path d="M3.5 3.8v4.6h4.6"/><path d="M12 7.5V12l3 2"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
+    bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/>',
+    bubble: '<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
+    globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5S14.4 18.2 12 20.5c-2.4-2.3-3.6-5.2-3.6-8.5S9.6 5.8 12 3.5z"/>',
+    lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+    file: '<path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4"/>',
+    search: '<circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L20 20"/>',
+    folder: '<path d="M3.5 6.5h6l2 2.5h9v10h-17z"/>',
+    tool: '<path d="M14.5 4a5 5 0 0 0-4.6 6.9L4 16.8 7.2 20l5.9-5.9A5 5 0 0 0 20 9.5l-3 3-3.2-.8-.8-3.2 3-3a5 5 0 0 0-1.5-1.5z"/>',
+  };
+  const svg = (name) => el("span", { class: "chat-svg", "aria-hidden": "true",
+    html: `<svg viewBox="0 0 24 24" focusable="false">${PATHS[name]}</svg>` });
+  const TOOL_ICON = { Read: "file", Grep: "search", Glob: "folder", LS: "folder", WebFetch: "globe", WebSearch: "globe" };
   // mention d'une question dans un message (même règle que chat_store._hint_question)
   const QID_MENTION = /(?<![A-Za-z0-9])[AaBb]\d{1,3}(?![A-Za-z0-9])/g;
   const POLL_MAX_FAILS = 5;                      // au-delà, on rend la main plutôt que de sonder sans fin
@@ -376,18 +392,18 @@
     D.toggle.hidden = false;
     D.toggle.addEventListener("click", () => (S.open ? close() : open()));
 
-    const icon = (text, label, onclick) => el("button", { class: "chat-icon", type: "button", title: label, "aria-label": label, onclick }, text);
-    D.back = icon("🕘", "Past conversations", () => showList(scopeCourse()));
+    const icon = (text, label, onclick) => el("button", { class: "chat-icon", type: "button", title: label, "aria-label": label, onclick }, svg(text));
+    D.back = icon("history", "Past conversations", () => showList(scopeCourse()));
     D.title = el("h2", { class: "chat-title" }, "Conversations");
     D.model = el("span", { class: "chat-model", title: "Model used by Claude Code" }, "Sonnet");
-    D.add = icon("+", "New conversation", () => newChat());
-    D.close = icon("✕", "Close (Esc)", () => close());
+    D.add = icon("plus", "New conversation", () => newChat());
+    D.close = icon("close", "Close (Esc)", () => close());
     D.chip = el("span", { class: "chat-chip", title: "Conversation topic" });
     D.chipX = el("button", { class: "chat-chip-x", type: "button", hidden: true, title: "Don't reference this exercise", "aria-label": "Stop referencing this exercise",
-      onclick: () => { S.qid = null; S.pendingClick = null; renderHeader(); focusInput(); } }, "✕");
+      onclick: () => { S.qid = null; S.pendingClick = null; renderHeader(); focusInput(); } }, svg("close"));
     D.scope = el("span", { class: "chat-scope", hidden: true });
     D.suggest = el("div", { class: "chat-suggest", hidden: true });
-    D.hintNote = el("span", { class: "chat-hint-note" }, "💡 Hint mode: Claude does not give the answers");
+    D.hintNote = el("span", { class: "chat-hint-note" }, svg("bulb"), "Hint mode: Claude does not give the answers");
     D.ctx = el("div", { class: "chat-ctx" }, D.chip, D.chipX, D.scope, D.hintNote);
     D.banner = el("div", { class: "chat-banner", role: "alert", hidden: true });
     D.list = el("div", { class: "chat-list" });
@@ -587,7 +603,7 @@
     D.chipX.hidden = !about;
     D.chip.classList.toggle("chat-chip-about", !!about);
     D.scope.hidden = !inChat || loading || !S.caps.includes("scope");
-    D.scope.textContent = ctx.kind === "general" ? "🌐 Whole app" : "🔒 This course only";
+    D.scope.replaceChildren(...(ctx.kind === "general" ? [svg("globe"), "Whole app"] : [svg("lock"), "This course only"]));
     // pas de classe « hint » nue : style.css la réserve aux consignes des questions (italique, marges)
     D.chip.classList.toggle("chat-hint", hint);
     D.chip.hidden = !inChat || loading;
@@ -940,7 +956,7 @@
       last.querySelector(".chat-tool-count").textContent = `×${count}`;
     } else {
       box.append(el("div", { class: "chat-tool", title: detail ? `${name}: ${detail}` : name, "data-key": key },
-        el("span", { class: "chat-tool-icon", "aria-hidden": "true" }, TOOL_ICON[name] || "🔧"),
+        el("span", { class: "chat-tool-icon", "aria-hidden": "true" }, svg(TOOL_ICON[name] || "tool")),
         el("span", { class: "chat-tool-text" }, label),
         el("span", { class: "chat-tool-count" })));
     }
@@ -1038,11 +1054,15 @@
       } catch (err) { say(`Could not read the notes: ${err.message}`); }
     }
     function ready() {
-      foot.replaceChildren(askRow("Anything to specify first? (optional)", "Revise", (info) => {
+      const revise = (info) => {
         if (!info) return;
         const what = p.op === "create" ? `the new note “${p.title || "Untitled note"}”` : p.note === "cheat" ? "the cheat sheet" : `the note ${p.note}`;
-        if (sendNow(`Before I apply your change to ${what} (“${p.new.replace(/\s+/g, " ").slice(0, 80)}”), revise it: ${info}`)) say("Replaced by a new suggestion below");
-      }), button("Apply", "solid", apply), button("Discard", "ghost", () => say("Discarded, nothing changed")));
+        if (sendNow(`Before I apply your change to ${what} (“${(p.new || p.old).replace(/\s+/g, " ").slice(0, 80)}”), revise it: ${info}`)) say("Replaced by a new suggestion below");
+      };
+      const row = askRow("Anything to specify first? (optional)", "Revise", revise);
+      // un champ rempli passe avant « Apply » : l'instruction ne doit jamais être ignorée en silence
+      const go = () => { const info = row.querySelector("input").value.trim(); if (info) revise(info); else apply(); };
+      foot.replaceChildren(row, button("Apply", "solid", go), button("Discard", "ghost", () => say("Discarded, nothing changed")));
     }
     const changed = () => CQ.emit("notes:changed", { slug: course.slug });
     async function apply() {
@@ -1465,7 +1485,7 @@
     placeInHead(card, el("button", {
       class: "btn small ghost chat-q-btn", type: "button", title: `Ask Claude for a hint on ${q.id} (without the answer)`,
       "aria-label": `Hint for ${q.id}`, onclick: () => openHint(q.id),
-    }, el("span", { "aria-hidden": "true" }, "💡"), el("span", { class: "chat-q-label" }, "Hint")));
+    }, svg("bulb"), el("span", { class: "chat-q-label" }, "Hint")));
   });
 
   CQ.on("results:card", ({ card, q, attempt } = {}) => {
@@ -1474,7 +1494,7 @@
       class: "btn small ghost chat-q-btn", type: "button", title: `Discuss question ${q.id} with Claude`,
       "aria-label": `Discuss ${q.id} with Claude`,
       onclick: () => openContext({ kind: "attempt", attempt_id: attempt.attempt_id }, null, q.id),
-    }, el("span", { "aria-hidden": "true" }, "💬"), el("span", { class: "chat-q-label" }, "Discuss")));
+    }, svg("bubble"), el("span", { class: "chat-q-label" }, "Discuss")));
   });
 
   // bouton discret d'un cours (page du cours, fenêtre Notes) : la conversation de CE cours
