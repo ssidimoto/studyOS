@@ -153,13 +153,14 @@ function fetchNotes(slug, { force = false } = {}) {
 }
 const prefetch = (slug) => { fetchNotes(slug).catch(() => {}); };
 
-/** Met à jour le cache (et la fenêtre si elle montre ce cours) avec une note rendue par le serveur ; `count` = nombre de notes. */
+/** Met à jour le cache (et la fenêtre si elle montre ce cours) avec une note rendue par le serveur. Sans liste en cache, on ne fabrique pas
+ *  une liste d'une seule note (le nombre et la fenêtre seraient faux, sans la cheat sheet) : la liste est relue, puis annoncée. La fraîcheur
+ *  (`at`) n'est jamais prolongée par une écriture : une liste rendue périmée par `cheatsheet:update` le reste. */
 function putNote(slug, note) {
-  const hit = CACHE.get(slug) || { at: Date.now(), notes: [] };
+  const hit = CACHE.get(slug);
+  if (!hit) { fetchNotes(slug, { force: true }).then(() => announce(slug), () => {}); return; }
   const i = hit.notes.findIndex((n) => n.id === note.id);
   if (i >= 0) hit.notes[i] = note; else hit.notes.push(note);
-  hit.at = Date.now();
-  CACHE.set(slug, hit);
   announce(slug);
 }
 function dropNote(slug, id) {
@@ -877,7 +878,8 @@ window.addEventListener("scroll", (e) => { if (FLOAT && FLOAT.kind === "pill" &&
 window.addEventListener("resize", closeFloat);
 
 CQ.on("cheatsheet:update", ({ slug }) => {
-  CACHE.delete(slug);
+  const hit = CACHE.get(slug);
+  if (hit) hit.at = 0;                                      // périmée (la prochaine lecture refait un GET), mais gardée : les écritures qui suivent s'y ajoutent
   if (W && !W.closed && W.slug === slug && !W.edit) loadInto(W, { quiet: true });
 });
 

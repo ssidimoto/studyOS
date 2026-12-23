@@ -838,6 +838,37 @@ class TestIsolation(NotesCase):
             self.assertEqual(list(ping["broken_modules"]), ["cheatsheet"])
 
 
+class TestStatsCount(NotesCase):
+    """La page du cours et le menu de gauche lisent /api/stats (pas /api/index) : `notes_count` y est aussi, avec la même définition."""
+
+    def stats_count(self):
+        st, stats, _ = self.req("GET", "/api/stats")
+        self.assertEqual(st, 200)
+        courses = [c for s in stats["semesters"] for c in s["courses"]]
+        (course,) = [c for c in courses if c["key"] == "Ma1/Test"]
+        return course["notes_count"]
+
+    def index_count(self):
+        (course,) = [c for c in self.req("GET", "/api/index")[1]["courses"] if c["key"] == "Ma1/Test"]
+        return course["notes_count"]
+
+    def test_stats_carry_the_same_count_as_the_index(self):
+        self.assertEqual(self.stats_count(), 1)
+        a = self.create(title="A")
+        self.create(title="B")
+        self.assertEqual(self.stats_count(), 3)
+        self.assertEqual(self.stats_count(), self.index_count())
+        (self.notes / "zzzzzzzzzz.md").write_text("orphan", encoding="utf-8")                  # sans entrée : ignoré
+        self.assertEqual(self.stats_count(), 3)
+        self.req("DELETE", f"{BASE}/{a['id']}")
+        self.assertEqual(self.stats_count(), 2)
+
+    def test_an_unreadable_notes_index_counts_only_the_cheat_sheet(self):
+        self.create(title="A")
+        (self.notes / "index.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(self.stats_count(), 1)
+
+
 class TestIndexCount(NotesCase):
     def count(self):
         st, index, _ = self.req("GET", "/api/index")
