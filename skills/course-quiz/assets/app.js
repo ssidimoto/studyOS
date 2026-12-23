@@ -596,6 +596,8 @@ function renderSide(cur = CUR) {
   if (!active.length) nodes.push(el("p", { class: "side-empty" }, NAV.courses.length ? "All courses are archived." : "No courses yet."));
   const arch = NAV.courses.filter((c) => NAV.archived.has(c.slug));
   nodes.push(el("div", { class: "side-foot" },
+    el("button", { class: "side-btn side-chat", type: "button", title: "Ask Claude about any course, quiz or note",
+      onclick: () => CQ.emit("chat:open", { context: { kind: "general" } }) }, "💬 Chat with Claude"),
     el("button", { class: "side-btn", type: "button", "aria-expanded": String(showArchived),
       onclick: () => { showArchived = !showArchived; renderSide(cur); } }, "🗄 Archived", el("small", {}, String(arch.length))),
     showArchived ? el("div", { class: "arch-list" }, arch.length
