@@ -95,7 +95,7 @@ class TestSlideArrows(unittest.TestCase):
         self.assertIn('jump(current() + (e.key === "ArrowRight" ? 1 : -1));', src)
         self.assertIn('modal.dialog.addEventListener("keydown", viewer.onKey);', src)
         self.assertIn('close: () => modal.close("action")', src)                     # « nouvel onglet » ferme la fenêtre
-        self.assertIn("full, tab, more),", src)
+        self.assertIn("full, tab, more)));", src)
         self.assertIn("scroller.scrollLeft = (scroller.scrollWidth - scroller.clientWidth) / 2;", src)
         css = (Path(__file__).resolve().parent.parent / "assets" / "slides.css").read_text(encoding="utf-8")
         self.assertIn(".sl-page { position: relative; margin: 0 auto;", css)
