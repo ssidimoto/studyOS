@@ -83,7 +83,7 @@
 .sl-goinput { width: 64px; font: inherit; font-size: 13px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--ink); }
 
 /* barre du visualiseur de cours : une seule ligne, le nom du deck se coupe en premier */
-.sl-onerow { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, 280px) minmax(0, 1fr); }   /* outils · deck (centre) · titre */
+.sl-onerow { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, clamp(240px, calc(100% - 820px), 460px)) minmax(0, 1fr); }   /* outils · deck (centre) · titre */
 .sl-onerow .sl-deckbtn { justify-self: center; min-width: 0; max-width: 100%; }
 .sl-tools { display: flex; align-items: center; gap: 8px; }
 .sl-material .sl-head { padding-top: 6px; }
