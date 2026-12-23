@@ -68,6 +68,7 @@
   background: var(--card); color: var(--ink); font: inherit; font-size: 13.5px; cursor: pointer; }
 .sl-deckbtn:hover { background: var(--soft); }
 .sl-deckbtn:focus-visible, .sl-deckbtn[aria-expanded="true"] { outline: none; border-color: var(--mut); }
+.sl-wk { flex: none; }
 .sl-deck-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sl-deckbtn small { flex: none; color: var(--mut); font-size: 12px; }
 .sl-deckbtn .sl-chev { display: inline-flex; flex: none; color: var(--mut); }
@@ -75,16 +76,25 @@
 .sl-deckbtn[aria-expanded="true"] .sl-chev { transform: rotate(180deg); }
 .cq-menu.sl-decklist { width: max-content; max-width: min(520px, calc(100vw - 16px)); max-height: min(420px, calc(100vh - 16px)); }   /* la largeur de la ligne la plus longue, pas plus */
 .sl-decklist .cq-mi { gap: 10px; }
+.sl-decklist .cq-mi-l { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* un nom trop long : « … » */
 .sl-decklist .cq-mi[aria-selected="true"], .sl-decklist .cq-mi[aria-selected="true"]:hover, .sl-decklist .cq-mi[aria-selected="true"]:focus-visible { background: color-mix(in srgb, var(--ink) 13%, transparent); }   /* le deck affiché : un fond gris, ni coche ni gras */
 .sl-wk { display: inline-block; min-width: 40px; }
 .sl-go { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--mut); }
 .sl-goinput { width: 64px; font: inherit; font-size: 13px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--ink); }
+
+/* barre du visualiseur de cours : une seule ligne, le nom du deck se coupe en premier */
+.sl-onerow { flex-wrap: nowrap; }
+.sl-onerow .sl-deckbtn { flex: 0 1 auto; min-width: 0; }
+.sl-onerow > :not(.sl-deckbtn):not(.grow) { flex: none; }
+.sl-more-btn { display: inline-flex; align-items: center; justify-content: center; }
+.sl-more-btn svg { width: 16px; height: 16px; fill: currentColor; }
 
 @keyframes sl-spin { to { transform: rotate(360deg); } }
 @media (max-width: 640px) {
   .cq-modal.slides-modal { width: 100%; height: 100%; }
   .sl-head { padding: 0 12px 8px; }
   .sl-scroll { padding: 10px 12px 18px; }
+  .sl-onerow { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { .sl-spin { animation: none; } }
 /* à l'impression : pages d'origine (de l'encre, pas un fond noir) */
