@@ -86,6 +86,7 @@ function open({ slug, deck = null, page = null } = {}) {
       }
       viewer = buildViewer({ slug, decks: info.decks, first, page, frame });
       body.replaceChildren(viewer.el);
+      modal.dialog.addEventListener("keydown", viewer.onKey);
       viewer.start();
     });
   return modal;
@@ -183,6 +184,7 @@ function buildViewer({ slug, decks, first, page, frame }) {
   function place() {
     const fig = pagesEl.children[at.page - 1];
     if (fig && scroller.isConnected) scroller.scrollTop = at.page > 1 || at.frac ? fig.offsetTop + at.frac * fig.offsetHeight : 0;
+    scroller.scrollLeft = (scroller.scrollWidth - scroller.clientWidth) / 2;     // zoomé : on reste au milieu de la page
     paintPager();
   }
   function notePlace() {
@@ -263,14 +265,21 @@ function buildViewer({ slug, decks, first, page, frame }) {
   goInput.addEventListener("keydown", () => { held = false; });
   const widthWatch = typeof ResizeObserver === "function" ? new ResizeObserver(() => place()) : null;
   if (widthWatch) widthWatch.observe(scroller);
-  root.addEventListener("keydown", (e) => {
+  /** Clavier de la fenêtre (branché sur la boîte entière : le focus peut être sur son titre ou « Close ») : ← / → page, + − 0 zoom. */
+  function onKey(e) {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;       // Alt+← reste « page précédente » du navigateur
     if (e.target instanceof Element && e.target.closest("input, textarea")) return;
-    if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomTo(ZOOM.step(st.zoom, 1)); }
+    if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.shiftKey) {
+      e.preventDefault();
+      held = false;
+      jump(current() + (e.key === "ArrowRight" ? 1 : -1));
+    } else if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomTo(ZOOM.step(st.zoom, 1)); }
     else if (e.key === "-") { e.preventDefault(); zoomTo(ZOOM.step(st.zoom, -1)); }
     else if (e.key === "0") { e.preventDefault(); zoomTo(1); }
-  });
+  }
   return {
     el: root,
+    onKey,
     start() { showDeck(st.deck, page); scroller.focus({ preventScroll: true }); },
     dispose() { disposed = true; widthWatch?.disconnect(); io?.disconnect(); clearTimeout(paintPager.t); if (ctl) ctl.abort(); releaseImages(); },
   };
