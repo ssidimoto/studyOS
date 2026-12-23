@@ -1007,7 +1007,7 @@ function showPill(sel, rect) {
   closeFloat();
   const fromCheat = sel.from === "cheat";
   const pill = el("div", { class: "nt-pill cq-float", role: "toolbar", "aria-label": "Add the selection to…",
-    html: `${sel.edit ? `<button type="button" data-edit>${IC.edit} Edit</button>` : ""}<button type="button" data-copy>Copy</button>${sel.text.length > MAX_TEXT
+    html: `${sel.edit ? `<button type="button" data-edit>${IC.edit} Edit</button>` : ""}<button type="button" data-ask>${IC.chat} Ask Claude</button><button type="button" data-copy>Copy</button>${sel.text.length > MAX_TEXT
       ? `<span class="l">Selection too long to add (${sel.text.length} / ${MAX_TEXT})</span>`
       : `<span class="l">Add to</span>${fromCheat ? "" : `<button type="button" data-add="cheat">${IC.sheet} Cheat sheet</button>`}<button type="button" data-add="new">${IC.plus} New note</button><button type="button" data-pickbtn>Note ${IC.chev}</button>`}` });
   pill.addEventListener("mousedown", (e) => e.preventDefault());                    // garde la sélection
@@ -1017,6 +1017,7 @@ function showPill(sel, rect) {
     if (b.hasAttribute("data-pickbtn")) { const r = pill.getBoundingClientRect(); openPicker(sel, r.left, r.bottom + 8); return; }
     closeFloat();
     if (b.hasAttribute("data-edit")) startEdit(sel.edit);
+    else if (b.hasAttribute("data-ask")) CQ.emit("chat:ask", { slug: sel.slug, quizId: (sel.found && sel.found.source && sel.found.source.quiz_id) || null, text: sel.text });
     else if (b.hasAttribute("data-copy")) CQ.ui.copy(sel.raw).then((ok) => CQ.h.toast(ok ? "Copied." : "Copy failed.", !ok));
     else if (b.dataset.add === "cheat") addTo(sel, "cheat"); else newNoteDialog(sel);
   });

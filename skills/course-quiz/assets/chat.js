@@ -1501,6 +1501,16 @@
   });
 
   // bouton discret d'un cours (page du cours, fenêtre Notes) : la conversation de CE cours
+  // « Ask Claude » sur une sélection (notes ou quiz) : le chat du quiz si la sélection est dans un quiz, sinon celui du cours ;
+  // le texte sélectionné arrive cité (Markdown) dans le champ, à compléter.
+  CQ.on("chat:ask", async ({ slug, quizId, text } = {}) => {
+    const prompt = `${String(text || "").trim().split("\n").map((l) => `> ${l}`).join("\n")}\n\n`;
+    if (quizId) { openContext({ kind: "quiz", quiz_id: String(quizId), part: null }, prompt); return; }
+    await loadIndex();
+    const c = navCourses().find((x) => x.slug === slug);
+    if (c) openContext({ kind: "course", course_key: c.key }, prompt);
+  });
+
   CQ.on("chat:course", ({ slug } = {}) => {
     const c = navCourses().find((x) => x.slug === slug);
     if (c) openContext({ kind: "course", course_key: c.key }, null);
