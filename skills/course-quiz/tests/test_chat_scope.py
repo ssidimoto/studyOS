@@ -112,7 +112,14 @@ class TestWiring(unittest.TestCase):
         self.assertIn('data-act="chat"', notes)
         self.assertNotIn("HINT_PROMPT", chat)
         self.assertNotIn("DISCUSS_PROMPT", chat)
+        code = "\n".join(line.split("//")[0] for line in chat.splitlines())       # hors commentaires
+        self.assertNotRegex(code, "[\U0001F300-\U0001FAFF]")                   # aucune emoji dans le chat
         self.assertIn('closest("#drawer")', ui)
+        self.assertIn('askRow("Anything to specify first? (optional)"', chat)
+        self.assertIn("askBeforeSaving", chat)
+        self.assertIn("if (info) revise(info); else apply();", chat)
+        self.assertIn("D.drawer.replaceChildren(widthGrip(), ", chat)
+        self.assertIn(".tabbar .pills-front { margin-left: auto; }", (ASSETS / "chat.css").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

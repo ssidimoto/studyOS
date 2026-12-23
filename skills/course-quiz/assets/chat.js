@@ -71,7 +71,23 @@
     general: [], course: ["course_key"], quiz: ["quiz_id", "part"], attempt: ["attempt_id"],
     theme: ["course_key", "theme_id"], question: ["attempt_id", "question_id"], hint: ["quiz_id", "part"],
   };
-  const TOOL_ICON = { Read: "📖", Grep: "🔎", Glob: "🗂️", LS: "📁", WebFetch: "🌐", WebSearch: "🌐" };
+  // icônes au trait (24×24, couleur du texte) : pas d'emoji dans l'interface du chat
+  const PATHS = {
+    history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.4"/><path d="M3.5 3.8v4.6h4.6"/><path d="M12 7.5V12l3 2"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
+    bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/>',
+    bubble: '<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
+    globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5S14.4 18.2 12 20.5c-2.4-2.3-3.6-5.2-3.6-8.5S9.6 5.8 12 3.5z"/>',
+    lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+    file: '<path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4"/>',
+    search: '<circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L20 20"/>',
+    folder: '<path d="M3.5 6.5h6l2 2.5h9v10h-17z"/>',
+    tool: '<path d="M14.5 4a5 5 0 0 0-4.6 6.9L4 16.8 7.2 20l5.9-5.9A5 5 0 0 0 20 9.5l-3 3-3.2-.8-.8-3.2 3-3a5 5 0 0 0-1.5-1.5z"/>',
+  };
+  const svg = (name) => el("span", { class: "chat-svg", "aria-hidden": "true",
+    html: `<svg viewBox="0 0 24 24" focusable="false">${PATHS[name]}</svg>` });
+  const TOOL_ICON = { Read: "file", Grep: "search", Glob: "folder", LS: "folder", WebFetch: "globe", WebSearch: "globe" };
   // mention d'une question dans un message (même règle que chat_store._hint_question)
   const QID_MENTION = /(?<![A-Za-z0-9])[AaBb]\d{1,3}(?![A-Za-z0-9])/g;
   const POLL_MAX_FAILS = 5;                      // au-delà, on rend la main plutôt que de sonder sans fin
@@ -330,6 +346,40 @@
 
   // ---------------------------------------------------------------- tiroir
 
+  /** Poignée du bord gauche : largeur gardée ; double-clic = largeur normale ; flèches au clavier. */
+  const WIDTH_KEY = "course-quiz:width:chat";
+  function setWidth(w, keep) {
+    const root = document.documentElement.style;
+    if (w) root.setProperty("--chat-user", `${Math.round(Math.max(300, Math.min(w, window.innerWidth)))}px`);
+    else root.removeProperty("--chat-user");
+    if (!keep) return;
+    try {
+      if (w) localStorage.setItem(WIDTH_KEY, String(parseInt(root.getPropertyValue("--chat-user"), 10)));
+      else localStorage.removeItem(WIDTH_KEY);
+    } catch (_) { /* stockage refusé : la largeur ne sera pas gardée */ }
+  }
+  function widthGrip() {
+    const grip = el("div", { class: "chat-grip", role: "separator", tabindex: "0", "aria-orientation": "vertical",
+      "aria-label": "Chat width", title: "Drag to resize · double-click to reset" });
+    grip.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      grip.setPointerCapture(e.pointerId);
+      const move = (ev) => setWidth(window.innerWidth - ev.clientX);
+      const up = () => { grip.removeEventListener("pointermove", move); setWidth(D.drawer.getBoundingClientRect().width, true); };
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener("pointerup", up, { once: true });
+    });
+    grip.addEventListener("dblclick", () => setWidth(0, true));
+    grip.addEventListener("keydown", (e) => {
+      const step = e.key === "ArrowLeft" ? 40 : e.key === "ArrowRight" ? -40 : 0;
+      if (!step) return;
+      e.preventDefault();
+      setWidth(D.drawer.getBoundingClientRect().width + step, true);
+    });
+    try { setWidth(Number(localStorage.getItem(WIDTH_KEY)) || 0); } catch (_) { /* largeur normale */ }
+    return grip;
+  }
+
   function build() {
     D.drawer = document.getElementById("drawer");
     D.toggle = document.getElementById("chat-toggle");
@@ -342,18 +392,18 @@
     D.toggle.hidden = false;
     D.toggle.addEventListener("click", () => (S.open ? close() : open()));
 
-    const icon = (text, label, onclick) => el("button", { class: "chat-icon", type: "button", title: label, "aria-label": label, onclick }, text);
-    D.back = icon("🕘", "Past conversations", () => showList(scopeCourse()));
+    const icon = (text, label, onclick) => el("button", { class: "chat-icon", type: "button", title: label, "aria-label": label, onclick }, svg(text));
+    D.back = icon("history", "Past conversations", () => showList(scopeCourse()));
     D.title = el("h2", { class: "chat-title" }, "Conversations");
     D.model = el("span", { class: "chat-model", title: "Model used by Claude Code" }, "Sonnet");
-    D.add = icon("+", "New conversation", () => newChat());
-    D.close = icon("✕", "Close (Esc)", () => close());
+    D.add = icon("plus", "New conversation", () => newChat());
+    D.close = icon("close", "Close (Esc)", () => close());
     D.chip = el("span", { class: "chat-chip", title: "Conversation topic" });
     D.chipX = el("button", { class: "chat-chip-x", type: "button", hidden: true, title: "Don't reference this exercise", "aria-label": "Stop referencing this exercise",
-      onclick: () => { S.qid = null; S.pendingClick = null; renderHeader(); focusInput(); } }, "✕");
+      onclick: () => { S.qid = null; S.pendingClick = null; renderHeader(); focusInput(); } }, svg("close"));
     D.scope = el("span", { class: "chat-scope", hidden: true });
     D.suggest = el("div", { class: "chat-suggest", hidden: true });
-    D.hintNote = el("span", { class: "chat-hint-note" }, "💡 Hint mode: Claude does not give the answers");
+    D.hintNote = el("span", { class: "chat-hint-note" }, svg("bulb"), "Hint mode: Claude does not give the answers");
     D.ctx = el("div", { class: "chat-ctx" }, D.chip, D.chipX, D.scope, D.hintNote);
     D.banner = el("div", { class: "chat-banner", role: "alert", hidden: true });
     D.list = el("div", { class: "chat-list" });
@@ -374,7 +424,7 @@
       el("div", { class: "chat-compose-row" },
         el("span", { class: "chat-kbd" }, "Enter: send · Shift+Enter: new line"), D.stop, D.send));
     D.live = el("div", { class: "chat-sr", "aria-live": "polite" });
-    D.drawer.replaceChildren(
+    D.drawer.replaceChildren(widthGrip(), 
       el("header", { class: "chat-head" }, D.back, D.title, D.model, D.add, D.close),
       D.ctx, D.banner, D.body, D.suggest, D.form, D.live);
 
@@ -553,7 +603,7 @@
     D.chipX.hidden = !about;
     D.chip.classList.toggle("chat-chip-about", !!about);
     D.scope.hidden = !inChat || loading || !S.caps.includes("scope");
-    D.scope.textContent = ctx.kind === "general" ? "🌐 Whole app" : "🔒 This course only";
+    D.scope.replaceChildren(...(ctx.kind === "general" ? [svg("globe"), "Whole app"] : [svg("lock"), "This course only"]));
     // pas de classe « hint » nue : style.css la réserve aux consignes des questions (italique, marges)
     D.chip.classList.toggle("chat-hint", hint);
     D.chip.hidden = !inChat || loading;
@@ -906,7 +956,7 @@
       last.querySelector(".chat-tool-count").textContent = `×${count}`;
     } else {
       box.append(el("div", { class: "chat-tool", title: detail ? `${name}: ${detail}` : name, "data-key": key },
-        el("span", { class: "chat-tool-icon", "aria-hidden": "true" }, TOOL_ICON[name] || "🔧"),
+        el("span", { class: "chat-tool-icon", "aria-hidden": "true" }, svg(TOOL_ICON[name] || "tool")),
         el("span", { class: "chat-tool-text" }, label),
         el("span", { class: "chat-tool-count" })));
     }
@@ -924,15 +974,44 @@
   }
 
   function decorate(node, text) {
-    node.querySelectorAll(".chat-edit, .chat-edit-bad, .chat-save").forEach((x) => x.remove());
+    node.querySelectorAll(".chat-edit, .chat-edit-bad, .chat-save, .chat-ask").forEach((x) => x.remove());
     const ctx = currentContext();
     if (!ctx || ctx.kind === "hint") return;
     const { text: shown, proposals, unreadable } = extractEdits(text);
     if (S.caps.includes("edit")) for (const p of proposals) node.append(editCard(p));
     if (unreadable) node.append(el("div", { class: "chat-notice warn chat-edit-bad" }, "Claude's suggestion couldn't be read: ask again."));
     if (shown && CQ.notes && CQ.notes.save) {
-      node.append(el("button", { class: "btn small ghost chat-save", type: "button", onclick: (e) => saveReply(e.currentTarget, shown) }, "＋ Save to a note"));
+      node.append(el("button", { class: "btn small ghost chat-save", type: "button", onclick: (e) => (S.caps.includes("edit") ? askBeforeSaving(e.currentTarget, shown) : saveReply(e.currentTarget, shown)) }, "＋ Save to a note"));
     }
+  }
+
+  /** Envoie un message préparé par un bouton, sans toucher à ce que l'étudiant est en train d'écrire. */
+  function sendNow(message) {
+    if (S.stream || S.sending || S.polling || !S.available || !S.chat) { toast("Claude is busy: try again in a moment.", true); return false; }
+    const draft = D.input.value;
+    D.input.value = message;                             // submit() lit et vide le champ avant son premier await
+    submit();
+    D.input.value = draft;
+    autosize();
+    return true;
+  }
+
+  /** Petit champ « précise avant que Claude modifie » + son bouton ; Entrée envoie. */
+  function askRow(placeholder, label, send, ...more) {
+    const input = el("input", { type: "text", class: "chat-ask-input", placeholder, "aria-label": placeholder, maxlength: "500",
+      onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(input.value.trim()); } } });
+    return el("div", { class: "chat-ask" }, input, el("button", { type: "button", class: "btn small ghost", onclick: () => send(input.value.trim()) }, label), ...more);
+  }
+
+  function askBeforeSaving(button, text) {
+    const start = text.replace(/\s+/g, " ").slice(0, 80);
+    const row = askRow("Instructions for Claude: which note, which part, how short…", "Ask Claude", (info) => {
+      const sent = sendNow(`Add your reply that starts with “${start}” to my notes or cheat sheet.${info ? ` My instructions: ${info}` : ""}`);
+      if (sent) row.replaceWith(button);
+    }, el("button", { type: "button", class: "btn small ghost", title: "Copy the reply into a note without changing it",
+      onclick: () => { row.replaceWith(button); saveReply(button, text); } }, "Add as is"));
+    button.replaceWith(row);
+    row.querySelector("input").focus();
   }
 
   function saveReply(button, text) {
@@ -975,7 +1054,15 @@
       } catch (err) { say(`Could not read the notes: ${err.message}`); }
     }
     function ready() {
-      foot.replaceChildren(button("Apply", "solid", apply), button("Discard", "ghost", () => say("Discarded, nothing changed")));
+      const revise = (info) => {
+        if (!info) return;
+        const what = p.op === "create" ? `the new note “${p.title || "Untitled note"}”` : p.note === "cheat" ? "the cheat sheet" : `the note ${p.note}`;
+        if (sendNow(`Before I apply your change to ${what} (“${(p.new || p.old).replace(/\s+/g, " ").slice(0, 80)}”), revise it: ${info}`)) say("Replaced by a new suggestion below");
+      };
+      const row = askRow("Anything to specify first? (optional)", "Revise", revise);
+      // un champ rempli passe avant « Apply » : l'instruction ne doit jamais être ignorée en silence
+      const go = () => { const info = row.querySelector("input").value.trim(); if (info) revise(info); else apply(); };
+      foot.replaceChildren(row, button("Apply", "solid", go), button("Discard", "ghost", () => say("Discarded, nothing changed")));
     }
     const changed = () => CQ.emit("notes:changed", { slug: course.slug });
     async function apply() {
@@ -1398,7 +1485,7 @@
     placeInHead(card, el("button", {
       class: "btn small ghost chat-q-btn", type: "button", title: `Ask Claude for a hint on ${q.id} (without the answer)`,
       "aria-label": `Hint for ${q.id}`, onclick: () => openHint(q.id),
-    }, el("span", { "aria-hidden": "true" }, "💡"), el("span", { class: "chat-q-label" }, "Hint")));
+    }, svg("bulb"), el("span", { class: "chat-q-label" }, "Hint")));
   });
 
   CQ.on("results:card", ({ card, q, attempt } = {}) => {
@@ -1407,7 +1494,7 @@
       class: "btn small ghost chat-q-btn", type: "button", title: `Discuss question ${q.id} with Claude`,
       "aria-label": `Discuss ${q.id} with Claude`,
       onclick: () => openContext({ kind: "attempt", attempt_id: attempt.attempt_id }, null, q.id),
-    }, el("span", { "aria-hidden": "true" }, "💬"), el("span", { class: "chat-q-label" }, "Discuss")));
+    }, svg("bubble"), el("span", { class: "chat-q-label" }, "Discuss")));
   });
 
   // bouton discret d'un cours (page du cours, fenêtre Notes) : la conversation de CE cours

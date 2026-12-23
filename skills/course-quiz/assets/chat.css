@@ -18,12 +18,12 @@
 /* --chat-w : largeur du tiroir, lue aussi par .main et .toast (mise en page plus bas).
    Entre 641 et 999 px le tiroir se resserre : à 440 px il ne resterait pas la place d'afficher
    « Valider la partie » ni de lire la question à côté. */
-:root { --chat-w: min(440px, 100vw); }
+:root { --chat-w: min(440px, 100vw); --chat-push: min(var(--chat-user, var(--chat-w)), var(--chat-w)); }
 @media (min-width: 641px) and (max-width: 999px) { :root { --chat-w: clamp(300px, 45vw, 440px); } }
 
 .drawer {
   position: fixed; top: 0; right: 0; bottom: 0; z-index: 15;   /* au-dessus de .submitbar (5), sous .toast (30) */
-  width: var(--chat-w); display: flex; flex-direction: column;
+  width: min(var(--chat-user, var(--chat-w)), 100vw); display: flex; flex-direction: column;
   background: var(--card); color: var(--text); border-left: 1px solid var(--line);
   box-shadow: -10px 0 30px rgba(0, 0, 0, .12);
   animation: chat-in .18s ease-out;
@@ -162,12 +162,12 @@
 @media (min-width: 641px) {
   /* dès que le tiroir n'est plus plein écran, il ne doit rien recouvrir d'actionnable : la colonne de contenu
      (questions, boutons « 💡 Indice », barre de soumission collante) et les toasts se replient dans l'espace restant */
-  body.chat-open .main { margin-right: var(--chat-w); }
+  body.chat-open .main { margin-right: var(--chat-push); }
   /* la vue de navigation du quiz (.qnav) laisse la place aux questions tant que le tiroir est ouvert (à 1500 px de large,
      il ne resterait que ~450 px de colonne) ; navigator.js peut redéfinir ces deux règles */
   body.chat-open .qlayout:has(> .qnav:not(:empty)) { grid-template-columns: minmax(0, 1fr); }
   body.chat-open .qnav { display: none; }
-  body.chat-open .toast { left: calc((100vw - var(--chat-w) + var(--side-w, 0px)) / 2); max-width: calc(100vw - var(--chat-w) - var(--side-w, 0px) - 1.5rem); }
+  body.chat-open .toast { left: calc((100vw - var(--chat-push) + var(--side-w, 0px)) / 2); max-width: calc(100vw - var(--chat-push) - var(--side-w, 0px) - 1.5rem); }
 }
 @media (min-width: 641px) and (max-width: 1240px) {
   /* colonne étroite : boutons de question réduits à l'icône, grilles sur une colonne */
@@ -179,7 +179,7 @@
 }
 @media (min-width: 641px) and (max-width: 900px) {
   /* la barre latérale passe au-dessus du contenu (style.css) : le toast se recentre sur la colonne */
-  body.chat-open .toast { left: calc((100vw - var(--chat-w)) / 2); max-width: calc(100vw - var(--chat-w) - 1.5rem); }
+  body.chat-open .toast { left: calc((100vw - var(--chat-push)) / 2); max-width: calc(100vw - var(--chat-push) - 1.5rem); }
 }
 @media (max-width: 640px) {
   .drawer { width: 100vw; border-left: 0; box-shadow: none; }
@@ -212,13 +212,14 @@
 .side-chat, .course-chat { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex: none; padding: 0; border: 0; border-radius: 8px; background: transparent; cursor: pointer; }
 .side-chat { color: var(--side-accent); }
 .side-chat:hover { background: var(--side-hi); }
-.course-chat { color: var(--faint); margin-bottom: 22px; }
+.course-chat { color: var(--faint); }
+.tabbar .pills-front { margin-left: auto; }   /* Notes et Course material à droite, contre la bulle */
 .course-chat:hover { background: var(--soft); color: var(--ink); }
 .chat-ic { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
 
 /* le tiroir passe au-dessus des fenêtres (Notes, Course material), qui se serrent à sa gauche */
 .drawer { z-index: 65; }
-@media (min-width: 641px) { body.chat-open .cq-overlay { padding-right: calc(var(--chat-w) + 16px); } body.chat-open .cq-overlay.cq-full-veil { padding-right: var(--chat-w); } }
+@media (min-width: 641px) { body.chat-open .cq-overlay { padding-right: calc(var(--chat-push) + 16px); } body.chat-open .cq-overlay.cq-full-veil { padding-right: var(--chat-push); } }
 
 .chat-chip-x { width: 22px; height: 22px; padding: 0; margin-left: -4px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; line-height: 1; }
 .chat-chip-x:hover { background: var(--context); color: var(--text); }
@@ -233,3 +234,18 @@
 .chat-edit-diff .del { background: var(--red-soft); text-decoration: line-through; }
 .chat-edit-diff .add { background: var(--accent-soft); }
 .chat-edit-foot { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; padding: .45rem .7rem; border-top: 1px solid var(--line); }
+.chat-ask { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .35rem; width: 100%; }
+.chat-ask-input { flex: 1 1 100%; min-width: 0; padding: .35rem .6rem; font: inherit; font-size: .85rem; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: var(--radius); }
+.chat-edit-foot .chat-ask { margin-top: 0; }
+.chat-edit-foot .chat-ask-input { flex-basis: 12rem; }
+
+.chat-grip { position: absolute; top: 0; bottom: 0; left: 0; width: 9px; z-index: 2; cursor: ew-resize; touch-action: none; }
+.chat-grip::after { content: ""; position: absolute; left: 2px; top: 50%; width: 4px; height: 44px; margin-top: -22px; border-radius: 4px; background: var(--line); }
+.chat-grip:hover::after, .chat-grip:focus-visible::after { background: var(--accent); }
+@media (max-width: 640px) { .drawer { width: 100vw; } .chat-grip { display: none; } }
+
+.chat-svg { display: inline-flex; flex: none; vertical-align: -.18em; }
+.chat-svg svg { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.chat-icon .chat-svg svg { width: 18px; height: 18px; }
+.chat-scope, .chat-hint-note { display: inline-flex; align-items: center; gap: .3rem; }
+.chat-scope[hidden], .chat-hint-note[hidden] { display: none; }
