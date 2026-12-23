@@ -850,8 +850,7 @@
     context = normContext(context);
     if (!context) return;
     if (isTake() && !allowedContext(context)) {
-      context = hintContext();
-      prompt = null;
+      context = hintContext();                 // le texte cité (prompt) reste : c'est la sélection de l'étudiant
     }
     reveal();
     const current = S.view === "chat" && (S.chat ? sameContext(S.chat.context, context) && !S.chat.archived : sameContext(S.draft, context));
