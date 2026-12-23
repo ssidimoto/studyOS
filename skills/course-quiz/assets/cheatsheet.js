@@ -230,6 +230,61 @@ const slugify = (s) => String(s || "").normalize("NFKD").replace(/[\u0300-\u036f
 
 const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 
+// ------------------------------------------------------------------ cases à cocher
+
+const BOX = "(\\[[ xX]\\]|☐|☑)";
+const ITEM_TASK = new RegExp(`^(\\s*(?:[-*+]|\\d+[.)])\\s+)${BOX}(?=\\s|$)`);
+const CELL_TASK = new RegExp(`^(\\s*)${BOX}\\s*$`);
+
+/** Cases à cocher d'un Markdown → [{at, mark, done}] dans l'ordre : « [ ] » / « ☐ » en tête de puce, ou seules dans une cellule de
+ *  tableau. Jamais dans un bloc de code. Le rendu et l'écriture passent tous deux par ici : la n-ième case affichée est la n-ième. */
+function findTasks(markdown) {
+  const found = [];
+  let fence = null, offset = 0;
+  const add = (at, mark) => found.push({ at, mark, done: /[xX☑]/.test(mark) });
+  for (const line of String(markdown || "").split("\n")) {
+    const f = /^(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+    } else if (f) fence = f[1];
+    else if (/^\s*\|/.test(line)) {
+      let start = line.indexOf("|") + 1;
+      for (let i = start; i <= line.length; i++) {
+        if (i < line.length && (line[i] !== "|" || line[i - 1] === "\\")) continue;
+        const m = CELL_TASK.exec(line.slice(start, i));
+        if (m) add(offset + start + m[1].length, m[2]);
+        start = i + 1;
+      }
+    } else {
+      const m = ITEM_TASK.exec(line);
+      if (m) add(offset + m[1].length, m[2]);
+    }
+    offset += line.length + 1;
+  }
+  return found;
+}
+
+/** Le Markdown avec la n-ième case cochée (`done`) ou décochée ; inchangé s'il n'y a pas de n-ième case. */
+function setTask(markdown, n, done) {
+  const src = String(markdown), task = findTasks(src)[n];
+  if (!task || task.done === !!done) return src;
+  const mark = task.mark.length === 1 ? (done ? "☑" : "☐") : (done ? "[x]" : "[ ]");
+  return src.slice(0, task.at) + mark + src.slice(task.at + task.mark.length);
+}
+
+/** Chaque case → un repère que le rendu Markdown laisse passer, remplacé ensuite par la case (withBoxes). */
+function markTasks(markdown) {
+  const src = String(markdown || "").replace(/\r\n?/g, "\n").replace(/[\uE002\uE003]/g, "");
+  const tasks = findTasks(src);
+  let out = "", last = 0;
+  tasks.forEach((t, n) => { out += `${src.slice(last, t.at)}\uE002${n}\uE003`; last = t.at + t.mark.length; });
+  return { src: out + src.slice(last), tasks };
+}
+
+const withBoxes = (html, tasks) => html
+  .replace(/<li>(?=(?:<p>)?\uE002)/g, '<li class="md-taskitem">')
+  .replace(/\uE002(\d+)\uE003/g, (m, n) => `<input type="checkbox" class="md-task" data-task="${n}" aria-label="Done"${tasks[n] && tasks[n].done ? " checked" : ""}>`);
+
 /** Puces imbriquées (indentation) → <ul>/<ol> ; `items` = [{indent, ordered, text}]. */
 function listHtml(items, mdInline) {
   let html = "";
@@ -249,7 +304,7 @@ function listHtml(items, mdInline) {
     } else {
       html += "</li>";
     }
-    html += `<li>${mdInline(it.text)}`;
+    html += `<li>${mdInline(it.text)}${(it.blocks || []).join("")}`;
   }
   while (stack.length) html += `</li></${stack.pop().tag}>`;
   return html;
@@ -285,7 +340,8 @@ function parseHeading(line) {
  *  h = {md, mdInline, esc} (CQ.h). */
 function sheetToHtml(markdown, h) {
   const { md, mdInline, esc } = h;
-  const lines = String(markdown || "").replace(/\r\n?/g, "\n").split("\n");
+  const marked = markTasks(markdown);
+  const lines = marked.src.split("\n");
   const out = [];
   const toc = [];
   const seen = new Map();
@@ -328,8 +384,24 @@ function sheetToHtml(markdown, h) {
       for (; i < lines.length; i++) {
         const m = ITEM.exec(lines[i]);
         if (m) { items.push({ indent: m[1].replace(/\t/g, "    ").length, ordered: /\d/.test(m[2]), start: parseInt(m[2], 10), text: m[3] }); continue; }
-        if (!lines[i].trim() && i + 1 < lines.length && ITEM.test(lines[i + 1])) continue;      // ligne vide entre deux puces
-        if (/^\s{2,}\S/.test(lines[i]) && items.length) { items[items.length - 1].text += ` ${lines[i].trim()}`; continue; }
+        const next = lines[i + 1] || "";
+        if (!lines[i].trim() && (ITEM.test(next) || /^\s{2,}(```|~~~)/.test(next))) continue;      // ligne vide entre deux puces
+        const open = /^(\s{2,})(`{3,}|~{3,})/.exec(lines[i]);
+        if (open && items.length) {                                 // bloc de code d'une puce : rendu sous elle, désindenté
+          const dedent = (l) => l.slice(Math.min(open[1].length, l.length - l.trimStart().length));
+          const block = [dedent(lines[i])];
+          const closes = (l) => l.trim().startsWith(open[2]) && !l.trim().replace(/[`~]/g, "");
+          for (i++; i < lines.length && !closes(lines[i]); i++) block.push(dedent(lines[i]));
+          block.push(open[2]);
+          (items[items.length - 1].blocks ||= []).push(md(block.join("\n")));
+          continue;
+        }
+        if (/^\s{2,}\S/.test(lines[i]) && items.length) {
+          const item = items[items.length - 1];
+          if (item.blocks) item.blocks.push(`<div>${mdInline(lines[i].trim())}</div>`);      // suite après un bloc de code
+          else item.text += ` ${lines[i].trim()}`;
+          continue;
+        }
         break;
       }
       i--;
@@ -347,7 +419,7 @@ function sheetToHtml(markdown, h) {
     para.push(line);
   }
   flush();
-  return { html: out.join(""), toc };
+  return { html: withBoxes(out.join(""), marked.tasks), toc };
 }
 
 // ------------------------------------------------------------------ cours et source d'un extrait
@@ -402,7 +474,7 @@ const withSource = (html, src) => (typeof html === "string"
 const compact = (list) => (Array.isArray(list) ? list.filter(Boolean) : []);
 
 if (typeof module !== "undefined") {
-  module.exports = { selectionToMarkdown, rangeMarkdown, sheetToHtml, listHtml, locate, doneMessage, withSource, slugify, texSource, compact, MAX_TEXT };
+  module.exports = { findTasks, setTask, selectionToMarkdown, rangeMarkdown, sheetToHtml, listHtml, locate, doneMessage, withSource, slugify, texSource, compact, MAX_TEXT };
 }
 if (typeof window === "undefined" || typeof document === "undefined" || !window.CQ) return;
 
@@ -576,6 +648,6 @@ function rangeMarkdown(range) {
 
 // ---------------------------------------------------------------- pour notes.js (menu « Add to… », fenêtre des notes)
 
-CQ.sheet = { call, notify, add: addToSheet, locate, rangeMarkdown, selectionToMarkdown, sheetToHtml, navAdapter, MAX_TEXT };
+CQ.sheet = { call, notify, add: addToSheet, locate, rangeMarkdown, selectionToMarkdown, sheetToHtml, findTasks, setTask, navAdapter, MAX_TEXT };
 
 })();
