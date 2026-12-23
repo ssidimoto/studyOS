@@ -110,7 +110,11 @@ function projectMarkdown(src) {
     const quote = /^(?:[ \t]*>[ \t]?)+/.exec(s.slice(a, b));                        // bloc cité : les « > » de chaque ligne aussi
     if (quote) for (const q of s.slice(start, start + m[2].length).matchAll(/^(?:[ \t]*>[ \t]?)+/gm)) hide(start + q.index, start + q.index + q[0].length);
   });
-  each(/`([^`\n]+)`/g, (m, a, b) => { hide(a, a + 1); hide(b - 1, b); mask(a, b); });
+  each(/`([^`\n]+)`/g, (m, a, b) => {
+    hide(a, a + 1); hide(b - 1, b); mask(a, b);
+    // dans un tableau, « \| » d'un code en ligne s'affiche « | »
+    if (/^[ \t]*\|/.test(s.slice(s.lastIndexOf("\n", a) + 1, a))) for (let i = a; i < b - 1; i++) if (s[i] === "\\" && s[i + 1] === "|") hide(i, i + 1);
+  });
   each(/\\\$/g, (m, a, b) => { hide(a, a + 1); mask(a, b); });
   const formula = (m, a, b) => { math.set(a, b); hide(a + 1, b); mask(a, b); };
   each(/\$\$[\s\S]+?\$\$/g, formula);

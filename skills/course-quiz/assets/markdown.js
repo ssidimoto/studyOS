@@ -65,8 +65,11 @@
     r.table_open = () => '<div class="table-wrap"><table>';
     r.table_close = () => "</table></div>";
     r.link_open = (tokens, i, opts, env, self) => {
-      tokens[i].attrSet("target", "_blank");
-      tokens[i].attrSet("rel", "noopener noreferrer");
+      if (String(tokens[i].attrGet("href")).startsWith("#")) tokens[i].attrSet("class", "md-anchor");     // lien interne : voir jump()
+      else {
+        tokens[i].attrSet("target", "_blank");
+        tokens[i].attrSet("rel", "noopener noreferrer");
+      }
       return self.renderToken(tokens, i, opts);
     };
     return it;
@@ -75,7 +78,7 @@
   function create({ tex }) {
     let stash = [];
     const restore = (html) => html.replace(PH, (m, n) => (stash[+n] ? stash[+n].html() : m));
-    const block = engine([], restore), inline = engine(["heading", "blockquote", "hr"], restore);
+    const block = engine([], restore), inline = engine(["heading", "blockquote", "hr", "list"], restore);
     function render(it, src) {
       if (!src) return "";
       stash = [];
@@ -91,6 +94,24 @@
     return { md, mdInline };
   }
 
-  if (typeof window !== "undefined") window.CQMarkdown = { create };
-  if (typeof module !== "undefined") module.exports = { create };
+  /** « #0-setup » (GitHub) comme « #0.%20Setup » (Obsidian) → la même clé que le texte du titre « 0. Setup ». */
+  const slug = (s) => String(s).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
+  const anchorKey = (href) => { const h = String(href).slice(1); try { return slug(decodeURIComponent(h)); } catch (_) { return slug(h); } };
+
+  // lien interne : le titre visé est cherché autour du lien (la note, la bulle du chat…), jamais dans le reste de la page
+  if (typeof document !== "undefined" && document.addEventListener) {
+    document.addEventListener("click", (e) => {
+      const a = e.target && e.target.closest && e.target.closest("a.md-anchor");
+      if (!a) return;
+      e.preventDefault();                                  // l'adresse de la page ne change pas
+      const want = anchorKey(a.getAttribute("href"));
+      for (let box = a.parentElement; box && box !== document.body; box = box.parentElement) {
+        const hit = [...box.querySelectorAll("h1, h2, h3, h4, h5, h6")].find((h) => slug(h.textContent) === want);
+        if (hit) { hit.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+      }
+    });
+  }
+
+  if (typeof window !== "undefined") window.CQMarkdown = { create, anchorKey, slug };
+  if (typeof module !== "undefined") module.exports = { create, anchorKey, slug };
 })();
