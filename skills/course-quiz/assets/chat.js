@@ -1429,6 +1429,9 @@
   }
 
   function onPage(p) {
+    // on quitte le quiz (ou sa correction) : le chat ouvert là ne suit pas sur la page du cours
+    const inQuiz = (name) => name === "take" || name === "results";
+    if (S.started && S.open && S.page && inQuiz(S.page.name) && !inQuiz(p && p.name)) close();
     S.page = p && typeof p === "object" ? { name: String(p.name || "unknown"), ctx: p.ctx && typeof p.ctx === "object" ? p.ctx : {} } : { name: "unknown", ctx: {} };
     S.pageCtx = { kind: "general" };
     const seq = ++S.pageSeq;

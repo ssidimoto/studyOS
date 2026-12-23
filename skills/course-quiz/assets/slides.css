@@ -86,7 +86,8 @@
 .sl-onerow { flex-wrap: nowrap; }
 .sl-onerow .sl-deckbtn { flex: 0 1 auto; min-width: 0; }
 .sl-onerow > :not(.sl-deckbtn):not(.grow) { flex: none; }
-.sl-more-btn { display: inline-flex; align-items: center; justify-content: center; }
+.sl-more-btn, .sl-toolbtn { display: inline-flex; align-items: center; justify-content: center; }
+.sl-toolbtn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .sl-more-btn svg { width: 16px; height: 16px; fill: currentColor; }
 
 @keyframes sl-spin { to { transform: rotate(360deg); } }

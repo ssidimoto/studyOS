@@ -115,6 +115,7 @@ class TestWiring(unittest.TestCase):
         code = "\n".join(line.split("//")[0] for line in chat.splitlines())       # hors commentaires
         self.assertNotRegex(code, "[\U0001F300-\U0001FAFF]")                   # aucune emoji dans le chat
         self.assertIn('closest("#drawer")', ui)
+        self.assertIn("if (S.started && S.open && S.page && inQuiz(S.page.name) && !inQuiz(p && p.name)) close();", chat)
         self.assertIn('askRow("Anything to specify first? (optional)"', chat)
         self.assertIn("askBeforeSaving", chat)
         self.assertIn("if (info) revise(info); else apply();", chat)

@@ -58,6 +58,8 @@ const remember = (slug, id) => { try { window.localStorage.setItem(REMEMBER + sl
 
 const CHEV = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg>';
 
+const FULL = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+const NEWTAB = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></svg>';
 const DOTS = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
 
 /** Ouvre la fenêtre « Course material » (devant la page). `deck` : id d'un deck ; `page` : page de ce deck (1 par défaut). */
@@ -86,7 +88,7 @@ function open({ slug, deck = null, page = null } = {}) {
         body.replaceChildren(el("div", { class: "sl-msg" }, el("p", { class: "sl-big" }, "No course material to show."), el("p", { class: "muted" }, unavailableText(info))));
         return;
       }
-      viewer = buildViewer({ slug, decks: info.decks, first, page, frame });
+      viewer = buildViewer({ slug, decks: info.decks, first, page, frame, close: () => modal.close("action") });
       body.replaceChildren(viewer.el);
       modal.dialog.addEventListener("keydown", viewer.onKey);
       viewer.start();
@@ -94,7 +96,7 @@ function open({ slug, deck = null, page = null } = {}) {
   return modal;
 }
 
-function buildViewer({ slug, decks, first, page, frame }) {
+function buildViewer({ slug, decks, first, page, frame, close }) {
   const zoomKey = `${REMEMBER}zoom:${slug}`, posKey = (d) => `${REMEMBER}pos:${slug}:${d.id}`;
   const load = (k) => { try { return JSON.parse(window.localStorage.getItem(k)); } catch (_) { return null; } };
   const keep = (k, v) => { try { window.localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* gardé le temps de la page */ } };
@@ -111,14 +113,16 @@ function buildViewer({ slug, decks, first, page, frame }) {
   const zoomIn = mk("Zoom in (+)", "+", () => zoomTo(ZOOM.step(st.zoom, 1)));
   const more = el("button", { type: "button", class: "btn small ghost sl-more-btn", "aria-label": "More options", title: "More options",
     "aria-haspopup": "menu", html: DOTS, onclick: () => openMore() });
-  /** Les actions secondaires : plein écran et nouvel onglet (sans objet dans l'onglet dédié), PDF d'origine. */
+  const iconBtn = (label, html, fn, extra) => el("button", { type: "button", class: `btn small ghost sl-toolbtn ${extra}`, "aria-label": label, title: label, html, onclick: fn });
+  const full = iconBtn("Full screen", FULL, () => frame.setFull(!frame.isFull()), "sl-full");
+  const tab = iconBtn("Open in new tab", NEWTAB, () => {
+    window.open(`${CQ.nav.courseUrl(slug)}?window=material&deck=${encodeURIComponent(st.deck.id)}`, "_blank", "noopener");
+    close();                                              // le nouvel onglet prend le relais
+  }, "sl-tab-new");
+  /** Le menu ⋯ : le PDF d'origine. */
   function openMore() {
     const r = more.getBoundingClientRect();
-    const items = frame.standalone ? [] : [
-      { label: frame.isFull() ? "Exit full screen" : "Full screen", onSelect: () => frame.setFull(!frame.isFull()) },
-      { label: "Open in new tab", onSelect: () => window.open(`${CQ.nav.courseUrl(slug)}?window=material&deck=${encodeURIComponent(st.deck.id)}`, "_blank", "noopener") },
-    ];
-    items.push({ label: "Open PDF", onSelect: () => window.open(pdfUrl(slug, st.deck, st.page), "_blank", "noopener") });
+    const items = [{ label: "Open PDF", onSelect: () => window.open(pdfUrl(slug, st.deck, st.page), "_blank", "noopener") }];
     CQ.ui.menu(r.right - 190, r.bottom + 6, items, { label: "More options" });
   }
   const pagesEl = el("div", { class: "sl-pages" });
@@ -126,7 +130,7 @@ function buildViewer({ slug, decks, first, page, frame }) {
   const head = el("div", { class: "sl-head" },
     el("div", { class: "sl-row sl-onerow" }, deckBtn, el("span", { class: "grow" }),
       el("span", { class: "sl-go" }, "Page", goInput, pager),
-      el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn), more));
+      el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn), full, tab, more));
   const root = el("div", { class: "sl-viewer" }, head, scroller);
 
   let disposed = false, menu = null;
