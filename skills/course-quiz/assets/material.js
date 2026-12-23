@@ -5,7 +5,7 @@
    API serveur : scripts/slides.py, routes par cours (schema.md, « Slides du cours ») :
      GET /api/courses/<slug>/slides                              → {available, decks, reason?, message?}
      GET /api/courses/<slug>/slides/<deck>/pages/<n>.png?dpi=N   → une page en image
-     GET /api/courses/<slug>/slides/<deck>.pdf                   → le PDF (lien « Open PDF at page N »)
+     GET /api/courses/<slug>/slides/<deck>.pdf                   → le PDF (« Open PDF » du menu ⋯)
    Expose CQ.material = {open({slug, deck?, page?})}. Fonctions pures exportées pour les tests node. */
 
 (() => {
@@ -58,6 +58,8 @@ const remember = (slug, id) => { try { window.localStorage.setItem(REMEMBER + sl
 
 const CHEV = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg>';
 
+const DOTS = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+
 /** Ouvre la fenêtre « Course material » (devant la page). `deck` : id d'un deck ; `page` : page de ce deck (1 par défaut). */
 function open({ slug, deck = null, page = null } = {}) {
   const course = CQ.nav.findCourse(slug);
@@ -101,22 +103,30 @@ function buildViewer({ slug, decks, first, page, frame }) {
   const byId = new Map(decks.map((d) => [d.id, d]));
 
   const deckBtn = el("button", { type: "button", class: "sl-deckbtn", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": "Slide deck" });
-  const pager = el("span", { class: "sl-pager", "aria-live": "polite" });
-  const pdfLink = el("a", { class: "btn small ghost sl-pdf", target: "_blank", rel: "noopener" }, "Open PDF at page 1");
-  const goInput = el("input", { type: "number", min: "1", inputmode: "numeric", "aria-label": "Go to page", class: "sl-goinput" });
+  const pager = el("span", { class: "sl-pager", "aria-live": "polite" });       // « / 40 », à droite du champ de page
+  const goInput = el("input", { type: "number", min: "1", inputmode: "numeric", "aria-label": "Go to page", title: "Go to page", class: "sl-goinput" });
   const zoomLabel = el("span", { class: "sl-zoom-l", "aria-live": "polite" }, "100%");
   const mk = (label, text, fn, extra = "") => el("button", { type: "button", class: `btn small ghost ${extra}`, "aria-label": label, title: label, onclick: fn }, text);
   const zoomOut = mk("Zoom out (−)", "−", () => zoomTo(ZOOM.step(st.zoom, -1)));
   const zoomIn = mk("Zoom in (+)", "+", () => zoomTo(ZOOM.step(st.zoom, 1)));
-  const zoomFit = mk("Fit to width (0)", "Fit", () => zoomTo(1));
+  const more = el("button", { type: "button", class: "btn small ghost sl-more-btn", "aria-label": "More options", title: "More options",
+    "aria-haspopup": "menu", html: DOTS, onclick: () => openMore() });
+  /** Les actions secondaires : plein écran et nouvel onglet (sans objet dans l'onglet dédié), PDF d'origine. */
+  function openMore() {
+    const r = more.getBoundingClientRect();
+    const items = frame.standalone ? [] : [
+      { label: frame.isFull() ? "Exit full screen" : "Full screen", onSelect: () => frame.setFull(!frame.isFull()) },
+      { label: "Open in new tab", onSelect: () => window.open(`${CQ.nav.courseUrl(slug)}?window=material&deck=${encodeURIComponent(st.deck.id)}`, "_blank", "noopener") },
+    ];
+    items.push({ label: "Open PDF", onSelect: () => window.open(pdfUrl(slug, st.deck, st.page), "_blank", "noopener") });
+    CQ.ui.menu(r.right - 190, r.bottom + 6, items, { label: "More options" });
+  }
   const pagesEl = el("div", { class: "sl-pages" });
   const scroller = el("div", { class: "sl-scroll", tabindex: "0", "aria-label": "Slide pages" }, pagesEl);
   const head = el("div", { class: "sl-head" },
-    el("div", { class: "sl-row" }, deckBtn, el("span", { class: "sl-ctx" }, "Full deck"), el("span", { class: "grow" }), pager, pdfLink,
-      mk("Full screen", "⛶", () => frame.setFull(!frame.isFull()), "sl-full"),
-      mk("Open in new tab", "↗", () => window.open(`${CQ.nav.courseUrl(slug)}?window=material&deck=${encodeURIComponent(st.deck.id)}`, "_blank", "noopener"), "sl-tab-new")),
-    el("div", { class: "sl-row" }, el("label", { class: "sl-go" }, "Go to page ", goInput), el("span", { class: "grow" }),
-      el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn, zoomFit)));
+    el("div", { class: "sl-row sl-onerow" }, deckBtn, el("span", { class: "grow" }),
+      el("span", { class: "sl-go" }, "Page", goInput, pager),
+      el("span", { class: "sl-zoom" }, zoomOut, zoomLabel, zoomIn), more));
   const root = el("div", { class: "sl-viewer" }, head, scroller);
 
   let disposed = false, menu = null;
@@ -176,9 +186,8 @@ function buildViewer({ slug, decks, first, page, frame }) {
   function paintPager() {
     if (!scroller.isConnected) return;
     st.page = current();
-    pager.textContent = `Page ${st.page} / ${st.deck.pages}`;
-    pdfLink.textContent = `Open PDF at page ${st.page}`;
-    pdfLink.href = pdfUrl(slug, st.deck, st.page);
+    pager.textContent = `/ ${st.deck.pages}`;
+    if (document.activeElement !== goInput) goInput.value = String(st.page);      // pas sous les doigts de qui tape
   }
   /** La page affichée et la fraction de cette page déjà passée. */
   function place() {
@@ -202,9 +211,9 @@ function buildViewer({ slug, decks, first, page, frame }) {
 
   function paintDeck() {
     deckBtn.replaceChildren(el("b", { class: "sl-wk" }, weekLabel(st.deck.weeks) || ""), el("span", { class: "sl-deck-t" }, st.deck.title || st.deck.id),
-      el("small", {}, `${st.deck.pages} page${st.deck.pages === 1 ? "" : "s"}`), el("span", { class: "sl-chev", html: CHEV }));
+      el("span", { class: "sl-chev", html: CHEV }));
+    deckBtn.title = st.deck.title || st.deck.id;          // le nom entier, quand il est coupé
     goInput.max = String(st.deck.pages);
-    goInput.value = "";
   }
   function showDeck(deck, wanted = null) {
     st.deck = deck;
