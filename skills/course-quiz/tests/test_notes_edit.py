@@ -85,7 +85,7 @@ class TestWiring(unittest.TestCase):
     def test_edit_full_screen_and_new_tab(self):
         ui, notes, material = ((ASSETS / f).read_text(encoding="utf-8") for f in ("ui.js", "notes.js", "material.js"))
         self.assertIn("contextMenu: { register }, frame, standalone", ui)
-        for text in ('label: "Edit here"', "data-edit", "?window=notes&note=", 'key: "notes"'):
+        for text in ("startEdit(sel.edit)", "data-edit", "?window=notes&note=", 'key: "notes"'):
             self.assertIn(text, notes)
         for text in ('key: "material"', "?window=material&deck=", "posKey(st.deck)", "frame.setFull(false)"):
             self.assertIn(text, material)

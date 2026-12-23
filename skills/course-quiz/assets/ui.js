@@ -282,6 +282,7 @@ if (typeof module !== "undefined") module.exports = { placeMenu, mergeItems, tid
     const groups = field ? [] : providers.slice().map((p) => {
       try { return p(ctx); } catch (err) { console.error("course-quiz: context menu provider failed", err); return null; }
     });
+    if (e.defaultPrevented) { closeMenu(); return; }   // un fournisseur a montré sa propre barre : pas de menu en plus
     const copyItem = { label: "Copy", onSelect: () => { copy(selection).then((ok) => CQ.h.toast(ok ? "Copied." : "Copy failed.", !ok)); } };
     const decision = decideMenu({ isField: field, selection, groups, copyItem });
     if (!decision.show) { closeMenu(); return; } // menu natif conservé : on ne touche pas à l'événement

@@ -169,3 +169,9 @@
 
 @media (max-width: 640px) { .cq-modal.notes-modal { width: 100%; height: 100%; } }
 @media (prefers-reduced-motion: reduce) { .nt-shell, .nt-pop, .nt-pill, .nt-added { animation: none; transition: none; } }
+
+/* le champ « précise avant d'ajouter à la cheat sheet » */
+.nt-ask { display: flex; flex-direction: column; gap: 8px; width: min(340px, calc(100vw - 16px)); padding: 10px; }
+.nt-ask label { font-size: 12.5px; color: var(--mut); }
+.nt-ask input { font: inherit; font-size: 13.5px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
+.nt-ask .btn { align-self: flex-end; }

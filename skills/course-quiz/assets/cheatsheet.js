@@ -489,11 +489,11 @@ async function undoAdd(note, slug, job) {
 }
 
 /** Envoie l'extrait puis suit le job (sondage) en mettant la notification à jour. */
-async function addToSheet({ slug, name, source }, text) {
+async function addToSheet({ slug, name, source }, text, instructions = "") {
   const note = notify();
   note.set("busy", "Adding to cheat sheet…");
   try {
-    const r = await call("POST", apiUrl(slug, "/add"), { text, source });
+    const r = await call("POST", apiUrl(slug, "/add"), (instructions ? { text, source, instructions } : { text, source }));
     if (!r.ok) { note.set("err", errorOf(r)); return; }
     const id = r.data.job.id;
     const started = Date.now();

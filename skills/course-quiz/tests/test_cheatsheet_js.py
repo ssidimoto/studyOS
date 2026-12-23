@@ -451,7 +451,7 @@ process.stdout.write("ok");
         self.assertIn('CQ.register("cheatsheet",', notes)
         self.assertIn("patchKatex();", js)
         self.assertIn("CQ.chat.context()", notes)
-        self.assertIn('label: "Add to cheat sheet"', notes)
+        self.assertIn('data-add="cheat"', notes)
         self.assertNotIn("contextmenu", js.replace("contextMenu", ""))        # un seul écouteur contextmenu global (ui.js)
         self.assertNotIn("innerHTML", js)
         self.assertNotIn("toast(job.note", js)                                  # repli Inbox : un seul message (la raison est l'infobulle de la notification)

@@ -986,5 +986,17 @@ class TestPure(unittest.TestCase):
         self.assertTrue(serve.route_claimed("cheatsheet", ["courses", "s", "cheatsheet", "add"]))       # préfixe déclaré inchangé
 
 
+
+class TestStudentPrecisions(unittest.TestCase):
+    CTX = {"course": "C", "tag": "", "language": "en"}
+
+    def test_precisions_are_their_own_block_outside_the_excerpt(self):
+        prompt = cs().build_prompt("", "the excerpt", {**self.CTX, "instructions": "only the formula"}, "n1")
+        self.assertIn("<<<PRECISIONS:n1\nonly the formula\nPRECISIONS:n1>>>", prompt)
+        self.assertGreater(prompt.index("<<<PRECISIONS:n1"), prompt.index("EXTRAIT:n1>>>"))
+
+    def test_no_block_without_precisions(self):
+        self.assertNotIn("PRECISIONS", cs().build_prompt("", "x", dict(self.CTX), "n1"))
+
 if __name__ == "__main__":
     unittest.main()

@@ -153,9 +153,11 @@ class TestWiringInTheSources(unittest.TestCase):
         cheat = (ASSETS / "cheatsheet.js").read_text(encoding="utf-8")
         self.assertEqual(NOTES.count("CQ.ui.contextMenu.register("), 1)
         self.assertEqual(cheat.count("contextMenu.register"), 0)
-        for label in ('"Add to cheat sheet"', '"Add to new note…"', '"Add to note"', '"Other note…"'):
+        self.assertIn("ctx.event.preventDefault();", NOTES)
+        self.assertNotIn('addEventListener("mouseup", (e) => {\n  if (e.button !== 0 || !PRESS', NOTES)     # rien à la sélection seule
+        for label in ("data-copy", 'data-add="cheat"', 'data-add="new"', "data-pickbtn", "Anything to tell Claude first? (optional)"):
             self.assertIn(label, NOTES, label)
-        self.assertIn("submenu", NOTES)
+        self.assertIn("if (e.defaultPrevented) { closeMenu(); return; }", UI)          # pas de menu gris par-dessus la barre
         self.assertIn("submenu", UI)
 
     def test_keyboard_shortcut_and_ui_text_is_english(self):

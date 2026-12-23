@@ -836,7 +836,7 @@ const pickLabel = (n) => (n.cheat ? "the cheat sheet" : `“${trunc(n.title, 28)
 /** Envoie l'extrait à une note : texte ajouté tel quel (puce + provenance) ; la cheat sheet passe par Claude (cheatsheet.js). */
 async function addTo(sel, target, title) {
   if (sel.text.length > MAX_TEXT) { CQ.h.toast(`The selection is too long (${sel.text.length} / ${MAX_TEXT}).`, true); return; }
-  if (target === "cheat") { CQ.sheet.add(sel.found, sel.text); return; }
+  if (target === "cheat") { askSheet(sel); return; }
   const slug = sel.slug, toast = notify();
   const wasNew = target === "new";
   let note = null;
@@ -942,7 +942,9 @@ function showPill(sel, rect) {
   closeFloat();
   const fromCheat = sel.from === "cheat";
   const pill = el("div", { class: "nt-pill cq-float", role: "toolbar", "aria-label": "Add the selection to…",
-    html: `${sel.edit ? `<button type="button" data-edit>${IC.edit} Edit</button>` : ""}<span class="l">Add to</span>${fromCheat ? "" : `<button type="button" data-add="cheat">${IC.sheet} Cheat sheet</button>`}<button type="button" data-add="new">${IC.plus} New note</button><button type="button" data-pickbtn>Note ${IC.chev}</button>` });
+    html: `${sel.edit ? `<button type="button" data-edit>${IC.edit} Edit</button>` : ""}<button type="button" data-copy>Copy</button>${sel.text.length > MAX_TEXT
+      ? `<span class="l">Selection too long to add (${sel.text.length} / ${MAX_TEXT})</span>`
+      : `<span class="l">Add to</span>${fromCheat ? "" : `<button type="button" data-add="cheat">${IC.sheet} Cheat sheet</button>`}<button type="button" data-add="new">${IC.plus} New note</button><button type="button" data-pickbtn>Note ${IC.chev}</button>`}` });
   pill.addEventListener("mousedown", (e) => e.preventDefault());                    // garde la sélection
   pill.addEventListener("click", (e) => {
     const b = e.target.closest("button");
@@ -950,63 +952,46 @@ function showPill(sel, rect) {
     if (b.hasAttribute("data-pickbtn")) { const r = pill.getBoundingClientRect(); openPicker(sel, r.left, r.bottom + 8); return; }
     closeFloat();
     if (b.hasAttribute("data-edit")) startEdit(sel.edit);
+    else if (b.hasAttribute("data-copy")) CQ.ui.copy(sel.raw).then((ok) => CQ.h.toast(ok ? "Copied." : "Copy failed.", !ok));
     else if (b.dataset.add === "cheat") addTo(sel, "cheat"); else newNoteDialog(sel);
   });
   FLOAT = { el: pill, kind: "pill" };
+  sel.rect = rect;
   const pos = placeFloat(pill, rect.left, rect.bottom + 10);
   pill.style.setProperty("--ax", `${Math.max(14, Math.min(rect.left + 16 - pos.left, pill.offsetWidth - 24))}px`);
   prefetch(sel.slug);
 }
 
-/** Items « Add to … » du clic droit (les mêmes pour toutes les pages) : cheat sheet, nouvelle note, une autre note (sous-menu). */
-function menuItems(sel) {
-  const edit = sel.edit ? [{ label: "Edit here", onSelect: () => startEdit(sel.edit) }, { separator: true }] : [];
-  if (sel.text.length > MAX_TEXT) return [...edit, { label: "Add to cheat sheet", hint: `selection too long (${sel.text.length} / ${MAX_TEXT})`, disabled: true }];
-  const items = [...edit];
-  if (sel.from !== "cheat") items.push({ label: "Add to cheat sheet", hint: trunc(sel.name, 28), onSelect: () => addTo(sel, "cheat") });
-  items.push({ label: "Add to new note…", onSelect: () => newNoteDialog(sel) });
-  items.push({ label: "Add to note", submenu: () => {
-    const rest = ordered(((CACHE.get(sel.slug) || {}).notes) || []).filter((n) => n.id !== sel.from && !n.cheat);
-    const recent = [...rest].sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0)).slice(0, 4);
-    const out = recent.map((n) => ({ label: trunc(n.title, 30), hint: whenLabel(n.updated_at), onSelect: () => addTo(sel, n.id) }));
-    if (rest.length) out.push({ separator: true });
-    out.push({ label: "Other note…", hint: rest.length > recent.length ? `${rest.length - recent.length} more` : null,
-      onSelect: () => { const r = (sel.rect || { left: innerWidth / 2 - 150, top: innerHeight / 3 }); openPicker(sel, r.left, r.top); } });
-    return out;
-  } });
-  return items;
+/** « Cheat sheet » : avant que Claude ne range l'extrait, un champ pour lui préciser quoi faire (facultatif). */
+function askSheet(sel) {
+  closeFloat();
+  const pop = el("div", { class: "nt-pop nt-ask cq-float", role: "dialog", "aria-label": "Add to cheat sheet",
+    html: `<label for="nt-ask-in">Anything to tell Claude first? (optional)</label><input id="nt-ask-in" type="text" maxlength="500" autocomplete="off" placeholder="e.g. keep only the formula, put it under Variance"><button type="button" class="btn small solid">Add to cheat sheet</button>` });
+  const input = pop.querySelector("input");
+  const send = () => { closeFloat(); CQ.sheet.add(sel.found, sel.text, input.value.trim()); };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(); } });
+  pop.querySelector("button").addEventListener("click", send);
+  FLOAT = { el: pop, kind: "ask" };
+  const at = sel.rect || { left: innerWidth / 2 - 150, bottom: innerHeight / 3 };
+  placeFloat(pop, at.left, (at.bottom ?? at.top) + 10);
+  input.focus();
 }
 
+// clic droit sur une sélection : la barre « Add to… » (et rien à la sélection seule, ni menu gris)
 CQ.ui.contextMenu.register((ctx) => {
   const sel = selectionInfo(ctx);
-  if (!sel) return null;
-  const r = ctx.event ? { left: ctx.event.clientX, top: ctx.event.clientY } : null;
-  if (r) sel.rect = r;
-  prefetch(sel.slug);
-  return menuItems(sel);
+  if (!sel || !ctx.event) return null;
+  ctx.event.preventDefault();
+  sel.raw = ctx.selection;
+  let { clientX: left, clientY: bottom } = ctx.event;
+  if (!left && !bottom) ({ left, bottom } = ctx.selectionRange.getBoundingClientRect());     // touche Menu / Maj+F10
+  showPill(sel, { left, bottom });
+  return null;
 });
 
-let PRESS = false;                                          // l'appui a commencé dans un texte (page, tiroir de chat, note) : seul cas où la barre peut apparaître
 document.addEventListener("mousedown", (e) => {
-  const t = e.target;
-  PRESS = !!(t.closest && t.closest("#app, #drawer, #nbody") && !t.closest("input, textarea, select, [contenteditable='true'], button"));
-  if (FLOAT && !(t.closest && t.closest(".cq-float"))) closeFloat();
+  if (FLOAT && !(e.target.closest && e.target.closest(".cq-float"))) closeFloat();
 }, true);
-document.addEventListener("mouseup", (e) => {
-  if (e.button !== 0 || !PRESS || (e.target.closest && e.target.closest(".cq-float, .cq-menu"))) return;
-  const target = e.target;
-  setTimeout(() => {
-    if (FLOAT) return;
-    const s = window.getSelection();
-    if (!s || !s.rangeCount || s.isCollapsed) return;
-    const range = s.getRangeAt(0);
-    const sel = selectionInfo({ target, selection: s.toString(), selectionRange: range });
-    if (!sel || (sel.text.length > MAX_TEXT && !sel.edit)) return;
-    const pageName = (CQ.page || {}).name;                  // la barre n'apparaît que là où l'on lit un quiz, une correction, le chat ou une note
-    if (!sel.from && sel.found.source.where !== "chat" && pageName !== "take" && pageName !== "results") return;
-    showPill(sel, range.getBoundingClientRect());
-  }, 0);
-});
 document.addEventListener("selectionchange", () => {
   if (FLOAT && FLOAT.kind === "pill") { const s = window.getSelection(); if (!s || s.isCollapsed) closeFloat(); }
 });
