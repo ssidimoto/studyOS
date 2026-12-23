@@ -91,5 +91,15 @@ class TestWiring(unittest.TestCase):
             self.assertIn(text, material)
 
 
+
+class TestSlideArrows(unittest.TestCase):
+    def test_left_and_right_change_page_from_anywhere_in_the_window(self):
+        src = (Path(__file__).resolve().parent.parent / "assets" / "material.js").read_text(encoding="utf-8")
+        self.assertIn('jump(current() + (e.key === "ArrowRight" ? 1 : -1));', src)
+        self.assertIn('modal.dialog.addEventListener("keydown", viewer.onKey);', src)
+        self.assertIn("scroller.scrollLeft = (scroller.scrollWidth - scroller.clientWidth) / 2;", src)
+        css = (Path(__file__).resolve().parent.parent / "assets" / "slides.css").read_text(encoding="utf-8")
+        self.assertIn(".sl-page { position: relative; margin: 0 auto;", css)
+
 if __name__ == "__main__":
     unittest.main()
